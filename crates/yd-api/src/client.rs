@@ -1,0 +1,319 @@
+use crate::error::{ApiError, ApiResult};
+use crate::models::{DiskInfo, Link, PublicMeta};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+
+/// Базовый адрес REST API Яндекс.Диска.
+pub const DEFAULT_API_BASE: &str = "https://cloud-api.yandex.net";
+
+/// Клиент API Яндекс.Диска.
+///
+/// Потокобезопасен, клонируется дёшево (внутри `reqwest::Client`).
+#[derive(Clone)]
+pub struct DiskClient {
+    http: reqwest::Client,
+    api_base: String,
+    token: Option<String>,
+}
+
+impl Default for DiskClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DiskClient {
+    /// Клиент без токена (только публичные ссылки).
+    pub fn new() -> Self {
+        Self::with_base(DEFAULT_API_BASE, None)
+    }
+
+    /// Клиент с OAuth-токеном (свой диск).
+    pub fn with_token(token: impl Into<String>) -> Self {
+        Self::with_base(DEFAULT_API_BASE, Some(token.into()))
+    }
+
+    /// Клиент с произвольным базовым URL (для тестов/wiremock).
+    pub fn with_base(api_base: impl Into<String>, token: Option<String>) -> Self {
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("YadiskRust/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("не удалось создать HTTP-клиент");
+        Self {
+            http,
+            api_base: api_base.into().trim_end_matches('/').to_string(),
+            token,
+        }
+    }
+
+    pub fn set_token(&mut self, token: Option<String>) {
+        self.token = token;
+    }
+
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{}", self.api_base, path)
+    }
+
+    fn auth(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match self.token.as_deref() {
+            Some(t) => rb.header(reqwest::header::AUTHORIZATION, format!("OAuth {t}")),
+            None => rb,
+        }
+    }
+
+    /// Разобрать ответ: 2xx → JSON, иначе → `ApiError::Api` с кодом и текстом.
+    async fn parse<T: DeserializeOwned>(resp: reqwest::Response) -> ApiResult<T> {
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if status.is_success() {
+            serde_json::from_slice(&bytes).map_err(|e| {
+                let sample: String = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).into();
+                ApiError::Decode(format!("{e}; ответ начинается с: {sample}"))
+            })
+        } else {
+            Err(Self::error_from_body(status.as_u16(), &bytes))
+        }
+    }
+
+    fn error_from_body(status: u16, bytes: &[u8]) -> ApiError {
+        #[derive(Deserialize)]
+        struct ErrBody {
+            error: Option<String>,
+            description: Option<String>,
+            message: Option<String>,
+        }
+        let parsed: Option<ErrBody> = serde_json::from_slice(bytes).ok();
+        let code = parsed
+            .as_ref()
+            .and_then(|b| b.error.clone())
+            .unwrap_or_else(|| "Unknown".to_string());
+        let message = parsed
+            .as_ref()
+            .and_then(|b| b.description.clone().or_else(|| b.message.clone()))
+            .unwrap_or_else(|| String::from_utf8_lossy(&bytes[..bytes.len().min(300)]).into_owned());
+        ApiError::Api {
+            status,
+            code,
+            message,
+        }
+    }
+
+    // ---------- Публичные ресурсы (без токена) ----------
+
+    /// Метаданные публичного ресурса и первая страница содержимого, если это папка.
+    pub async fn public_meta(
+        &self,
+        public_key: &str,
+        path: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> ApiResult<PublicMeta> {
+        let limit_s = limit.to_string();
+        let offset_s = offset.to_string();
+        let mut query: Vec<(&str, &str)> = vec![
+            ("public_key", public_key),
+            ("limit", &limit_s),
+            ("offset", &offset_s),
+        ];
+        if let Some(p) = path {
+            query.push(("path", p));
+        }
+        let resp = self
+            .http
+            .get(self.url("/v1/disk/public/resources"))
+            .query(&query)
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Свежая ссылка на скачивание файла из публичного ресурса.
+    ///
+    /// Ссылку нельзя кэшировать надолго: запрашивать перед каждой попыткой/докачкой.
+    pub async fn public_download_href(&self, public_key: &str, path: Option<&str>) -> ApiResult<String> {
+        let mut query: Vec<(&str, &str)> = vec![("public_key", public_key)];
+        if let Some(p) = path {
+            query.push(("path", p));
+        }
+        let resp = self
+            .http
+            .get(self.url("/v1/disk/public/resources/download"))
+            .query(&query)
+            .send()
+            .await?;
+        let link: Link = Self::parse(resp).await?;
+        Ok(link.href)
+    }
+
+    // ---------- Свой диск (OAuth) ----------
+
+    /// Информация о диске и пользователе.
+    pub async fn disk_info(&self) -> ApiResult<DiskInfo> {
+        let resp = self
+            .auth(self.http.get(self.url("/v1/disk")))
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Содержимое папки на своём диске.
+    pub async fn list_folder(&self, path: &str, limit: u32, offset: u32) -> ApiResult<PublicMeta> {
+        let limit_s = limit.to_string();
+        let offset_s = offset.to_string();
+        let query: Vec<(&str, &str)> = vec![
+            ("path", path),
+            ("limit", &limit_s),
+            ("offset", &offset_s),
+        ];
+        let resp = self
+            .auth(self.http.get(self.url("/v1/disk/resources")))
+            .query(&query)
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Свежая ссылка на скачивание файла со своего диска.
+    pub async fn download_href(&self, path: &str) -> ApiResult<String> {
+        let resp = self
+            .auth(self.http.get(self.url("/v1/disk/resources/download")).query(&[("path", path)]))
+            .send()
+            .await?;
+        let link: Link = Self::parse(resp).await?;
+        Ok(link.href)
+    }
+
+    /// Ссылка для загрузки файла на свой диск.
+    pub async fn upload_href(&self, path: &str, overwrite: bool) -> ApiResult<Link> {
+        let overwrite_s = if overwrite { "true" } else { "false" };
+        let resp = self
+            .auth(
+                self.http
+                    .get(self.url("/v1/disk/resources/upload"))
+                    .query(&[("path", path), ("overwrite", overwrite_s)]),
+            )
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Создать папку на своём диске (409 «уже существует» считается успехом).
+    pub async fn create_folder(&self, path: &str) -> ApiResult<()> {
+        let resp = self
+            .auth(self.http.put(self.url("/v1/disk/resources")).query(&[("path", path)]))
+            .send()
+            .await?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let bytes = resp.bytes().await?;
+        let err = Self::error_from_body(status.as_u16(), &bytes);
+        if matches!(&err, ApiError::Api { status: 409, .. }) {
+            Ok(())
+        } else {
+            Err(err)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn public_meta_parses_and_paginates() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/disk/public/resources"))
+            .and(query_param("public_key", "abc"))
+            .and(query_param("offset", "100"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "name": "share",
+                "type": "dir",
+                "path": "/",
+                "_embedded": {
+                    "limit": 100, "offset": 100, "total": 101,
+                    "items": [
+                        {"name": "last.bin", "type": "file", "path": "/last.bin", "size": 42, "md5": "d41d8cd98f00b204e9800998ecf8427e"}
+                    ]
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = DiskClient::with_base(server.uri(), None);
+        let meta = client.public_meta("abc", None, 100, 100).await.unwrap();
+        assert!(meta.is_dir());
+        let list = meta.embedded.unwrap();
+        assert_eq!(list.total, 101);
+        assert_eq!(list.items.len(), 1);
+        assert_eq!(list.items[0].size, Some(42));
+    }
+
+    #[tokio::test]
+    async fn public_download_href_returns_href() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/disk/public/resources/download"))
+            .and(query_param("public_key", "abc"))
+            .and(query_param("path", "/foo/bar.bin"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "href": "https://downloader.dst.yandex.ru/disk/xyz",
+                "method": "GET",
+                "templated": false
+            })))
+            .mount(&server)
+            .await;
+
+        let client = DiskClient::with_base(server.uri(), None);
+        let href = client
+            .public_download_href("abc", Some("/foo/bar.bin"))
+            .await
+            .unwrap();
+        assert_eq!(href, "https://downloader.dst.yandex.ru/disk/xyz");
+    }
+
+    #[tokio::test]
+    async fn errors_mapped_to_api_error() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/disk/public/resources"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "error": "DiskNotFoundError",
+                "description": "Ресурс не найден"
+            })))
+            .mount(&server)
+            .await;
+
+        let client = DiskClient::with_base(server.uri(), None);
+        let err = client.public_meta("nope", None, 20, 0).await.unwrap_err();
+        assert!(err.is_not_found());
+        assert!(!err.is_retryable());
+        assert!(err.to_string().contains("DiskNotFoundError"));
+    }
+
+    #[tokio::test]
+    async fn retryable_on_429_and_5xx() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/disk/public/resources/download"))
+            .respond_with(ResponseTemplate::new(429).set_body_json(serde_json::json!({
+                "error": "TooManyRequests", "description": "подождите"
+            })))
+            .mount(&server)
+            .await;
+
+        let client = DiskClient::with_base(server.uri(), None);
+        let err = client.public_download_href("abc", None).await.unwrap_err();
+        assert!(err.is_retryable());
+        assert_eq!(err.status(), Some(429));
+    }
+}

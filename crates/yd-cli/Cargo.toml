@@ -1,0 +1,18 @@
+[package]
+name = "yd-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "yd"
+path = "src/main.rs"
+
+[dependencies]
+yd-service = { workspace = true }
+yd-core = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+serde_json = { workspace = true }

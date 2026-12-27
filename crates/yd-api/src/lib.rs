@@ -1,0 +1,18 @@
+//! Клиент REST API Яндекс.Диска.
+//!
+//! - публичные ресурсы (без токена): метаданные, список файлов, ссылка на скачивание;
+//! - свой диск (OAuth): инфо о диске, листинг, ссылки на скачивание/загрузку, создание папок;
+//! - OAuth device flow (заготовка `oauth`).
+//!
+//! Все URL API настраиваются через `DiskClient::with_base` — для тестов с wiremock.
+
+pub mod client;
+pub mod error;
+pub mod link;
+pub mod models;
+pub mod oauth;
+
+pub use client::{DEFAULT_API_BASE, DiskClient};
+pub use error::{ApiError, ApiResult};
+pub use link::extract_public_key;
+pub use models::{DiskInfo, Link, PublicMeta, ResourceList, User};

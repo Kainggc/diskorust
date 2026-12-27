@@ -1,0 +1,137 @@
+//! Клиент контрольного API (используется `yd-mcp` и `yd-cli`).
+
+use crate::dto::*;
+use crate::error::ControlError;
+use crate::control::ControlInfo;
+use serde::de::DeserializeOwned;
+use std::path::Path;
+
+/// Клиент loopback-API, который держит GUI-процесс.
+#[derive(Clone)]
+pub struct ControlClient {
+    base: String,
+    token: String,
+    http: reqwest::Client,
+}
+
+impl ControlClient {
+    pub fn new(base: impl Into<String>, token: impl Into<String>) -> Self {
+        Self {
+            base: base.into().trim_end_matches('/').to_string(),
+            token: token.into(),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    /// Клиент по данным `control.json`.
+    pub fn from_info(info: &ControlInfo) -> Self {
+        Self::new(format!("http://127.0.0.1:{}", info.port), info.token.clone())
+    }
+
+    /// Найти запущенное приложение по файлу `control.json`.
+    pub fn discover(control_json: &Path) -> Result<Self, ControlError> {
+        let info = crate::control::read_control_info(control_json)
+            .ok_or_else(|| ControlError::NotRunning(control_json.display().to_string()))?;
+        Ok(Self::from_info(&info))
+    }
+
+    fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        self.http
+            .request(method, format!("{}{}", self.base, path))
+            .bearer_auth(&self.token)
+    }
+
+    async fn parse<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T, ControlError> {
+        let status = resp.status();
+        let bytes = resp.bytes().await?;
+        if status.is_success() {
+            serde_json::from_slice(&bytes)
+                .map_err(|e| ControlError::Decode(format!("{e}")))
+        } else {
+            Err(ControlError::Api {
+                status: status.as_u16(),
+                body: String::from_utf8_lossy(&bytes).into_owned(),
+            })
+        }
+    }
+
+    pub async fn status(&self) -> Result<StatusResponse, ControlError> {
+        let resp = self.req(reqwest::Method::GET, "/api/v1/status").send().await?;
+        Self::parse(resp).await
+    }
+
+    pub async fn list_tasks(&self) -> Result<Vec<yd_core::Task>, ControlError> {
+        let resp = self.req(reqwest::Method::GET, "/api/v1/tasks").send().await?;
+        Self::parse(resp).await
+    }
+
+    pub async fn get_task(&self, task_id: &str) -> Result<TaskDetail, ControlError> {
+        let resp = self
+            .req(reqwest::Method::GET, &format!("/api/v1/tasks/{task_id}"))
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    pub async fn add_download(&self, body: &CreateDownloadRequest) -> Result<TaskAccepted, ControlError> {
+        let resp = self
+            .req(reqwest::Method::POST, "/api/v1/downloads")
+            .json(body)
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    pub async fn add_upload(&self, body: &CreateUploadRequest) -> Result<TaskAccepted, ControlError> {
+        let resp = self
+            .req(reqwest::Method::POST, "/api/v1/uploads")
+            .json(body)
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    pub async fn pause_task(&self, task_id: &str) -> Result<(), ControlError> {
+        self.action(task_id, "pause").await
+    }
+
+    pub async fn resume_task(&self, task_id: &str) -> Result<(), ControlError> {
+        self.action(task_id, "resume").await
+    }
+
+    pub async fn cancel_task(&self, task_id: &str) -> Result<(), ControlError> {
+        self.action(task_id, "cancel").await
+    }
+
+    pub async fn verify_task(&self, task_id: &str) -> Result<(), ControlError> {
+        self.action(task_id, "verify").await
+    }
+
+    async fn action(&self, task_id: &str, action: &str) -> Result<(), ControlError> {
+        let resp = self
+            .req(reqwest::Method::POST, &format!("/api/v1/tasks/{task_id}/{action}"))
+            .send()
+            .await?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            Err(ControlError::Api { status, body })
+        }
+    }
+
+    pub async fn remove_task(&self, task_id: &str) -> Result<(), ControlError> {
+        let resp = self
+            .req(reqwest::Method::DELETE, &format!("/api/v1/tasks/{task_id}"))
+            .send()
+            .await?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            Err(ControlError::Api { status, body })
+        }
+    }
+}

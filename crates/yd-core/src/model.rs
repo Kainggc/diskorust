@@ -1,0 +1,237 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// Идентификатор задачи (UUID v4).
+pub type TaskId = String;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    /// Скачивание по публичной ссылке.
+    Download,
+    /// Загрузка локальных файлов/папок на свой Диск.
+    Upload,
+    /// Только проверка хэшей (verify-only) для существующей загрузки.
+    Verify,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Queued,
+    /// Обход ссылки/папки, сбор списка файлов.
+    Scanning,
+    Running,
+    Paused,
+    Verifying,
+    Completed,
+    Failed,
+    Canceled,
+}
+
+impl TaskStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Canceled
+        )
+    }
+
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Scanning | Self::Running | Self::Verifying)
+    }
+}
+
+impl std::fmt::Display for TaskStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            Self::Queued => "queued",
+            Self::Scanning => "scanning",
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Verifying => "verifying",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Canceled => "canceled",
+        };
+        f.write_str(s)
+    }
+}
+
+/// Откуда задача берёт данные.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TaskSource {
+    /// Публичная ссылка Яндекс.Диска.
+    PublicLink { url: String, public_key: String },
+    /// Локальные пути (для выгрузки на Диск).
+    LocalPaths { paths: Vec<PathBuf> },
+    /// Пути на своём Диске (для листинга/скачивания).
+    AccountPaths { paths: Vec<String> },
+}
+
+/// Настройки конкретной задачи.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskOptions {
+    /// Сколько файлов качать одновременно; `None` — глобальная настройка (16).
+    pub concurrency: Option<usize>,
+    /// Проверять хэши после скачивания.
+    pub verify: bool,
+    /// Оставлять `.part` после отмены (даёт докачку позже).
+    pub keep_part_on_cancel: bool,
+    /// Сохранять корневую папку публичной ссылки в дереве.
+    pub preserve_root_folder: bool,
+    /// Перезаписывать существующие файлы на Диске при выгрузке.
+    pub overwrite_uploads: bool,
+}
+
+impl Default for TaskOptions {
+    fn default() -> Self {
+        Self {
+            concurrency: None,
+            verify: true,
+            keep_part_on_cancel: true,
+            preserve_root_folder: true,
+            overwrite_uploads: false,
+        }
+    }
+}
+
+/// Задача: одна строка «скачать/загрузить/проверить» со списком файлов.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Task {
+    pub id: TaskId,
+    pub kind: TaskKind,
+    pub status: TaskStatus,
+    pub source: TaskSource,
+    pub dest_dir: PathBuf,
+    pub total_files: u64,
+    pub done_files: u64,
+    pub total_bytes: u64,
+    /// Скачано/отправлено байт (сумма по файлам, включая `.part`).
+    pub done_bytes: u64,
+    pub error: Option<String>,
+    /// Unix ms.
+    pub created_at: i64,
+    /// Unix ms.
+    pub updated_at: i64,
+    pub options: TaskOptions,
+}
+
+impl Task {
+    /// Доля готовности 0.0..=1.0 (по байтам, если они известны, иначе по файлам).
+    pub fn progress_fraction(&self) -> f32 {
+        if self.total_bytes > 0 {
+            (self.done_bytes as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32
+        } else if self.total_files > 0 {
+            (self.done_files as f64 / self.total_files as f64).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStatus {
+    Pending,
+    Downloading,
+    Uploading,
+    Paused,
+    Verifying,
+    Done,
+    Failed,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub task_id: TaskId,
+    /// Порядковый номер файла в задаче.
+    pub idx: u32,
+    /// Путь внутри публичной ссылки / на Диске (например `/photos/1.jpg`).
+    pub remote_path: String,
+    /// Относительный путь в папке назначения (например `photos/1.jpg`).
+    pub local_rel: PathBuf,
+    pub size: u64,
+    pub md5: Option<String>,
+    pub sha256: Option<String>,
+    pub status: FileStatus,
+    pub bytes_done: u64,
+    pub error: Option<String>,
+}
+
+impl FileEntry {
+    /// Полный локальный путь в папке назначения задачи.
+    pub fn local_path(&self, dest_dir: &std::path::Path) -> PathBuf {
+        dest_dir.join(&self.local_rel)
+    }
+}
+
+/// Хэш-алгоритм проверки.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HashAlgo {
+    Sha256,
+    Md5,
+}
+
+impl FileEntry {
+    /// Какой хэш можно проверить: SHA-256 предпочтительно, MD5 — fallback.
+    pub fn best_hash(&self) -> Option<(HashAlgo, &str)> {
+        if let Some(s) = self.sha256.as_deref() {
+            return Some((HashAlgo::Sha256, s));
+        }
+        if let Some(s) = self.md5.as_deref() {
+            return Some((HashAlgo::Md5, s));
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_prefers_bytes() {
+        let mut t = Task {
+            id: "t".into(),
+            kind: TaskKind::Download,
+            status: TaskStatus::Running,
+            source: TaskSource::PublicLink {
+                url: "https://disk.yandex.ru/d/x".into(),
+                public_key: "x".into(),
+            },
+            dest_dir: PathBuf::from("C:/tmp"),
+            total_files: 10,
+            done_files: 5,
+            total_bytes: 1000,
+            done_bytes: 250,
+            error: None,
+            created_at: 0,
+            updated_at: 0,
+            options: TaskOptions::default(),
+        };
+        assert!((t.progress_fraction() - 0.25).abs() < 1e-6);
+        t.total_bytes = 0;
+        t.done_bytes = 0;
+        assert!((t.progress_fraction() - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sha256_preferred_over_md5() {
+        let f = FileEntry {
+            task_id: "t".into(),
+            idx: 0,
+            remote_path: "/a.bin".into(),
+            local_rel: PathBuf::from("a.bin"),
+            size: 1,
+            md5: Some("m".into()),
+            sha256: Some("s".into()),
+            status: FileStatus::Pending,
+            bytes_done: 0,
+            error: None,
+        };
+        assert_eq!(f.best_hash(), Some((HashAlgo::Sha256, "s")));
+    }
+}
