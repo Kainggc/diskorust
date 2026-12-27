@@ -53,8 +53,8 @@
 - [ ] Публичная ссылка после выгрузки: `PUT /v1/disk/resources/publish?path=` → `Link` → `GET href` → `public_url`/`public_key`; отмена — `PUT /v1/disk/resources/unpublish?path=` — готово когда после загрузки из GUI можно скопировать ссылку и она открывается в браузере.
 
 ## 11. MCP
-- [ ] `yadisk-mcp` stdio со всеми инструментами v1 — готово когда Hermes видит сервер и выполняет `yd_add_download` → `yd_get_task` до Done.
+- [~] `yadisk-mcp` stdio со всеми инструментами v1 — сервер реализован (rmcp 3.17: `#[tool_router]`/`#[tool_handler]`, 14 инструментов: status/tasks/task/add_download/add_upload/pause/resume/cancel/verify/remove/get_account/list_remote/get_settings/get_connection; стdio-рукопожатие 2025-06-18, `tools/list` и ответ «приложение не запущено» проверены вручную по stdio). End-to-end (`yd_add_download` → `yd_get_task` до Done) — после появления GUI, тогда отметить [x].
 
 ## 12. Финал
+- [x] (опц.) тонкий `yd-cli` — готово: `yd` (clap) через `ControlClient`: status/list/task/download/pause/resume/cancel/verify/remove/settings/connection; `yd --help` и понятная ошибка при закрытом приложении проверены.
 - [ ] Release-сборка `yadisk.exe` + `yadisk-mcp.exe`, иконка, README — готово когда бинари запускаются вне каталога сборки.
-- [ ] (опц.) тонкий `yd-cli`.

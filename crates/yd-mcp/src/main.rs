@@ -1,16 +1,25 @@
 //! `yadisk-mcp` — MCP-сервер (stdio), тонкий мост к контрольному API
-//! запущенного GUI (`yd-app`).
+//! запущенного GUI (`yadisk.exe`).
 //!
-//! Инструменты v1 (этап 11): yd_list_tasks, yd_get_task, yd_add_download,
-//! yd_add_upload, yd_pause_task, yd_resume_task, yd_cancel_task,
-//! yd_verify_task, yd_remove_task, yd_get_account, yd_list_remote, yd_get_status.
+//! Инструменты v1: yd_list_tasks, yd_get_task, yd_add_download, yd_add_upload,
+//! yd_pause_task, yd_resume_task, yd_cancel_task, yd_verify_task,
+//! yd_remove_task, yd_get_account, yd_list_remote, yd_get_status
+//! (+ yd_get_settings, yd_get_connection).
 //!
 //! Подключение в MCP-хосте (Hermes / Claude Desktop):
 //! `{"command": "yadisk-mcp.exe"}`.
 
 use clap::Parser;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{ServerCapabilities, ServerConfig};
+use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use yd_core::AppPaths;
+use yd_service::{
+    ControlClient, CreateDownloadRequest, CreateUploadRequest, ErrorEnvelope,
+};
 
 #[derive(Parser, Debug)]
 #[command(name = "yadisk-mcp", version, about = "MCP-сервер для YaDisk Rust (stdio)")]
@@ -24,6 +33,268 @@ struct Args {
     info: bool,
 }
 
+#[derive(Debug, Clone)]
+struct YadiskMcp {
+    control_json: PathBuf,
+    #[allow(dead_code, reason = "поле читает макрос #[tool_handler]")]
+    tool_router: ToolRouter<Self>,
+}
+
+fn mcp_err(e: impl std::fmt::Display) -> rmcp::ErrorData {
+    rmcp::ErrorData::internal_error(e.to_string(), None)
+}
+
+fn to_json<T: Serialize>(v: &T) -> Result<String, rmcp::ErrorData> {
+    serde_json::to_string_pretty(v).map_err(mcp_err)
+}
+
+impl YadiskMcp {
+    fn new(control_json: PathBuf) -> Self {
+        Self {
+            control_json,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    fn client(&self) -> Result<ControlClient, rmcp::ErrorData> {
+        ControlClient::discover(&self.control_json).map_err(|e| {
+            let env = ErrorEnvelope::new(
+                "not_running",
+                format!("приложение YaDisk Rust (yadisk.exe) не запущено или недоступно: {e}"),
+            );
+            mcp_err(serde_json::to_string(&env).unwrap_or_else(|_| e.to_string()))
+        })
+    }
+}
+
+// ---------- Параметры инструментов ----------
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct TaskIdParams {
+    /// Идентификатор задачи.
+    task_id: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct GetTaskParams {
+    /// Идентификатор задачи.
+    task_id: String,
+    /// Только проблемные файлы (ошибка/пропуск).
+    #[serde(default)]
+    only_failed: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct AddDownloadParams {
+    /// Публичная ссылка Яндекс.Диска (disk.yandex.ru/d/…, yadi.sk/d/…).
+    url: String,
+    /// Папка, куда скачивать. Не указана — папка по умолчанию из настроек.
+    #[serde(default)]
+    dest_dir: Option<String>,
+    /// Сколько файлов качать одновременно (1..128); не указано — из настроек.
+    #[serde(default)]
+    concurrency: Option<usize>,
+    /// Проверять хэши после скачивания; не указано — из настроек.
+    #[serde(default)]
+    verify: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct AddUploadParams {
+    /// Локальные файлы/папки для выгрузки на свой Диск.
+    paths: Vec<String>,
+    /// Папка на Диске (например `/backups`).
+    dest_dir: String,
+    /// Перезаписывать существующие файлы.
+    #[serde(default)]
+    overwrite: Option<bool>,
+    /// Сколько файлов грузить одновременно.
+    #[serde(default)]
+    concurrency: Option<usize>,
+}
+
+#[tool_router]
+impl YadiskMcp {
+    /// Состояние приложения: версия, активные задачи, число одновременных загрузок и сведения о подключении (страна/IP/провайдер — видно, идёт ли трафик через VPN).
+    #[tool(name = "yd_get_status")]
+    async fn yd_get_status(&self) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        let status = c.status().await.map_err(mcp_err)?;
+        let connection = c.connection_info().await.ok();
+        to_json(&serde_json::json!({
+            "status": status,
+            "connection": connection,
+        }))
+    }
+
+    /// Список задач скачивания/выгрузки (id, статус, прогресс, папка).
+    #[tool(name = "yd_list_tasks")]
+    async fn yd_list_tasks(&self) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        let tasks = c.list_tasks().await.map_err(mcp_err)?;
+        to_json(&tasks)
+    }
+
+    /// Подробности задачи: статус, прогресс, ошибка и список файлов (путь, размер, готово байт, статус, ошибка).
+    #[tool(name = "yd_get_task")]
+    async fn yd_get_task(
+        &self,
+        Parameters(GetTaskParams { task_id, only_failed }): Parameters<GetTaskParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        let mut d = c.get_task(&task_id).await.map_err(mcp_err)?;
+        if only_failed {
+            d.files.retain(|f| {
+                matches!(
+                    f.status,
+                    yd_core::FileStatus::Failed | yd_core::FileStatus::Skipped
+                )
+            });
+        }
+        to_json(&d)
+    }
+
+    /// Начать скачивание публичной ссылки Яндекс.Диска. Возвращает task_id; прогресс — через yd_get_task.
+    #[tool(name = "yd_add_download")]
+    async fn yd_add_download(
+        &self,
+        Parameters(p): Parameters<AddDownloadParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        let accepted = c
+            .add_download(&CreateDownloadRequest {
+                url: p.url,
+                dest_dir: p.dest_dir.map(PathBuf::from),
+                concurrency: p.concurrency,
+                verify: p.verify,
+            })
+            .await
+            .map_err(mcp_err)?;
+        to_json(&accepted)
+    }
+
+    /// Выгрузить локальные файлы/папки на свой Диск (нужна авторизация; этап 10).
+    #[tool(name = "yd_add_upload")]
+    async fn yd_add_upload(
+        &self,
+        Parameters(p): Parameters<AddUploadParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        let accepted = c
+            .add_upload(&CreateUploadRequest {
+                paths: p.paths.into_iter().map(PathBuf::from).collect(),
+                dest_dir: p.dest_dir,
+                overwrite: p.overwrite,
+                concurrency: p.concurrency,
+            })
+            .await
+            .map_err(mcp_err)?;
+        to_json(&accepted)
+    }
+
+    /// Поставить задачу на паузу (in-flight запросы прерываются, .part сохраняется).
+    #[tool(name = "yd_pause_task")]
+    async fn yd_pause_task(
+        &self,
+        Parameters(TaskIdParams { task_id }): Parameters<TaskIdParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        c.pause_task(&task_id).await.map_err(mcp_err)?;
+        Ok(format!("Задача {task_id} поставлена на паузу."))
+    }
+
+    /// Продолжить задачу с паузы или после перезапуска (докачка с .part).
+    #[tool(name = "yd_resume_task")]
+    async fn yd_resume_task(
+        &self,
+        Parameters(TaskIdParams { task_id }): Parameters<TaskIdParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        c.resume_task(&task_id).await.map_err(mcp_err)?;
+        Ok(format!("Задача {task_id} продолжена."))
+    }
+
+    /// Отменить задачу.
+    #[tool(name = "yd_cancel_task")]
+    async fn yd_cancel_task(
+        &self,
+        Parameters(TaskIdParams { task_id }): Parameters<TaskIdParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        c.cancel_task(&task_id).await.map_err(mcp_err)?;
+        Ok(format!("Задача {task_id} отменена."))
+    }
+
+    /// Проверить хэши файлов задачи (verify-only, без сети). Результат — в yd_get_task (статус completed/failed и ошибки файлов).
+    #[tool(name = "yd_verify_task")]
+    async fn yd_verify_task(
+        &self,
+        Parameters(TaskIdParams { task_id }): Parameters<TaskIdParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        c.verify_task(&task_id).await.map_err(mcp_err)?;
+        Ok(format!("Проверка хэшей задачи {task_id} запущена."))
+    }
+
+    /// Удалить задачу из списка (скачанные файлы на диске не трогаются).
+    #[tool(name = "yd_remove_task")]
+    async fn yd_remove_task(
+        &self,
+        Parameters(TaskIdParams { task_id }): Parameters<TaskIdParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        c.remove_task(&task_id).await.map_err(mcp_err)?;
+        Ok(format!("Задача {task_id} удалена из списка."))
+    }
+
+    /// Аккаунт Яндекс.Диска: имя, занято/лимит. Пока не реализовано (этап 9, OAuth).
+    #[tool(name = "yd_get_account")]
+    async fn yd_get_account(&self) -> Result<String, rmcp::ErrorData> {
+        Err(mcp_err(
+            "аккаунт: вход в Яндекс.Диск (OAuth) — этап 9, пока не реализовано",
+        ))
+    }
+
+    /// Листинг папки своего Диска. Пока не реализовано (этап 9, OAuth).
+    #[tool(name = "yd_list_remote")]
+    async fn yd_list_remote(&self) -> Result<String, rmcp::ErrorData> {
+        Err(mcp_err(
+            "листинг своего Диска: вход в Яндекс.Диск (OAuth) — этап 9, пока не реализовано",
+        ))
+    }
+
+    /// Настройки приложения: число одновременных загрузок, папка скачивания по умолчанию и др.
+    #[tool(name = "yd_get_settings")]
+    async fn yd_get_settings(&self) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        let s = c.get_settings().await.map_err(mcp_err)?;
+        to_json(&s)
+    }
+
+    /// Проверка подключения: IP, страна, город, провайдер — понять, идёт ли трафик через VPN.
+    #[tool(name = "yd_get_connection")]
+    async fn yd_get_connection(&self) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        let info = c.connection_info().await.map_err(mcp_err)?;
+        to_json(&info)
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for YadiskMcp {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(rmcp::model::Implementation::new(
+                "yadisk-mcp",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(
+            "YaDisk Rust: скачивание публичных ссылок Яндекс.Диска (докачка, пауза, verify-only) и выгрузка на свой Диск. \
+             Приложение должно быть запущено (yadisk.exe). Начни с yd_get_status, затем yd_add_download и опрашивай yd_get_task.",
+        )
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
@@ -34,10 +305,24 @@ async fn main() -> anyhow::Result<()> {
     if args.info {
         println!("MCP-сервер YaDisk Rust (stdio).");
         println!("control.json: {}", control_file.display());
-        println!("Подключение в MCP-хосте: {{\"command\": \"<путь>\\yadisk-mcp.exe\"}}");
+        println!("Подключение в MCP-хосте: {{\"command\": \"<путь>\\\\yadisk-mcp.exe\"}}");
         return Ok(());
     }
 
-    // Этап 11: rmcp stdio-сервер с инструментами из doc-комментария.
-    anyhow::bail!("yadisk-mcp: MCP-сервер ещё не реализован (этап 11 плана)")
+    // Логи — только в stderr (stdout занят протоколом MCP).
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .try_init();
+
+    let server = YadiskMcp::new(control_file);
+    let service = server
+        .serve(rmcp::transport::stdio())
+        .await
+        .map_err(|e| anyhow::anyhow!("не удалось запустить MCP stdio: {e}"))?;
+    service.waiting().await?;
+    Ok(())
 }
