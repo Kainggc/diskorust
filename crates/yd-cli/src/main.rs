@@ -1,34 +1,71 @@
-//! `yd` — опциональный тонкий CLI над контрольным API запущенного GUI.
+//! `yd` — тонкий CLI над контрольным API запущенного приложения (`yadisk.exe`).
 //!
-//! Реализация — этап 12 (после GUI и MCP). Пока только контракт команд.
+//! Все команды идут через `ControlClient` (loopback + Bearer из `control.json`).
+//! Если GUI закрыт — понятная ошибка «приложение не запущено».
 
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
-use yd_core::AppPaths;
+use yd_core::{AppPaths, TaskStatus};
+use yd_service::{ControlClient, CreateDownloadRequest, SettingsPatch};
 
 #[derive(Parser, Debug)]
 #[command(name = "yd", version, about = "CLI для YaDisk Rust (через запущенное приложение)")]
 struct Args {
+    /// Путь к control.json (по умолчанию — профиль текущего пользователя).
+    #[arg(long, global = true)]
+    control_file: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Статус приложения и движка.
+    /// Статус приложения, подключения и движка.
     Status,
     /// Список задач.
     List,
+    /// Подробности задачи (файлы внутри).
+    Task {
+        task_id: String,
+        /// Только проблемные файлы (ошибки/пропущенные).
+        #[arg(long)]
+        failed: bool,
+    },
     /// Скачать публичную ссылку.
     Download {
         url: String,
-        dest_dir: PathBuf,
+        /// Папка назначения (по умолчанию — папка по умолчанию из настроек).
+        #[arg(long)]
+        dest: Option<PathBuf>,
+        #[arg(long)]
+        concurrency: Option<usize>,
+        /// Не проверять хэши после скачивания.
+        #[arg(long)]
+        no_verify: bool,
+    },
+    /// Пауза задачи.
+    Pause { task_id: String },
+    /// Продолжить задачу.
+    Resume { task_id: String },
+    /// Отменить задачу.
+    Cancel { task_id: String },
+    /// Пересчитать хэши файлов задачи (verify-only, без сети).
+    Verify { task_id: String },
+    /// Удалить задачу из списка (файлы на диске не трогаются).
+    Remove { task_id: String },
+    /// Показать или изменить настройки.
+    Settings {
+        /// Новая папка скачивания по умолчанию.
+        #[arg(long)]
+        default_dest: Option<PathBuf>,
+        /// Число одновременных загрузок (1..=128).
         #[arg(long)]
         concurrency: Option<usize>,
     },
-    /// Проверить хэши файлов задачи (verify-only).
-    Verify { task_id: String },
-    /// Выгрузить локальные пути на свой Диск.
+    /// Проверить, из какой страны/через какой IP приложение видит интернет (VPN?).
+    Connection,
+    /// Выгрузить локальные пути на свой Диск (пока не реализовано).
     Upload {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
@@ -36,17 +73,171 @@ enum Cmd {
     },
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
-    let control_json = AppPaths::resolve().control_json();
+fn human_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} Б")
+    } else {
+        format!("{v:.1} {}", UNITS[i])
+    }
+}
 
-    // Этап 12: вызовы ControlClient; сейчас — понятная заглушка.
+fn human_status(s: TaskStatus) -> &'static str {
+    match s {
+        TaskStatus::Queued => "в очереди",
+        TaskStatus::Scanning => "обход ссылки",
+        TaskStatus::Running => "качается",
+        TaskStatus::Paused => "пауза",
+        TaskStatus::Verifying => "проверка",
+        TaskStatus::Completed => "готово",
+        TaskStatus::Failed => "ошибка",
+        TaskStatus::Canceled => "отменена",
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    let control_json = args
+        .control_file
+        .unwrap_or_else(|| AppPaths::resolve().control_json());
+    let client = ControlClient::discover(&control_json)
+        .with_context(|| format!(
+            "не удалось подключиться к приложению (control.json: {}). Запущено ли yadisk.exe?",
+            control_json.display()
+        ))?;
+
     match args.cmd {
         Cmd::Status => {
-            println!("control.json: {}", control_json.display());
-            anyhow::bail!("yd-cli: ещё не реализован (этап 12)")
+            let st = client.status().await?;
+            println!("YaDisk Rust {} (API v{})", st.app_version, st.api_version);
+            println!("PID: {}   одновременных загрузок: {}   активных задач: {}",
+                st.pid, st.concurrency, st.active_tasks);
+            match client.connection_info().await {
+                Ok(c) => {
+                    let org = c.org.as_deref().unwrap_or("—");
+                    let city = c.city.as_deref().unwrap_or("—");
+                    println!("Подключение: {} ({}) — {}, {} | {}",
+                        c.country, c.country_code, city, c.ip, org);
+                }
+                Err(e) => println!("Подключение: не удалось определить ({e})"),
+            }
         }
-        _ => anyhow::bail!("yd-cli: ещё не реализован (этап 12)"),
+        Cmd::List => {
+            let tasks = client.list_tasks().await?;
+            if tasks.is_empty() {
+                println!("Задач нет.");
+            }
+            for t in tasks {
+                println!("{}  [{}]  {}/{} файлов, {} / {}  → {}  {}",
+                    t.id,
+                    human_status(t.status),
+                    t.done_files, t.total_files,
+                    human_bytes(t.done_bytes), human_bytes(t.total_bytes),
+                    t.dest_dir.display(),
+                    t.error.as_deref().map(|e| format!("| {e}")).unwrap_or_default(),
+                );
+            }
+        }
+        Cmd::Task { task_id, failed } => {
+            let d = client.get_task(&task_id).await?;
+            let t = &d.task;
+            println!("Задача {}  [{}]  {}/{} файлов, {} / {}",
+                t.id, human_status(t.status), t.done_files, t.total_files,
+                human_bytes(t.done_bytes), human_bytes(t.total_bytes));
+            println!("Папка: {}", t.dest_dir.display());
+            if let Some(e) = &t.error {
+                println!("Ошибка: {e}");
+            }
+            let mut n = 0;
+            for f in &d.files {
+                let is_bad = matches!(f.status, yd_core::FileStatus::Failed | yd_core::FileStatus::Skipped);
+                if failed && !is_bad {
+                    continue;
+                }
+                n += 1;
+                println!("  [{}] {} ({} / {}){}",
+                    format!("{:?}", f.status).to_lowercase(),
+                    f.local_rel.display(),
+                    human_bytes(f.bytes_done), human_bytes(f.size),
+                    f.error.as_deref().map(|e| format!(" — {e}")).unwrap_or_default());
+            }
+            if n == 0 && failed {
+                println!("Проблемных файлов нет.");
+            }
+        }
+        Cmd::Download { url, dest, concurrency, no_verify } => {
+            let accepted = client
+                .add_download(&CreateDownloadRequest {
+                    url,
+                    dest_dir: dest,
+                    concurrency,
+                    verify: if no_verify { Some(false) } else { None },
+                })
+                .await?;
+            println!("{}", accepted.task_id);
+        }
+        Cmd::Pause { task_id } => {
+            client.pause_task(&task_id).await?;
+            println!("Пауза: {task_id}");
+        }
+        Cmd::Resume { task_id } => {
+            client.resume_task(&task_id).await?;
+            println!("Продолжено: {task_id}");
+        }
+        Cmd::Cancel { task_id } => {
+            client.cancel_task(&task_id).await?;
+            println!("Отменено: {task_id}");
+        }
+        Cmd::Verify { task_id } => {
+            client.verify_task(&task_id).await?;
+            println!("Проверка запущена: {task_id}");
+        }
+        Cmd::Remove { task_id } => {
+            client.remove_task(&task_id).await?;
+            println!("Удалено из списка: {task_id}");
+        }
+        Cmd::Settings { default_dest, concurrency } => {
+            if default_dest.is_none() && concurrency.is_none() {
+                let s = client.get_settings().await?;
+                println!("одновременных загрузок: {}", s.settings.concurrency);
+                println!("проверять хэши: {}", if s.settings.verify_after_download { "да" } else { "нет" });
+                println!("оставлять .part при отмене: {}", if s.settings.keep_part_on_cancel { "да" } else { "нет" });
+                println!("сохранять корневую папку: {}", if s.settings.preserve_root_folder { "да" } else { "нет" });
+                println!("перезаписывать при выгрузке: {}", if s.settings.overwrite_uploads { "да" } else { "нет" });
+                println!("папка по умолчанию: {}", s.default_dest_dir.display());
+            } else {
+                let s = client
+                    .patch_settings(&SettingsPatch {
+                        default_dest_dir: default_dest,
+                        concurrency,
+                        ..Default::default()
+                    })
+                    .await?;
+                println!("Сохранено. Папка по умолчанию: {}   загрузок: {}",
+                    s.default_dest_dir.display(), s.settings.concurrency);
+            }
+        }
+        Cmd::Connection => {
+            match client.connection_info().await {
+                Ok(c) => {
+                    println!("IP: {}", c.ip);
+                    println!("Страна: {} ({})", c.country, c.country_code);
+                    if let Some(city) = &c.city { println!("Город: {city}"); }
+                    if let Some(org) = &c.org { println!("Провайдер: {org}"); }
+                }
+                Err(e) => println!("Не удалось определить подключение: {e}"),
+            }
+        }
+        Cmd::Upload { .. } => {
+            anyhow::bail!("выгрузка на Диск в CLI пока не реализована (идёт этап 10; используйте GUI)");
+        }
     }
+    Ok(())
 }
