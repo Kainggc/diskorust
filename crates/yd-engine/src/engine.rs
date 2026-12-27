@@ -1,17 +1,45 @@
-//! Движок: конфигурация, команды и точки входа.
+//! Движок: реестр задач в памяти (атомарные счётчики), координаторы
+//! загрузки/проверки, чекпоинты в redb, события для GUI/MCP.
 //!
-//! Реализация очереди/воркеров — этапы 3–4. Здесь зафиксирован публичный
-//! контракт, чтобы `yd-service` и `yd-app` писались против него сразу.
+//! Оптимизации под большие объёмы (2 ТБ и сотни тысяч файлов):
+//! - состояние файлов в памяти (`FileSlot` + атомики), без блокировки на каждом чанке;
+//! - в базу пишутся только «грязные» файлы (in-flight и изменившие статус),
+//!   а не весь список; задача сохраняется раз в секунду;
+//! - один поток на файл, запись буфером 512 КБ, хэш считается инкрементально
+//!   по ходу скачивания (докачка дохеширует только префикс `.part`);
+//! - очередь отсортирована по размеру (крупные файлы стартуют первыми);
+//! - события прогресса — 4 раза в секунду, не на каждый чанк.
 
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::sync::broadcast;
-use yd_core::{AppSettings, CoreResult, Store, TaskId};
-
+use crate::download;
 use crate::events::EngineEvent;
+use crate::verify;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::broadcast;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+use yd_api::{extract_public_key, DiskClient};
+use yd_core::{
+    CoreError, CoreResult, FileEntry, FileStatus, HashAlgo, Store, Task, TaskId, TaskKind,
+    TaskOptions, TaskSource, TaskStatus,
+};
 
 /// Размер канала событий (при переполнении подписчик получает `Lagged`).
 pub const EVENT_CHANNEL_CAPACITY: usize = 1024;
+
+/// Интервал тика прогресса/чекпоинтов.
+const TICK_INTERVAL: Duration = Duration::from_millis(250);
+/// Интервал сохранения сводки задачи в базу.
+const TASK_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 /// Настройки движка на запуск.
 #[derive(Clone, Debug)]
@@ -41,8 +69,8 @@ impl Default for EngineConfig {
     }
 }
 
-impl From<&AppSettings> for EngineConfig {
-    fn from(s: &AppSettings) -> Self {
+impl From<&yd_core::AppSettings> for EngineConfig {
+    fn from(s: &yd_core::AppSettings) -> Self {
         Self {
             concurrency: s.concurrency.max(1),
             verify_after_download: s.verify_after_download,
@@ -57,38 +85,339 @@ impl From<&AppSettings> for EngineConfig {
 pub enum Command {
     /// Начать/поставить в очередь скачивание по публичной ссылке.
     StartDownload { task_id: TaskId },
-    /// Выгрузить локальные пути на Диск (задача уже создана в Store).
-    StartUpload { task_id: TaskId },
+    /// Продолжить паузную/прерванную задачу.
+    Resume(TaskId),
     /// Пауза: отменить in-flight запросы, сохранить `.part` и прогресс.
     Pause(TaskId),
-    /// Продолжить с паузой/после перезапуска.
-    Resume(TaskId),
     /// Отмена задачи.
     Cancel(TaskId),
-    /// Запустить verify-only для задачи загрузки.
+    /// Проверить хэши файлов задачи без сети (verify-only).
     VerifyOnly(TaskId),
     /// Удалить задачу из Store (файлы на диске не трогаем).
     Remove(TaskId),
+    /// Выгрузка на Диск (этап 10).
+    StartUpload { task_id: TaskId },
 }
 
-/// Движок загрузок/выгрузки.
-///
-/// Создаётся один раз владельцем процесса (GUI). Клонируется через `Arc<Engine>`.
+// ---------- Коды статусов для атомиков ----------
+
+fn task_status_to_u8(s: TaskStatus) -> u8 {
+    match s {
+        TaskStatus::Queued => 0,
+        TaskStatus::Scanning => 1,
+        TaskStatus::Running => 2,
+        TaskStatus::Paused => 3,
+        TaskStatus::Verifying => 4,
+        TaskStatus::Completed => 5,
+        TaskStatus::Failed => 6,
+        TaskStatus::Canceled => 7,
+    }
+}
+
+fn u8_to_task_status(v: u8) -> TaskStatus {
+    match v {
+        1 => TaskStatus::Scanning,
+        2 => TaskStatus::Running,
+        3 => TaskStatus::Paused,
+        4 => TaskStatus::Verifying,
+        5 => TaskStatus::Completed,
+        6 => TaskStatus::Failed,
+        7 => TaskStatus::Canceled,
+        _ => TaskStatus::Queued,
+    }
+}
+
+fn file_status_to_u8(s: FileStatus) -> u8 {
+    match s {
+        FileStatus::Pending => 0,
+        FileStatus::Downloading => 1,
+        FileStatus::Uploading => 2,
+        FileStatus::Paused => 3,
+        FileStatus::Verifying => 4,
+        FileStatus::Done => 5,
+        FileStatus::Failed => 6,
+        FileStatus::Skipped => 7,
+    }
+}
+
+fn u8_to_file_status(v: u8) -> FileStatus {
+    match v {
+        1 => FileStatus::Downloading,
+        2 => FileStatus::Uploading,
+        3 => FileStatus::Paused,
+        4 => FileStatus::Verifying,
+        5 => FileStatus::Done,
+        6 => FileStatus::Failed,
+        7 => FileStatus::Skipped,
+        _ => FileStatus::Pending,
+    }
+}
+
+// ---------- Файл (слот) ----------
+
+/// Состояние одного файла задачи в памяти: метаданные неизменяемы,
+/// прогресс и статус — атомики (воркеры обновляют без общей блокировки).
+pub struct FileSlot {
+    pub idx: u32,
+    pub remote_path: String,
+    pub local_rel: std::path::PathBuf,
+    pub size: u64,
+    pub md5: Option<String>,
+    pub sha256: Option<String>,
+    pub bytes_done: AtomicU64,
+    pub status: AtomicU8,
+    pub error: Mutex<Option<String>>,
+}
+
+impl FileSlot {
+    pub fn from_entry(e: &FileEntry, force_status: Option<FileStatus>) -> Self {
+        Self {
+            idx: e.idx,
+            remote_path: e.remote_path.clone(),
+            local_rel: e.local_rel.clone(),
+            size: e.size,
+            md5: e.md5.clone(),
+            sha256: e.sha256.clone(),
+            bytes_done: AtomicU64::new(e.bytes_done),
+            status: AtomicU8::new(file_status_to_u8(force_status.unwrap_or(e.status))),
+            error: Mutex::new(e.error.clone()),
+        }
+    }
+
+    /// Хэш для проверки: SHA-256 предпочтительно, MD5 — fallback.
+    pub fn best_hash(&self) -> Option<(HashAlgo, &str)> {
+        if let Some(s) = self.sha256.as_deref() {
+            return Some((HashAlgo::Sha256, s));
+        }
+        if let Some(s) = self.md5.as_deref() {
+            return Some((HashAlgo::Md5, s));
+        }
+        None
+    }
+
+    pub fn status(&self) -> FileStatus {
+        u8_to_file_status(self.status.load(Ordering::Relaxed))
+    }
+
+    pub fn set_status(&self, s: FileStatus) {
+        self.status.store(file_status_to_u8(s), Ordering::Relaxed);
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_error(&self, e: Option<String>) {
+        *self.error.lock().unwrap_or_else(|e| e.into_inner()) = e;
+    }
+
+    pub fn to_entry(&self, task_id: &str) -> FileEntry {
+        FileEntry {
+            task_id: task_id.to_string(),
+            idx: self.idx,
+            remote_path: self.remote_path.clone(),
+            local_rel: self.local_rel.clone(),
+            size: self.size,
+            md5: self.md5.clone(),
+            sha256: self.sha256.clone(),
+            status: self.status(),
+            bytes_done: self.bytes_done.load(Ordering::Relaxed),
+            error: self.error(),
+        }
+    }
+}
+
+// ---------- Задача в памяти ----------
+
+/// Причина остановки активной задачи.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StopReason {
+    None = 0,
+    Paused = 1,
+    Canceled = 2,
+}
+
+impl StopReason {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Paused,
+            2 => Self::Canceled,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Снимок-основа задачи: неизменяемые поля + атомарные счётчики.
+pub struct TaskRuntime {
+    pub(crate) task: Task,
+    status: AtomicU8,
+    pub(crate) total_files: AtomicU64,
+    pub(crate) done_files: AtomicU64,
+    pub(crate) total_bytes: AtomicU64,
+    pub(crate) done_bytes: AtomicU64,
+    pub(crate) error: Mutex<Option<String>>,
+    pub cancel: CancellationToken,
+    stop_reason: AtomicU8,
+    pub slots: OnceLock<Arc<Vec<FileSlot>>>,
+    touched: Mutex<Vec<u32>>,
+    inflight: Mutex<Vec<u32>>,
+}
+
+impl TaskRuntime {
+    fn new(task: &Task) -> Self {
+        Self {
+            task: task.clone(),
+            status: AtomicU8::new(task_status_to_u8(task.status)),
+            total_files: AtomicU64::new(task.total_files),
+            done_files: AtomicU64::new(task.done_files),
+            total_bytes: AtomicU64::new(task.total_bytes),
+            done_bytes: AtomicU64::new(task.done_bytes),
+            error: Mutex::new(task.error.clone()),
+            cancel: CancellationToken::new(),
+            stop_reason: AtomicU8::new(StopReason::None as u8),
+            slots: OnceLock::new(),
+            touched: Mutex::new(Vec::new()),
+            inflight: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn task_id(&self) -> &str {
+        &self.task.id
+    }
+
+    pub fn task_base(&self) -> &Task {
+        &self.task
+    }
+
+    pub fn status(&self) -> TaskStatus {
+        u8_to_task_status(self.status.load(Ordering::Relaxed))
+    }
+
+    pub fn snapshot(&self) -> Task {
+        let mut t = self.task.clone();
+        t.status = self.status();
+        t.total_files = self.total_files.load(Ordering::Relaxed);
+        t.done_files = self.done_files.load(Ordering::Relaxed);
+        t.total_bytes = self.total_bytes.load(Ordering::Relaxed);
+        t.done_bytes = self.done_bytes.load(Ordering::Relaxed);
+        t.error = self
+            .error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        t.updated_at = now_ms();
+        t
+    }
+
+    fn request_pause(&self) {
+        self.stop_reason
+            .store(StopReason::Paused as u8, Ordering::Relaxed);
+        self.cancel.cancel();
+    }
+
+    fn request_cancel(&self) {
+        self.stop_reason
+            .store(StopReason::Canceled as u8, Ordering::Relaxed);
+        self.cancel.cancel();
+    }
+
+    fn stop_reason(&self) -> StopReason {
+        let r = StopReason::from_u8(self.stop_reason.load(Ordering::Relaxed));
+        if r == StopReason::None && self.cancel.is_cancelled() {
+            StopReason::Paused
+        } else {
+            r
+        }
+    }
+
+    /// Отметить файл как изменившийся (статус/ошибка) — попадёт в ближайший чекпоинт.
+    pub fn touch(&self, idx: u32) {
+        let mut t = self.touched.lock().unwrap_or_else(|e| e.into_inner());
+        t.push(idx);
+    }
+
+    /// Файл начал качаться: учитываем его байты на каждом чекпоинте.
+    pub fn begin_file(&self, idx: u32) {
+        let mut inf = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+        if !inf.contains(&idx) {
+            inf.push(idx);
+        }
+        drop(inf);
+        let mut t = self.touched.lock().unwrap_or_else(|e| e.into_inner());
+        t.push(idx);
+    }
+
+    /// Файл завершил работу (готов/ошибка/пауза).
+    pub fn end_file(&self, idx: u32) {
+        let mut inf = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = inf.iter().position(|x| *x == idx) {
+            inf.remove(pos);
+        }
+        drop(inf);
+        let mut t = self.touched.lock().unwrap_or_else(|e| e.into_inner());
+        t.push(idx);
+    }
+
+    /// Грязные файлы для чекпоинта: изменившиеся + все in-flight.
+    fn drain_dirty(&self) -> Vec<u32> {
+        let mut all: Vec<u32> = {
+            let mut t = self.touched.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *t)
+        };
+        {
+            let inf = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            all.extend(inf.iter().copied());
+        }
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+}
+
+/// Прибавить (или вычесть) байты к счётчику задачи без ухода в минус.
+pub fn add_task_bytes(rt: &TaskRuntime, delta: i64) {
+    let _ = rt.done_bytes.try_update(
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+        |v| Some(if delta >= 0 {
+            v.saturating_add(delta as u64)
+        } else {
+            v.saturating_sub(delta.unsigned_abs())
+        }),
+    );
+}
+
+/// Итог выполнения задачи.
+enum RunOutcome {
+    Completed,
+    Failed(String),
+    Paused,
+    Canceled,
+}
+
+// ---------- Движок ----------
+
+/// Движок загрузок/выгрузки. Владелец — процесс приложения (GUI).
 pub struct Engine {
-    config: EngineConfig,
-    store: Arc<Mutex<Store>>,
+    pub(crate) config: EngineConfig,
+    pub(crate) store: Arc<Store>,
+    pub(crate) api: DiskClient,
+    tasks: RwLock<HashMap<TaskId, Arc<TaskRuntime>>>,
     events: broadcast::Sender<EngineEvent>,
-    api: yd_api::DiskClient,
 }
 
 impl Engine {
-    pub fn new(store: Arc<Mutex<Store>>, api: yd_api::DiskClient, config: EngineConfig) -> Self {
+    pub fn new(store: Arc<Store>, api: DiskClient, config: EngineConfig) -> Self {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
             config,
             store,
-            events,
             api,
+            tasks: RwLock::new(HashMap::new()),
+            events,
         }
     }
 
@@ -96,11 +425,11 @@ impl Engine {
         &self.config
     }
 
-    pub fn api(&self) -> &yd_api::DiskClient {
+    pub fn api(&self) -> &DiskClient {
         &self.api
     }
 
-    pub fn store(&self) -> &Arc<Mutex<Store>> {
+    pub fn store(&self) -> &Arc<Store> {
         &self.store
     }
 
@@ -113,14 +442,712 @@ impl Engine {
         let _ = self.events.send(event);
     }
 
-    /// Обработка команды. Реализация — этапы 3–4.
-    pub async fn handle(&self, _cmd: Command) -> CoreResult<()> {
-        todo!("yd-engine: очередь и воркеры реализуются на этапах 3–4")
+    fn runtime(&self, id: &str) -> Option<Arc<TaskRuntime>> {
+        self.tasks
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
     }
 
-    /// При старте приложения: задачи, оставшиеся в Running/Scanning/Verifying,
-    /// переводятся в Paused (их можно продолжить, `.part` сохраняются).
+    /// Статус задачи: из памяти, если она активна, иначе из Store.
+    pub fn status_of(&self, id: &str) -> Option<TaskStatus> {
+        if let Some(rt) = self.runtime(id) {
+            return Some(rt.status());
+        }
+        self.store
+            .get_task(id)
+            .ok()
+            .flatten()
+            .map(|t| t.status)
+    }
+
+    /// Снимок задачи (память или Store).
+    pub fn snapshot_task(&self, id: &str) -> CoreResult<Option<Task>> {
+        if let Some(rt) = self.runtime(id) {
+            return Ok(Some(rt.snapshot()));
+        }
+        self.store.get_task(id)
+    }
+
+    /// Список файлов задачи (память или Store).
+    pub fn snapshot_files(&self, id: &str) -> CoreResult<Vec<FileEntry>> {
+        if let Some(rt) = self.runtime(id) {
+            if let Some(slots) = rt.slots.get() {
+                return Ok(slots.iter().map(|s| s.to_entry(id)).collect());
+            }
+        }
+        self.store.list_files(id)
+    }
+
+    // ---------- Создание задачи ----------
+
+    /// Создать задачу загрузки по публичной ссылке (без запуска).
+    pub fn create_download_task(
+        &self,
+        url: &str,
+        dest_dir: std::path::PathBuf,
+        mut options: TaskOptions,
+    ) -> CoreResult<TaskId> {
+        let public_key = extract_public_key(url)
+            .map_err(|e| CoreError::InvalidInput(format!("ссылка не распознана: {e}")))?;
+        if options.verify {
+            options.verify = true;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = now_ms();
+        let task = Task {
+            id: id.clone(),
+            kind: TaskKind::Download,
+            status: TaskStatus::Queued,
+            source: TaskSource::PublicLink {
+                url: url.to_string(),
+                public_key,
+            },
+            dest_dir,
+            total_files: 0,
+            done_files: 0,
+            total_bytes: 0,
+            done_bytes: 0,
+            error: None,
+            created_at: now,
+            updated_at: now,
+            options,
+        };
+        self.store.upsert_task(&task)?;
+        Ok(id)
+    }
+
+    /// Создать задачу и сразу запустить скачивание.
+    pub async fn download_now(
+        self: &Arc<Self>,
+        url: &str,
+        dest_dir: std::path::PathBuf,
+        options: TaskOptions,
+    ) -> CoreResult<TaskId> {
+        let id = self.create_download_task(url, dest_dir, options)?;
+        self.handle(Command::StartDownload {
+            task_id: id.clone(),
+        })
+        .await?;
+        Ok(id)
+    }
+
+    // ---------- Команды ----------
+
+    /// Обработка команды.
+    pub async fn handle(self: &Arc<Self>, cmd: Command) -> CoreResult<()> {
+        match cmd {
+            Command::StartDownload { task_id } | Command::Resume(task_id) => {
+                self.start_download(&task_id).await
+            }
+            Command::Pause(task_id) => self.pause(&task_id),
+            Command::Cancel(task_id) => self.cancel(&task_id),
+            Command::Remove(task_id) => self.remove(&task_id),
+            Command::VerifyOnly(task_id) => self.start_verify(&task_id).await,
+            Command::StartUpload { .. } => Err(CoreError::InvalidInput(
+                "выгрузка на Диск — этап 10, пока не реализовано".into(),
+            )),
+        }
+    }
+
+    fn set_status(&self, rt: &Arc<TaskRuntime>, status: TaskStatus) -> CoreResult<()> {
+        rt.status
+            .store(task_status_to_u8(status), Ordering::Relaxed);
+        if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
+            tracing::warn!("не удалось сохранить статус задачи: {e}");
+        }
+        self.emit(EngineEvent::TaskChanged {
+            task_id: rt.task_id().to_string(),
+        });
+        Ok(())
+    }
+
+    async fn start_download(self: &Arc<Self>, task_id: &TaskId) -> CoreResult<()> {
+        if let Some(rt) = self.runtime(task_id) {
+            if rt.status().is_active() || rt.status() == TaskStatus::Queued {
+                return Ok(()); // уже идёт — идемпотентно
+            }
+            self.tasks
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(task_id);
+        }
+
+        let task = self
+            .store
+            .get_task(task_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("задача {task_id}")))?;
+
+        // Если список файлов уже есть (пауза/повтор) — продолжаем с ним; иначе сканируем.
+        let stored_files = self.store.list_files(task_id)?;
+        let slots: Option<Arc<Vec<FileSlot>>> = if stored_files.is_empty() {
+            None
+        } else {
+            Some(Arc::new(
+                stored_files
+                    .iter()
+                    .map(|e| {
+                        let force = if e.status == FileStatus::Done {
+                            FileStatus::Done
+                        } else {
+                            FileStatus::Pending
+                        };
+                        FileSlot::from_entry(e, Some(force))
+                    })
+                    .collect(),
+            ))
+        };
+
+        let rt = TaskRuntime::new(&task);
+        let initial_status = if slots.is_some() {
+            TaskStatus::Queued
+        } else {
+            TaskStatus::Scanning
+        };
+        rt.status
+            .store(task_status_to_u8(initial_status), Ordering::Relaxed);
+        if let Some(s) = slots {
+            rt.total_files.store(s.len() as u64, Ordering::Relaxed);
+            rt.total_bytes
+                .store(s.iter().map(|f| f.size).sum(), Ordering::Relaxed);
+            rt.done_files.store(
+                s.iter()
+                    .filter(|f| f.status() == FileStatus::Done)
+                    .count() as u64,
+                Ordering::Relaxed,
+            );
+            rt.done_bytes.store(
+                s.iter()
+                    .filter(|f| f.status() != FileStatus::Done)
+                    .map(|f| f.bytes_done.load(Ordering::Relaxed))
+                    .sum(),
+                Ordering::Relaxed,
+            );
+            let _ = rt.slots.set(s);
+        }
+        let rt = Arc::new(rt);
+        self.tasks
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id.clone(), rt.clone());
+        let _ = self.store.upsert_task(&rt.snapshot());
+        self.emit(EngineEvent::TaskChanged {
+            task_id: task_id.clone(),
+        });
+
+        let engine = self.clone();
+        tokio::spawn(async move {
+            engine.run_download(rt).await;
+        });
+        Ok(())
+    }
+
+    async fn start_verify(self: &Arc<Self>, task_id: &TaskId) -> CoreResult<()> {
+        if let Some(rt) = self.runtime(task_id) {
+            if rt.status().is_active() {
+                return Ok(());
+            }
+            self.tasks
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(task_id);
+        }
+        let task = self
+            .store
+            .get_task(task_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("задача {task_id}")))?;
+        let files = self.store.list_files(task_id)?;
+        if files.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "у задачи нет файлов для проверки".into(),
+            ));
+        }
+        let slots: Vec<FileSlot> = files
+            .iter()
+            .map(|e| FileSlot::from_entry(e, Some(FileStatus::Pending)))
+            .collect();
+        let rt = TaskRuntime::new(&task);
+        rt.total_files.store(slots.len() as u64, Ordering::Relaxed);
+        rt.total_bytes.store(0, Ordering::Relaxed);
+        rt.done_files.store(0, Ordering::Relaxed);
+        rt.done_bytes.store(0, Ordering::Relaxed);
+        rt.status
+            .store(task_status_to_u8(TaskStatus::Verifying), Ordering::Relaxed);
+        let _ = rt.slots.set(Arc::new(slots));
+        *rt.error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let rt = Arc::new(rt);
+        self.tasks
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id.clone(), rt.clone());
+        let _ = self.store.upsert_task(&rt.snapshot());
+        self.emit(EngineEvent::TaskChanged {
+            task_id: task_id.clone(),
+        });
+
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let outcome = engine.verify_coordinator(&rt).await;
+            engine.finish(&rt, outcome).await;
+        });
+        Ok(())
+    }
+
+    fn pause(&self, task_id: &str) -> CoreResult<()> {
+        if let Some(rt) = self.runtime(task_id) {
+            rt.request_pause();
+            return Ok(());
+        }
+        if let Some(mut t) = self.store.get_task(task_id)? {
+            if t.status.is_active() {
+                t.status = TaskStatus::Paused;
+                t.updated_at = now_ms();
+                self.store.upsert_task(&t)?;
+                self.emit(EngineEvent::TaskChanged {
+                    task_id: t.id.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn cancel(&self, task_id: &str) -> CoreResult<()> {
+        if let Some(rt) = self.runtime(task_id) {
+            rt.request_cancel();
+            return Ok(());
+        }
+        if let Some(mut t) = self.store.get_task(task_id)? {
+            if !t.status.is_terminal() {
+                let delete_parts = !t.options.keep_part_on_cancel;
+                t.status = TaskStatus::Canceled;
+                t.updated_at = now_ms();
+                self.store.upsert_task(&t)?;
+                if delete_parts {
+                    let files = self.store.list_files(task_id)?;
+                    for f in files {
+                        if f.status != FileStatus::Done {
+                            let p = verify::part_path(&t.dest_dir.join(&f.local_rel));
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
+                }
+                self.emit(EngineEvent::TaskChanged {
+                    task_id: t.id.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn remove(&self, task_id: &str) -> CoreResult<()> {
+        let rt = self
+            .tasks
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
+        if let Some(rt) = rt {
+            rt.request_cancel();
+        }
+        self.store.delete_task(task_id)?;
+        self.emit(EngineEvent::TaskChanged {
+            task_id: task_id.to_string(),
+        });
+        Ok(())
+    }
+
+    /// При старте приложения: активные задачи (Running/Scanning/Verifying)
+    /// переводятся в Paused, файлы `Downloading/Verifying` — в `Paused`.
+    /// Возвращает число затронутых задач.
     pub fn recover_on_startup(&self) -> CoreResult<usize> {
-        todo!("yd-engine: восстановление задач после перезапуска — этап 5")
+        let tasks = self.store.list_tasks()?;
+        let mut n = 0usize;
+        for mut t in tasks {
+            if !t.status.is_active() {
+                continue;
+            }
+            let files = self.store.list_files(&t.id)?;
+            let mut changed: Vec<FileEntry> = Vec::new();
+            for mut f in files {
+                if matches!(
+                    f.status,
+                    FileStatus::Downloading | FileStatus::Verifying | FileStatus::Uploading
+                ) {
+                    f.status = FileStatus::Paused;
+                    changed.push(f);
+                }
+            }
+            if !changed.is_empty() {
+                self.store.upsert_files(&changed)?;
+            }
+            t.status = TaskStatus::Paused;
+            t.updated_at = now_ms();
+            self.store.upsert_task(&t)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    // ---------- Координатор загрузки ----------
+
+    async fn run_download(self: Arc<Self>, rt: Arc<TaskRuntime>) {
+        let outcome = self.download_coordinator(&rt).await;
+        self.finish(&rt, outcome).await;
+    }
+
+    async fn download_coordinator(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> RunOutcome {
+        // Фаза 1: обход публичной ссылки (если список файлов ещё неизвестен).
+        if rt.slots.get().is_none() {
+            let _ = self.set_status(rt, TaskStatus::Scanning);
+            let public_key = match &rt.task_base().source {
+                TaskSource::PublicLink { public_key, .. } => public_key.clone(),
+                _ => return RunOutcome::Failed("задача не является публичной ссылкой".into()),
+            };
+            let preserve_root = rt.task_base().options.preserve_root_folder;
+            let mut last_emit = Instant::now();
+            let scan = download::scan_public(
+                &self.api,
+                &public_key,
+                preserve_root,
+                &rt.cancel,
+                |files, bytes| {
+                    let _ = rt.total_files.store(files as u64, Ordering::Relaxed);
+                    let _ = rt.total_bytes.store(bytes, Ordering::Relaxed);
+                    if last_emit.elapsed() >= Duration::from_millis(500) {
+                        last_emit = Instant::now();
+                        self.emit(EngineEvent::TaskChanged {
+                            task_id: rt.task_id().to_string(),
+                        });
+                    }
+                },
+            )
+            .await;
+
+            let remote = match scan {
+                Ok(download::ScanResult::Canceled) => return stop_outcome(rt),
+                Ok(download::ScanResult::Done(files)) => files,
+                Err(e) => return RunOutcome::Failed(format!("обход ссылки: {e}")),
+            };
+
+            if rt.cancel.is_cancelled() {
+                return stop_outcome(rt);
+            }
+
+            // Список файлов: строим слоты, пишем в базу батчами по 2000.
+            let task_id = rt.task_id().to_string();
+            let entries: Vec<FileEntry> = remote
+                .iter()
+                .enumerate()
+                .map(|(i, f)| FileEntry {
+                    task_id: task_id.clone(),
+                    idx: i as u32,
+                    remote_path: f.remote_path.clone(),
+                    local_rel: f.local_rel.clone(),
+                    size: f.size,
+                    md5: f.md5.clone(),
+                    sha256: f.sha256.clone(),
+                    status: FileStatus::Pending,
+                    bytes_done: 0,
+                    error: None,
+                })
+                .collect();
+            if let Err(e) = self.store.clear_files(&task_id) {
+                return RunOutcome::Failed(format!("запись списка файлов: {e}"));
+            }
+            for batch in entries.chunks(2000) {
+                if let Err(e) = self.store.upsert_files(batch) {
+                    return RunOutcome::Failed(format!("запись списка файлов: {e}"));
+                }
+            }
+            let slots: Vec<FileSlot> = entries
+                .iter()
+                .map(|e| FileSlot::from_entry(e, Some(FileStatus::Pending)))
+                .collect();
+            rt.total_files.store(slots.len() as u64, Ordering::Relaxed);
+            rt.total_bytes
+                .store(slots.iter().map(|f| f.size).sum(), Ordering::Relaxed);
+            rt.done_files.store(0, Ordering::Relaxed);
+            rt.done_bytes.store(0, Ordering::Relaxed);
+            let _ = rt.slots.set(Arc::new(slots));
+            if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
+                tracing::warn!("не удалось сохранить задачу после сканирования: {e}");
+            }
+            self.emit(EngineEvent::TaskChanged {
+                task_id: task_id.clone(),
+            });
+        }
+
+        let Some(slots) = rt.slots.get().cloned() else {
+            return RunOutcome::Failed("нет списка файлов".into());
+        };
+        if rt.stop_reason() != StopReason::None {
+            return stop_outcome(rt);
+        }
+
+        // Фаза 2: пул воркеров + тикер прогресса/чекпоинтов.
+        let _ = self.set_status(rt, TaskStatus::Running);
+
+        let mut indices: Vec<u32> = slots
+            .iter()
+            .filter(|s| s.status() != FileStatus::Done)
+            .map(|s| s.idx)
+            .collect();
+        // Крупные файлы — первыми: меньше «хвост» в конце.
+        indices.sort_by(|a, b| {
+            slots[*b as usize]
+                .size
+                .cmp(&slots[*a as usize].size)
+        });
+        let queue = Arc::new(Mutex::new(VecDeque::from(indices)));
+
+        let concurrency = rt
+            .task_base()
+            .options
+            .concurrency
+            .unwrap_or(self.config.concurrency)
+            .max(1);
+
+        let stop_ticker = CancellationToken::new();
+        let ticker = {
+            let engine = self.clone();
+            let rt = rt.clone();
+            let stop = stop_ticker.clone();
+            tokio::spawn(async move {
+                ticker_loop(engine, rt, stop).await;
+            })
+        };
+
+        let mut joinset = JoinSet::new();
+        for _ in 0..concurrency {
+            let engine = self.clone();
+            let rt_worker = rt.clone();
+            let slots_worker = slots.clone();
+            let queue_worker = queue.clone();
+            joinset.spawn(async move {
+                download::worker_loop(engine, rt_worker, slots_worker, queue_worker).await;
+            });
+        }
+        while joinset.join_next().await.is_some() {}
+
+        stop_ticker.cancel();
+        let _ = ticker.await;
+
+        if rt.stop_reason() != StopReason::None {
+            return stop_outcome(rt);
+        }
+
+        let not_done = slots
+            .iter()
+            .filter(|s| s.status() != FileStatus::Done)
+            .count();
+        if not_done == 0 {
+            RunOutcome::Completed
+        } else {
+            RunOutcome::Failed(format!("не скачано файлов: {not_done}"))
+        }
+    }
+
+    // ---------- Координатор verify-only ----------
+
+    async fn verify_coordinator(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> RunOutcome {
+        let Some(slots) = rt.slots.get().cloned() else {
+            return RunOutcome::Failed("нет списка файлов".into());
+        };
+        rt.status
+            .store(task_status_to_u8(TaskStatus::Verifying), Ordering::Relaxed);
+        let _ = self.store.upsert_task(&rt.snapshot());
+        self.emit(EngineEvent::TaskChanged {
+            task_id: rt.task_id().to_string(),
+        });
+
+        let concurrency = rt
+            .task_base()
+            .options
+            .concurrency
+            .unwrap_or(self.config.concurrency)
+            .max(1);
+        let queue: Arc<Mutex<VecDeque<u32>>> =
+            Arc::new(Mutex::new((0..slots.len() as u32).collect()));
+
+        let stop_ticker = CancellationToken::new();
+        let ticker = {
+            let engine = self.clone();
+            let rt = rt.clone();
+            let stop = stop_ticker.clone();
+            tokio::spawn(async move {
+                ticker_loop(engine, rt, stop).await;
+            })
+        };
+
+        let mut joinset = JoinSet::new();
+        for _ in 0..concurrency {
+            let engine = self.clone();
+            let rt_worker = rt.clone();
+            let slots_worker = slots.clone();
+            let queue_worker = queue.clone();
+            joinset.spawn(async move {
+                verify::verify_worker(engine, rt_worker, slots_worker, queue_worker).await;
+            });
+        }
+        while joinset.join_next().await.is_some() {}
+
+        stop_ticker.cancel();
+        let _ = ticker.await;
+
+        if rt.stop_reason() != StopReason::None {
+            return stop_outcome(rt);
+        }
+
+        let mut mismatch = 0usize;
+        let mut missing = 0usize;
+        for s in slots.iter() {
+            if s.status() != FileStatus::Done {
+                let err = s.error().unwrap_or_default();
+                if err.contains("отсутствует") {
+                    missing += 1;
+                } else {
+                    mismatch += 1;
+                }
+            }
+        }
+        if mismatch == 0 && missing == 0 {
+            RunOutcome::Completed
+        } else {
+            RunOutcome::Failed(format!(
+                "проверка: не совпало хэшей — {mismatch}, отсутствует файлов — {missing}"
+            ))
+        }
+    }
+
+    // ---------- Чекпоинты и завершение ----------
+
+    fn flush_dirty(&self, rt: &Arc<TaskRuntime>) -> CoreResult<()> {
+        let Some(slots) = rt.slots.get().cloned() else {
+            return Ok(());
+        };
+        let idxs = rt.drain_dirty();
+        if idxs.is_empty() {
+            return Ok(());
+        }
+        let mut entries = Vec::with_capacity(idxs.len());
+        for &i in &idxs {
+            if let Some(slot) = slots.get(i as usize) {
+                entries.push(slot.to_entry(rt.task_id()));
+            }
+        }
+        self.store.upsert_files(&entries)?;
+        for &i in &idxs {
+            if let Some(slot) = slots.get(i as usize) {
+                let _ = self.events.send(EngineEvent::FileChanged {
+                    task_id: rt.task_id().to_string(),
+                    idx: i,
+                    status: slot.status(),
+                    bytes_done: slot.bytes_done.load(Ordering::Relaxed),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn finish(&self, rt: &Arc<TaskRuntime>, outcome: RunOutcome) {
+        let (status, error) = match outcome {
+            RunOutcome::Completed => (TaskStatus::Completed, None),
+            RunOutcome::Failed(msg) => (TaskStatus::Failed, Some(msg)),
+            RunOutcome::Paused => (TaskStatus::Paused, None),
+            RunOutcome::Canceled => (TaskStatus::Canceled, None),
+        };
+        rt.status
+            .store(task_status_to_u8(status), Ordering::Relaxed);
+        *rt.error.lock().unwrap_or_else(|e| e.into_inner()) = error;
+
+        // Если задачу удалили из реестра (Remove) — в базу ничего не пишем.
+        let owns = {
+            let mut map = self.tasks.write().unwrap_or_else(|e| e.into_inner());
+            match map.get(rt.task_id()) {
+                Some(cur) if Arc::ptr_eq(cur, rt) => {
+                    map.remove(rt.task_id());
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !owns {
+            return;
+        }
+
+        if status == TaskStatus::Canceled && !rt.task_base().options.keep_part_on_cancel {
+            if let Some(slots) = rt.slots.get() {
+                for s in slots.iter() {
+                    if s.status() != FileStatus::Done {
+                        let target = rt.task_base().dest_dir.join(&s.local_rel);
+                        let _ = tokio::fs::remove_file(verify::part_path(&target)).await;
+                    }
+                }
+            }
+        }
+
+        if let Err(e) = self.flush_dirty(rt) {
+            tracing::warn!("не удалось сохранить файлы задачи: {e}");
+        }
+        if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
+            tracing::warn!("не удалось сохранить задачу: {e}");
+        }
+        self.emit(EngineEvent::TaskChanged {
+            task_id: rt.task_id().to_string(),
+        });
+        self.emit(EngineEvent::Finished {
+            task_id: rt.task_id().to_string(),
+            status,
+        });
     }
 }
+
+fn stop_outcome(rt: &TaskRuntime) -> RunOutcome {
+    match rt.stop_reason() {
+        StopReason::Canceled => RunOutcome::Canceled,
+        _ => RunOutcome::Paused,
+    }
+}
+
+/// Тикер: 4 раза в секунду шлёт прогресс, сбрасывает «грязные» файлы,
+/// раз в секунду сохраняет сводку задачи.
+async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: CancellationToken) {
+    let mut tick = tokio::time::interval(TICK_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_bytes = rt.done_bytes.load(Ordering::Relaxed);
+    let mut last_t = Instant::now();
+    let mut last_persist = Instant::now();
+
+    loop {
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            _ = tick.tick() => {
+                let now = Instant::now();
+                let done_bytes = rt.done_bytes.load(Ordering::Relaxed);
+                let dt = now.duration_since(last_t).as_secs_f64().max(0.001);
+                let bps = ((done_bytes.saturating_sub(last_bytes) as f64) / dt) as u64;
+                let _ = engine.events.send(EngineEvent::Progress {
+                    task_id: rt.task_id().to_string(),
+                    status: rt.status(),
+                    done_files: rt.done_files.load(Ordering::Relaxed),
+                    total_files: rt.total_files.load(Ordering::Relaxed),
+                    done_bytes,
+                    total_bytes: rt.total_bytes.load(Ordering::Relaxed),
+                    bytes_per_sec: bps,
+                });
+                if let Err(e) = engine.flush_dirty(&rt) {
+                    tracing::warn!("чекпоинт файлов: {e}");
+                }
+                if now.duration_since(last_persist) >= TASK_PERSIST_INTERVAL {
+                    if let Err(e) = engine.store.upsert_task(&rt.snapshot()) {
+                        tracing::warn!("чекпоинт задачи: {e}");
+                    }
+                    last_persist = now;
+                }
+                last_bytes = done_bytes;
+                last_t = now;
+            }
+        }
+    }
+}
+

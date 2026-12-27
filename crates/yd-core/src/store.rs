@@ -152,6 +152,47 @@ impl Store {
         Ok(files)
     }
 
+    /// Пакетно записать/обновить файлы (без удаления остальных файлов задачи).
+    /// Одна write-транзакция на весь батч — используется чекпоинтами движка.
+    pub fn upsert_files(&self, files: &[FileEntry]) -> CoreResult<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(FILES)?;
+            for f in files {
+                let key = file_key(&f.task_id, f.idx);
+                let bytes = serde_json::to_vec(f)?;
+                table.insert(key.as_str(), bytes.as_slice())?;
+            }
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    /// Удалить все файлы задачи (перед повторной записью списка при сканировании).
+    pub fn clear_files(&self, task_id: &str) -> CoreResult<()> {
+        let prefix = format!("{task_id}:");
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(FILES)?;
+            let mut stale: Vec<String> = Vec::new();
+            for item in table.iter()? {
+                let (k, _v) = item?;
+                let key = k.value();
+                if key.starts_with(&prefix) {
+                    stale.push(key.to_string());
+                }
+            }
+            for key in stale {
+                table.remove(key.as_str())?;
+            }
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
     // ----- Настройки -----
 
     pub fn set_setting(&self, key: &str, value: &str) -> CoreResult<()> {
@@ -255,6 +296,25 @@ mod tests {
         assert_eq!(store.list_files("t1").unwrap().len(), 1);
         assert_eq!(store.list_files("t1").unwrap()[0].idx, 1);
         assert_eq!(store.list_files("t2").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upsert_files_merges_and_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("state.db")).unwrap();
+        store.replace_files("t1", &[sample_file("t1", 0), sample_file("t1", 1)]).unwrap();
+        let mut f1 = sample_file("t1", 1);
+        f1.bytes_done = 42;
+        f1.status = crate::model::FileStatus::Downloading;
+        store.upsert_files(&[f1]).unwrap();
+        let files = store.list_files("t1").unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].bytes_done, 0);
+        assert_eq!(files[1].bytes_done, 42);
+        assert_eq!(files[1].status, crate::model::FileStatus::Downloading);
+
+        store.clear_files("t1").unwrap();
+        assert!(store.list_files("t1").unwrap().is_empty());
     }
 
     #[test]

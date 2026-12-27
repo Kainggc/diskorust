@@ -1,0 +1,1050 @@
+//! Интеграционные тесты движка на локальном mock-сервере Яндекс.Диска:
+//! рекурсия + пагинация, Range-докачка, парallelность, ретраи, хэши,
+//! пауза/возобновление, verify-only, восстановление после перезапуска.
+
+use axum::body::Body;
+use axum::extract::{Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use md5::{Digest, Md5};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
+use yd_api::DiskClient;
+use yd_core::{FileStatus, Store, TaskOptions, TaskStatus};
+use yd_engine::{Command, Engine, EngineConfig};
+
+// ======================= MOCK-СЕРВЕР =======================
+
+#[derive(Default)]
+struct Control {
+    /// Первые N запросов к файлу вернут 503.
+    fail_503: HashMap<String, u32>,
+    /// Всегда отвечать этим кодом для пути.
+    always_status: HashMap<String, u16>,
+    /// Портить данные (первый байт) — для проверки хэша.
+    corrupt: HashSet<String>,
+    /// Отдавать файл медленно, чанками по 16 КБ с задержкой.
+    slow: HashSet<String>,
+    /// Задержка перед ответом (для теста параллельности).
+    delay_ms: u64,
+    /// Первые N выдач href будут «протухшими» (?expired=1 → 403).
+    expired_hrefs: u32,
+    /// Лог запросов к файлам: (путь, Range-заголовок).
+    ranges: Vec<(String, Option<String>)>,
+}
+
+#[derive(Clone)]
+struct Node {
+    name: String,
+    is_dir: bool,
+    path: String,
+    data: Option<Arc<Vec<u8>>>,
+    md5: Option<String>,
+}
+
+struct MockInner {
+    root_name: String,
+    root_is_file: Option<Node>,
+    /// Папки: "" — корень, далее пути вида "/sub".
+    folders: HashMap<String, Vec<Node>>,
+    files: HashMap<String, Arc<Vec<u8>>>,
+    page_cap: usize,
+    ctl: StdMutex<Control>,
+    served: AtomicU64,
+    inflight: AtomicUsize,
+    max_inflight: AtomicUsize,
+    href_calls: AtomicU32,
+    base: StdMutex<String>,
+}
+
+#[derive(Clone)]
+struct MockState {
+    inner: Arc<MockInner>,
+}
+
+struct MockServer {
+    inner: Arc<MockInner>,
+}
+
+impl MockServer {
+    fn base(&self) -> String {
+        self.inner.base.lock().unwrap().clone()
+    }
+    fn link(&self, key: &str) -> String {
+        format!("https://disk.yandex.ru/d/{key}")
+    }
+    fn set_fail_503(&self, path: &str, times: u32) {
+        self.inner.ctl.lock().unwrap().fail_503.insert(path.into(), times);
+    }
+    fn set_status(&self, path: &str, code: u16) {
+        self.inner.ctl.lock().unwrap().always_status.insert(path.into(), code);
+    }
+    fn set_corrupt(&self, path: &str, on: bool) {
+        let mut c = self.inner.ctl.lock().unwrap();
+        if on { c.corrupt.insert(path.into()); } else { c.corrupt.remove(path); }
+    }
+    fn set_slow(&self, path: &str, on: bool) {
+        let mut c = self.inner.ctl.lock().unwrap();
+        if on { c.slow.insert(path.into()); } else { c.slow.remove(path); }
+    }
+    fn set_delay_ms(&self, ms: u64) {
+        self.inner.ctl.lock().unwrap().delay_ms = ms;
+    }
+    fn set_expired_hrefs(&self, n: u32) {
+        self.inner.ctl.lock().unwrap().expired_hrefs = n;
+    }
+    fn ranges(&self) -> Vec<(String, Option<String>)> {
+        self.inner.ctl.lock().unwrap().ranges.clone()
+    }
+    fn clear_ranges(&self) {
+        self.inner.ctl.lock().unwrap().ranges.clear();
+    }
+    fn served(&self) -> u64 {
+        self.inner.served.load(Ordering::Relaxed)
+    }
+    fn max_inflight(&self) -> usize {
+        self.inner.max_inflight.load(Ordering::Relaxed)
+    }
+    fn href_calls(&self) -> u32 {
+        self.inner.href_calls.load(Ordering::Relaxed)
+    }
+}
+
+struct MockBuilder {
+    root_name: String,
+    single_file: Option<(String, Vec<u8>)>,
+    files: Vec<(String, Vec<u8>)>,
+    dirs: Vec<String>,
+    page_cap: usize,
+}
+
+impl MockBuilder {
+    fn new(root: &str) -> Self {
+        Self { root_name: root.into(), single_file: None, files: vec![], dirs: vec![], page_cap: 1000 }
+    }
+    fn single_file(name: &str, data: Vec<u8>) -> Self {
+        let mut b = Self::new(name);
+        b.single_file = Some((name.to_string(), data));
+        b
+    }
+    fn file(mut self, path: &str, data: Vec<u8>) -> Self {
+        self.files.push((path.to_string(), data));
+        self
+    }
+    fn folder(mut self, path: &str) -> Self {
+        self.dirs.push(path.to_string());
+        self
+    }
+    fn page_cap(mut self, n: usize) -> Self {
+        self.page_cap = n;
+        self
+    }
+
+    async fn start(self) -> MockServer {
+        let md5_of = |d: &[u8]| -> String {
+            let mut h = Md5::new();
+            h.update(d);
+            hex::encode(h.finalize())
+        };
+        let mut files: HashMap<String, Arc<Vec<u8>>> = HashMap::new();
+        let mut md5s: HashMap<String, String> = HashMap::new();
+        let mut dir_set: HashSet<String> = HashSet::new();
+
+        let mut root_is_file = None;
+        if let Some((name, data)) = &self.single_file {
+            let arc = Arc::new(data.clone());
+            files.insert("__root".to_string(), arc.clone());
+            root_is_file = Some(Node {
+                name: name.clone(),
+                is_dir: false,
+                path: "/".into(),
+                data: Some(arc),
+                md5: Some(md5_of(data)),
+            });
+        }
+
+        for (path, data) in &self.files {
+            let arc = Arc::new(data.clone());
+            md5s.insert(path.clone(), md5_of(data));
+            files.insert(path.clone(), arc);
+            // все родительские папки
+            let mut cur = path.clone();
+            while let Some(pos) = cur.rfind('/') {
+                cur.truncate(pos);
+                if cur.is_empty() { break; }
+                dir_set.insert(cur.clone());
+            }
+        }
+        for d in &self.dirs {
+            dir_set.insert(d.clone());
+            let mut cur = d.clone();
+            while let Some(pos) = cur.rfind('/') {
+                cur.truncate(pos);
+                if cur.is_empty() { break; }
+                dir_set.insert(cur.clone());
+            }
+        }
+
+        // Строим содержимое папок: сначала подпапки, затем файлы.
+        let mut folders: HashMap<String, Vec<Node>> = HashMap::new();
+        folders.insert(String::new(), vec![]);
+        for d in &dir_set {
+            folders.entry(d.clone()).or_default();
+        }
+        let mut dir_list: Vec<String> = dir_set.iter().cloned().collect();
+        dir_list.sort();
+        for d in &dir_list {
+            let (parent, name) = match d.rfind('/') {
+                Some(pos) => (d[..pos].to_string(), d[pos + 1..].to_string()),
+                None => (String::new(), d.clone()),
+            };
+            folders.entry(parent).or_default().push(Node {
+                name,
+                is_dir: true,
+                path: d.clone(),
+                data: None,
+                md5: None,
+            });
+        }
+        for (path, arc) in &files {
+            let (parent, name) = match path.rfind('/') {
+                Some(pos) => (path[..pos].to_string(), path[pos + 1..].to_string()),
+                None => (String::new(), path.clone()),
+            };
+            folders.entry(parent).or_default().push(Node {
+                name,
+                is_dir: false,
+                path: path.clone(),
+                data: Some(arc.clone()),
+                md5: md5s.get(path).cloned(),
+            });
+        }
+
+        let inner = Arc::new(MockInner {
+            root_name: self.root_name.clone(),
+            root_is_file,
+            folders,
+            files,
+            page_cap: self.page_cap.max(1),
+            ctl: StdMutex::new(Control::default()),
+            served: AtomicU64::new(0),
+            inflight: AtomicUsize::new(0),
+            max_inflight: AtomicUsize::new(0),
+            href_calls: AtomicU32::new(0),
+            base: StdMutex::new(String::new()),
+        });
+        let state = MockState { inner: inner.clone() };
+
+        let app = Router::new()
+            .route("/v1/disk/public/resources", get(resources_handler))
+            .route("/v1/disk/public/resources/download", get(download_href_handler))
+            .route("/file", get(file_handler))
+            .with_state(state);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        *inner.base.lock().unwrap() = format!("http://{addr}");
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        MockServer { inner }
+    }
+}
+
+fn item_json(n: &Node) -> serde_json::Value {
+    if n.is_dir {
+        serde_json::json!({ "name": n.name, "type": "dir", "path": n.path })
+    } else {
+        let size = n.data.as_ref().map(|d| d.len()).unwrap_or(0);
+        serde_json::json!({
+            "name": n.name, "type": "file", "path": n.path, "size": size,
+            "md5": n.md5, "mime_type": "application/octet-stream"
+        })
+    }
+}
+
+async fn resources_handler(
+    State(st): State<MockState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let inner = &st.inner;
+    // Одиночный публичный файл
+    if let Some(node) = &inner.root_is_file {
+        return axum::Json(item_json(node)).into_response();
+    }
+
+    let folder = q.get("path").map(|s| s.trim_end_matches('/').to_string()).unwrap_or_default();
+    let Some(items) = inner.folders.get(&folder) else {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({"error": "DiskNotFoundError", "description": "Ресурс не найден"})),
+        )
+            .into_response();
+    };
+    let offset: usize = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let limit_req: usize = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(20);
+    let limit = limit_req.min(inner.page_cap).max(1);
+    let end = (offset + limit).min(items.len());
+    let slice: Vec<serde_json::Value> = if offset < items.len() {
+        items[offset..end].iter().map(item_json).collect()
+    } else {
+        vec![]
+    };
+    axum::Json(serde_json::json!({
+        "name": inner.root_name,
+        "type": "dir",
+        "path": "/",
+        "_embedded": {
+            "items": slice,
+            "limit": limit,
+            "offset": offset,
+            "total": items.len(),
+            "path": "/"
+        }
+    }))
+    .into_response()
+}
+
+async fn download_href_handler(
+    State(st): State<MockState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let inner = &st.inner;
+    inner.href_calls.fetch_add(1, Ordering::Relaxed);
+    let p = q.get("path").cloned().unwrap_or_else(|| "__root".to_string());
+    let expired = {
+        let mut c = inner.ctl.lock().unwrap();
+        if c.expired_hrefs > 0 {
+            c.expired_hrefs -= 1;
+            true
+        } else {
+            false
+        }
+    };
+    let base = inner.base.lock().unwrap().clone();
+    let enc: String = p.bytes().map(|b| match b {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+        _ => format!("%{:02X}", b),
+    }).collect();
+    let href = if expired {
+        format!("{base}/file?p={enc}&expired=1")
+    } else {
+        format!("{base}/file?p={enc}")
+    };
+    axum::Json(serde_json::json!({ "href": href, "method": "GET", "templated": false })).into_response()
+}
+
+struct InflightGuard(Arc<MockInner>);
+impl InflightGuard {
+    fn new(inner: Arc<MockInner>) -> Self {
+        let cur = inner.inflight.fetch_add(1, Ordering::SeqCst) + 1;
+        inner.max_inflight.fetch_max(cur, Ordering::SeqCst);
+        Self(inner)
+    }
+}
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.0.inflight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+async fn file_handler(
+    State(st): State<MockState>,
+    Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let _guard = InflightGuard::new(st.inner.clone());
+    let inner = st.inner.clone();
+    let p = q.get("p").cloned().unwrap_or_default();
+    let range_header = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+
+    let delay_ms = {
+        let mut c = inner.ctl.lock().unwrap();
+        c.ranges.push((p.clone(), range_header.clone()));
+        if q.get("expired").map(|s| s.as_str()) == Some("1") {
+            return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({"error":"Forbidden","description":"link expired"}))).into_response();
+        }
+        if let Some(code) = c.always_status.get(&p).copied() {
+            return (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST), "forced status").into_response();
+        }
+        if let Some(left) = c.fail_503.get_mut(&p) {
+            if *left > 0 {
+                *left -= 1;
+                return (StatusCode::SERVICE_UNAVAILABLE, "try later").into_response();
+            }
+        }
+        c.delay_ms
+    };
+    if delay_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+    }
+    serve_file(&inner, &p, range_header.as_deref())
+}
+
+fn serve_file(inner: &Arc<MockInner>, p: &str, range_header: Option<&str>) -> Response {
+    let Some(data) = inner.files.get(p).cloned() else {
+        return (StatusCode::NOT_FOUND, "no file").into_response();
+    };
+    let ctl = inner.ctl.lock().unwrap();
+    let corrupt = ctl.corrupt.contains(p);
+    let slow = ctl.slow.contains(p);
+    drop(ctl);
+
+    let mut body_data: Vec<u8> = (*data).clone();
+    if corrupt && !body_data.is_empty() {
+        body_data[0] ^= 0xFF;
+    }
+    let len = body_data.len();
+    let mut start = 0usize;
+    let mut status = StatusCode::OK;
+    let mut content_range: Option<String> = None;
+
+    if let Some(rh) = range_header {
+        if let Some(spec) = rh.strip_prefix("bytes=") {
+            let start_s = spec.split('-').next().unwrap_or("0");
+            if let Ok(s) = start_s.parse::<usize>() {
+                if s >= len {
+                    return Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+                        .body(Body::empty())
+                        .unwrap();
+                }
+                start = s;
+                status = StatusCode::PARTIAL_CONTENT;
+                content_range = Some(format!("bytes {s}-{}/{}", len - 1, len));
+            }
+        }
+    }
+
+    let slice: Vec<u8> = body_data[start..].to_vec();
+    let slice_len = slice.len() as u64;
+
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, slice_len.to_string());
+    if let Some(cr) = content_range {
+        builder = builder.header(header::CONTENT_RANGE, cr);
+    }
+
+    if slow {
+        let inner2 = inner.clone();
+        let chunk = 16 * 1024usize;
+        let stream = futures::stream::unfold((slice, 0usize), move |(data, pos)| {
+            let inner3 = inner2.clone();
+            async move {
+                if pos >= data.len() {
+                    return None;
+                }
+                let end = (pos + chunk).min(data.len());
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                inner3.served.fetch_add((end - pos) as u64, Ordering::Relaxed);
+                let bytes = bytes::Bytes::copy_from_slice(&data[pos..end]);
+                Some((Ok::<_, std::io::Error>(bytes), (data, end)))
+            }
+        });
+        builder.body(Body::from_stream(stream)).unwrap()
+    } else {
+        inner.served.fetch_add(slice_len, Ordering::Relaxed);
+        builder.body(Body::from(slice)).unwrap()
+    }
+}
+
+// ======================= ХЕЛПЕРЫ ТЕСТОВ =======================
+
+fn test_config(concurrency: usize) -> EngineConfig {
+    EngineConfig {
+        concurrency,
+        retries: 5,
+        retry_base_delay: Duration::from_millis(10),
+        retry_max_delay: Duration::from_millis(40),
+        ..EngineConfig::default()
+    }
+}
+
+fn make_engine(
+    mock: &MockServer,
+    dir: &std::path::Path,
+    concurrency: usize,
+) -> (Arc<Engine>, Arc<Store>) {
+    let store = Arc::new(Store::open(dir.join("state.db")).unwrap());
+    let client = DiskClient::with_base(mock.base(), None);
+    let engine = Arc::new(Engine::new(store.clone(), client, test_config(concurrency)));
+    (engine, store)
+}
+
+async fn wait_terminal(engine: &Arc<Engine>, id: &str, timeout: Duration) -> TaskStatus {
+    let t0 = std::time::Instant::now();
+    loop {
+        if let Some(st) = engine.status_of(id) {
+            if st.is_terminal() {
+                return st;
+            }
+        }
+        if t0.elapsed() > timeout {
+            panic!(
+                "таймаут ожидания терминального статуса задачи {id}; текущий: {:?}",
+                engine.status_of(id)
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+async fn wait_status(engine: &Arc<Engine>, id: &str, want: TaskStatus, timeout: Duration) -> TaskStatus {
+    let t0 = std::time::Instant::now();
+    loop {
+        if let Some(st) = engine.status_of(id) {
+            if st == want {
+                return st;
+            }
+            if st.is_terminal() && st != want {
+                panic!("ожидали {want:?}, получили терминальный {st:?}");
+            }
+        }
+        if t0.elapsed() > timeout {
+            panic!(
+                "таймаут ожидания {want:?} для задачи {id}; сейчас: {:?}",
+                engine.status_of(id)
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+fn gen_data(len: usize, seed: u8) -> Vec<u8> {
+    (0..len).map(|i| ((i as u32 * 31 + seed as u32 * 7) % 251) as u8).collect()
+}
+
+// ======================= ТЕСТЫ =======================
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn folder_tree_downloads_recursively_with_pagination_and_hash() {
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", gen_data(300_000, 1))
+        .file("/sub/b.bin", gen_data(200_000, 2))
+        .file("/sub/c.txt", b"hello world".to_vec())
+        .folder("/empty")
+        .page_cap(2) // 4 элемента в корне → 2 страницы; в /sub — одна страница
+        .start()
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+
+    let id = engine
+        .download_now(&mock.link("KEY1"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Completed);
+
+    assert_eq!(
+        std::fs::read(dest.join("share/a.bin")).unwrap(),
+        gen_data(300_000, 1)
+    );
+    assert_eq!(
+        std::fs::read(dest.join("share/sub/b.bin")).unwrap(),
+        gen_data(200_000, 2)
+    );
+    assert_eq!(std::fs::read(dest.join("share/sub/c.txt")).unwrap(), b"hello world");
+    assert!(!dest.join("share/a.bin.part").exists());
+
+    let task = engine.snapshot_task(&id).unwrap().unwrap();
+    assert_eq!(task.total_files, 3);
+    assert_eq!(task.done_files, 3);
+    assert_eq!(task.total_bytes, 300_000 + 200_000 + 11);
+    assert_eq!(task.done_bytes, task.total_bytes);
+
+    let files = engine.snapshot_files(&id).unwrap();
+    assert_eq!(files.len(), 3);
+    assert!(files.iter().all(|f| f.status == FileStatus::Done));
+    assert!(files.iter().all(|f| f.bytes_done == f.size));
+
+    // Ссылки на скачивание запрашивались с путями внутри публичной папки.
+    let ranges = mock.ranges();
+    assert!(ranges.iter().any(|(p, _)| p == "/a.bin"));
+    assert!(ranges.iter().any(|(p, _)| p == "/sub/b.bin"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn single_file_link_downloads_without_path_param() {
+    let data = gen_data(100_000, 3);
+    let mock = MockBuilder::single_file("clip.mp4", data.clone()).start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+
+    let id = engine
+        .download_now(&mock.link("FILEKEY"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Completed);
+    assert_eq!(std::fs::read(dest.join("clip.mp4")).unwrap(), data);
+
+    // Одиночный файл: href запрошен без параметра path (мок помечает его "__root").
+    let ranges = mock.ranges();
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].0, "__root");
+    assert_eq!(ranges[0].1, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resume_from_part_uses_range_and_verifies() {
+    let full = gen_data(400_000, 4);
+    let mock = MockBuilder::new("share")
+        .file("/big.bin", full.clone())
+        .start()
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("share")).unwrap();
+    std::fs::write(dest.join("share/big.bin.part"), &full[..150_000]).unwrap();
+
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Completed);
+
+    assert_eq!(std::fs::read(dest.join("share/big.bin")).unwrap(), full);
+    assert!(!dest.join("share/big.bin.part").exists());
+
+    let ranges = mock.ranges();
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].1.as_deref(), Some("bytes=150000-"));
+    assert_eq!(mock.served(), (full.len() - 150_000) as u64);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pause_and_resume_continues_from_part() {
+    let full = gen_data(512 * 1024, 5);
+    let mock = MockBuilder::new("share")
+        .file("/slow.bin", full.clone())
+        .start()
+        .await;
+    mock.set_slow("/slow.bin", true);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+
+    // Ждём, пока .part подрастёт
+    let part = dest.join("share/slow.bin.part");
+    let t0 = std::time::Instant::now();
+    loop {
+        let started = engine
+            .snapshot_files(&id)
+            .map(|fs| fs.iter().any(|f| f.bytes_done >= 48 * 1024))
+            .unwrap_or(false);
+        if started {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "файл не начал качаться");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    engine
+        .handle(Command::Pause(id.clone()))
+        .await
+        .unwrap();
+    let st = wait_status(&engine, &id, TaskStatus::Paused, Duration::from_secs(10)).await;
+    assert_eq!(st, TaskStatus::Paused);
+    let paused_len = std::fs::metadata(&part).unwrap().len();
+    assert!(paused_len > 0 && paused_len < full.len() as u64);
+    assert!(!dest.join("share/slow.bin").exists());
+
+    mock.set_slow("/slow.bin", false);
+    mock.clear_ranges();
+    let stored = engine.snapshot_task(&id).unwrap().unwrap();
+    assert_eq!(stored.status, TaskStatus::Paused);
+    assert_eq!(stored.done_files, 0);
+
+    engine.handle(Command::Resume(id.clone())).await.unwrap();
+    let st = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(st, TaskStatus::Completed);
+    assert_eq!(std::fs::read(dest.join("share/slow.bin")).unwrap(), full);
+
+    let ranges = mock.ranges();
+    assert!(
+        ranges
+            .iter()
+            .any(|(p, r)| p == "/slow.bin" && r.as_deref() == Some(&format!("bytes={paused_len}-"))),
+        "ожидался Range-запрос с {paused_len} байт, получено: {ranges:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrency_limits_parallel_downloads() {
+    let mut b = MockBuilder::new("share");
+    for i in 0..12 {
+        b = b.file(&format!("/f{i:02}.bin"), gen_data(20_000, i as u8));
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(60);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Completed);
+
+    let max = mock.max_inflight();
+    assert!(max <= 4, "одновременных запросов больше лимита: {max}");
+    assert!(max >= 2, "запросы не шли параллельно: max={max}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retries_on_503_and_expired_href() {
+    let data = gen_data(32_000, 6);
+    let mock = MockBuilder::new("share")
+        .file("/flaky.bin", data.clone())
+        .start()
+        .await;
+    mock.set_fail_503("/flaky.bin", 2);
+    mock.set_expired_hrefs(1);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Completed);
+    assert_eq!(std::fs::read(dest.join("share/flaky.bin")).unwrap(), data);
+
+    // 4 попытки: протухший href (403), 503, 503, 200 → минимум 4 выдачи href.
+    assert!(mock.href_calls() >= 4, "href запрашивался {} раз", mock.href_calls());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hash_mismatch_fails_file_and_task() {
+    let mock = MockBuilder::new("share")
+        .file("/bad.bin", gen_data(64_000, 7))
+        .start()
+        .await;
+    mock.set_corrupt("/bad.bin", true);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Failed);
+
+    let task = engine.snapshot_task(&id).unwrap().unwrap();
+    assert!(task.error.unwrap_or_default().contains("не скачано файлов: 1"));
+
+    let files = engine.snapshot_files(&id).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].status, FileStatus::Failed);
+    let err = files[0].error.clone().unwrap_or_default();
+    assert!(err.contains("хэш не совпал"), "ошибка: {err}");
+
+    assert!(!dest.join("share/bad.bin").exists());
+    assert!(!dest.join("share/bad.bin.part").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn verify_only_detects_mismatch_and_missing() {
+    let a = gen_data(50_000, 8);
+    let b = gen_data(30_000, 9);
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", a.clone())
+        .file("/sub/b.bin", b.clone())
+        .start()
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+
+    // Портим один файл и удаляем другой
+    let mut bad = a.clone();
+    bad[10] ^= 0xFF;
+    std::fs::write(dest.join("share/a.bin"), &bad).unwrap();
+    std::fs::remove_file(dest.join("share/sub/b.bin")).unwrap();
+
+    engine
+        .handle(Command::VerifyOnly(id.clone()))
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Failed);
+
+    let files = engine.snapshot_files(&id).unwrap();
+    let fa = files.iter().find(|f| f.local_rel.ends_with("a.bin")).unwrap();
+    let fb = files.iter().find(|f| f.local_rel.ends_with("b.bin")).unwrap();
+    assert_eq!(fa.status, FileStatus::Failed);
+    assert!(fa.error.clone().unwrap_or_default().contains("хэш не совпал"));
+    assert_eq!(fb.status, FileStatus::Failed);
+    assert!(fb.error.clone().unwrap_or_default().contains("отсутствует"));
+    let task = engine.snapshot_task(&id).unwrap().unwrap();
+    let err = task.error.unwrap_or_default();
+    assert!(err.contains("не совпало хэшей — 1"), "ошибка: {err}");
+    assert!(err.contains("отсутствует файлов — 1"), "ошибка: {err}");
+
+    // Чиним файлы и проверяем снова
+    std::fs::write(dest.join("share/a.bin"), &a).unwrap();
+    std::fs::write(dest.join("share/sub/b.bin"), &b).unwrap();
+    engine
+        .handle(Command::VerifyOnly(id.clone()))
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Completed);
+    let files = engine.snapshot_files(&id).unwrap();
+    assert!(files.iter().all(|f| f.status == FileStatus::Done));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recover_on_startup_marks_active_paused_and_resumes_from_part() {
+    let full = gen_data(300_000, 10);
+    let mock = MockBuilder::new("share")
+        .file("/big.bin", full.clone())
+        .start()
+        .await;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("share")).unwrap();
+    // «Аварийно прерванная» загрузка: .part на 100 КБ и задача в статусе Running.
+    std::fs::write(dest.join("share/big.bin.part"), &full[..100_000]).unwrap();
+
+    let (engine, store) = make_engine(&mock, tmp.path(), 2);
+
+    // Готовим состояние в базе: задача Running + файл Downloading.
+    let task_id = "crashed-task".to_string();
+    {
+        use yd_core::{FileEntry, Task, TaskKind, TaskSource};
+        let md5 = {
+            let mut h = Md5::new();
+            h.update(&full);
+            hex::encode(h.finalize())
+        };
+        let now = yd_engine::engine::now_ms();
+        let task = Task {
+            id: task_id.clone(),
+            kind: TaskKind::Download,
+            status: TaskStatus::Running,
+            source: TaskSource::PublicLink {
+                url: "https://disk.yandex.ru/d/K".into(),
+                public_key: "K".into(),
+            },
+            dest_dir: dest.clone(),
+            total_files: 1,
+            done_files: 0,
+            total_bytes: full.len() as u64,
+            done_bytes: 100_000,
+            error: None,
+            created_at: now,
+            updated_at: now,
+            options: TaskOptions::default(),
+        };
+        store.upsert_task(&task).unwrap();
+        let entry = FileEntry {
+            task_id: task_id.clone(),
+            idx: 0,
+            remote_path: "/big.bin".into(),
+            local_rel: "share/big.bin".into(),
+            size: full.len() as u64,
+            md5: Some(md5),
+            sha256: None,
+            status: FileStatus::Downloading,
+            bytes_done: 90_000,
+            error: None,
+        };
+        store.upsert_files(&[entry]).unwrap();
+    }
+
+    let recovered = engine.recover_on_startup().unwrap();
+    assert_eq!(recovered, 1);
+
+    let task = store.get_task(&task_id).unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Paused);
+    let files = store.list_files(&task_id).unwrap();
+    assert_eq!(files[0].status, FileStatus::Paused);
+
+    engine
+        .handle(Command::Resume(task_id.clone()))
+        .await
+        .unwrap();
+    let st = wait_terminal(&engine, &task_id, Duration::from_secs(20)).await;
+    assert_eq!(st, TaskStatus::Completed);
+    assert_eq!(std::fs::read(dest.join("share/big.bin")).unwrap(), full);
+
+    // Докачка пошла с фактического размера .part (100 000), а не с сохранённых 90 000.
+    let ranges = mock.ranges();
+    assert_eq!(ranges[0].1.as_deref(), Some("bytes=100000-"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancel_without_keep_part_removes_part_file() {
+    let full = gen_data(512 * 1024, 11);
+    let mock = MockBuilder::new("share")
+        .file("/slow.bin", full.clone())
+        .start()
+        .await;
+    mock.set_slow("/slow.bin", true);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+
+    let opts = TaskOptions {
+        keep_part_on_cancel: false,
+        ..TaskOptions::default()
+    };
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), opts)
+        .await
+        .unwrap();
+
+    let part = dest.join("share/slow.bin.part");
+    let t0 = std::time::Instant::now();
+    loop {
+        let started = engine
+            .snapshot_files(&id)
+            .map(|fs| fs.iter().any(|f| f.bytes_done >= 32 * 1024))
+            .unwrap_or(false);
+        if started {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "файл не начал качаться");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    engine.handle(Command::Cancel(id.clone())).await.unwrap();
+    let st = wait_terminal(&engine, &id, Duration::from_secs(10)).await;
+    assert_eq!(st, TaskStatus::Canceled);
+    assert!(!part.exists(), ".part должен быть удалён при keep_part_on_cancel = false");
+    assert!(!dest.join("share/slow.bin").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remove_task_deletes_records_and_stops_download() {
+    let full = gen_data(512 * 1024, 12);
+    let mock = MockBuilder::new("share")
+        .file("/slow.bin", full.clone())
+        .start()
+        .await;
+    mock.set_slow("/slow.bin", true);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, store) = make_engine(&mock, tmp.path(), 2);
+
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    loop {
+        let started = engine
+            .snapshot_files(&id)
+            .map(|fs| fs.iter().any(|f| f.bytes_done >= 32 * 1024))
+            .unwrap_or(false);
+        if started {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(10), "файл не начал качаться");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    engine.handle(Command::Remove(id.clone())).await.unwrap();
+    assert!(store.get_task(&id).unwrap().is_none());
+    assert!(store.list_files(&id).unwrap().is_empty());
+
+    // Даём координатору время завершиться — запись не должна воскреснуть.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(store.get_task(&id).unwrap().is_none(), "удалённая задача вернулась в базу");
+    assert!(engine.status_of(&id).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn non_retryable_404_fails_file_without_retries() {
+    let mock = MockBuilder::new("share")
+        .file("/missing.bin", gen_data(1000, 13))
+        .start()
+        .await;
+    mock.clear_ranges();
+    mock.set_status("/missing.bin", 404);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 1);
+
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let st = wait_terminal(&engine, &id, Duration::from_secs(10)).await;
+    assert_eq!(st, TaskStatus::Failed);
+    let files = engine.snapshot_files(&id).unwrap();
+    assert_eq!(files[0].status, FileStatus::Failed);
+    assert!(files[0].error.clone().unwrap_or_default().contains("404"));
+    assert_eq!(mock.ranges().len(), 1, "404 не должен ретраиться");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_files_download_fast_and_persist() {
+    let mut b = MockBuilder::new("big");
+    for i in 0..1500 {
+        b = b.file(&format!("/dir{}/f{i:04}.bin", i % 15), gen_data(2048, (i % 200) as u8));
+    }
+    let mock = b.page_cap(500).start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, store) = make_engine(&mock, tmp.path(), 32);
+
+    let t0 = Instant::now();
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let st = wait_terminal(&engine, &id, Duration::from_secs(60)).await;
+    let elapsed = t0.elapsed();
+    assert_eq!(st, TaskStatus::Completed);
+    let files = store.list_files(&id).unwrap();
+    assert_eq!(files.len(), 1500);
+    assert!(files.iter().all(|f| f.status == FileStatus::Done && f.bytes_done == f.size));
+    let task = store.get_task(&id).unwrap().unwrap();
+    assert_eq!(task.total_files, 1500);
+    assert_eq!(task.done_files, 1500);
+    assert_eq!(task.done_bytes, 1500 * 2048);
+    eprintln!("many_files: 1500 файлов за {elapsed:?}, пик параллельности {}", mock.max_inflight());
+    assert!(elapsed < Duration::from_secs(30), "слишком медленно: {elapsed:?}");
+}

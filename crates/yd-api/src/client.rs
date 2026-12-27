@@ -37,6 +37,9 @@ impl DiskClient {
     pub fn with_base(api_base: impl Into<String>, token: Option<String>) -> Self {
         let http = reqwest::Client::builder()
             .user_agent(concat!("YadiskRust/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .pool_max_idle_per_host(64)
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
             .build()
             .expect("не удалось создать HTTP-клиент");
         Self {
@@ -147,6 +150,18 @@ impl DiskClient {
             .await?;
         let link: Link = Self::parse(resp).await?;
         Ok(link.href)
+    }
+
+    /// Начать скачивание файла по прямой ссылке `href` с докачкой:
+    /// при `offset > 0` отправляется `Range: bytes=<offset>-`.
+    ///
+    /// Ответ (200/206/416/…) обрабатывает вызывающий; сетевые ошибки — здесь.
+    pub async fn download_start(&self, href: &str, offset: u64) -> ApiResult<reqwest::Response> {
+        let mut rb = self.http.get(href);
+        if offset > 0 {
+            rb = rb.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+        }
+        Ok(rb.send().await?)
     }
 
     // ---------- Свой диск (OAuth) ----------
