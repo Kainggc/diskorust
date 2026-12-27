@@ -3,6 +3,7 @@
 use crate::dto::*;
 use crate::error::ControlError;
 use crate::control::ControlInfo;
+use yd_api::netcheck::ConnectionInfo;
 use serde::de::DeserializeOwned;
 use std::path::Path;
 
@@ -119,6 +120,26 @@ impl ControlClient {
             let body = resp.text().await.unwrap_or_default();
             Err(ControlError::Api { status, body })
         }
+    }
+
+    pub async fn get_settings(&self) -> Result<SettingsResponse, ControlError> {
+        let resp = self.req(reqwest::Method::GET, "/api/v1/settings").send().await?;
+        Self::parse(resp).await
+    }
+
+    pub async fn patch_settings(&self, patch: &SettingsPatch) -> Result<SettingsResponse, ControlError> {
+        let resp = self
+            .req(reqwest::Method::PATCH, "/api/v1/settings")
+            .json(patch)
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Из какой страны/через какой IP видно подключение (VPN или напрямую).
+    pub async fn connection_info(&self) -> Result<ConnectionInfo, ControlError> {
+        let resp = self.req(reqwest::Method::GET, "/api/v1/connection").send().await?;
+        Self::parse(resp).await
     }
 
     pub async fn remove_task(&self, task_id: &str) -> Result<(), ControlError> {

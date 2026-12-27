@@ -2,13 +2,17 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use yd_core::{Task, TaskId};
+use yd_api::netcheck::ConnectionInfo;
+use yd_core::{AppSettings, Task, TaskId};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CreateDownloadRequest {
     /// Публичная ссылка Яндекс.Диска (или сам public_key).
     pub url: String,
-    pub dest_dir: PathBuf,
+    /// Куда скачивать; `None` — папка по умолчанию из настроек
+    /// (`AppSettings::default_download_dir`).
+    #[serde(default)]
+    pub dest_dir: Option<PathBuf>,
     /// Сколько файлов одновременно; `None` — глобальная настройка.
     #[serde(default)]
     pub concurrency: Option<usize>,
@@ -26,6 +30,24 @@ pub struct CreateUploadRequest {
     pub overwrite: Option<bool>,
     #[serde(default)]
     pub concurrency: Option<usize>,
+}
+
+/// Частичное обновление настроек (`PATCH /api/v1/settings`).
+/// `None` — поле не менять.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SettingsPatch {
+    #[serde(default)]
+    pub concurrency: Option<usize>,
+    #[serde(default)]
+    pub verify_after_download: Option<bool>,
+    #[serde(default)]
+    pub keep_part_on_cancel: Option<bool>,
+    #[serde(default)]
+    pub preserve_root_folder: Option<bool>,
+    #[serde(default)]
+    pub overwrite_uploads: Option<bool>,
+    #[serde(default)]
+    pub default_dest_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -47,6 +69,29 @@ pub struct TaskDetail {
     pub task: Task,
     pub files: Vec<yd_core::FileEntry>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OkResponse {
+    pub ok: bool,
+}
+
+impl OkResponse {
+    pub fn new() -> Self {
+        Self { ok: true }
+    }
+}
+
+/// Ответ `GET /api/v1/settings`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SettingsResponse {
+    pub settings: AppSettings,
+    /// Действующая папка скачивания по умолчанию (с учётом «Загрузки\\YaDiskRust»).
+    pub default_dest_dir: PathBuf,
+}
+
+/// Ответ `GET /api/v1/connection` — из какой страны и через какой IP
+/// приложение видит интернет (понятно, включён ли VPN).
+pub type ConnectionResponse = ConnectionInfo;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ErrorEnvelope {

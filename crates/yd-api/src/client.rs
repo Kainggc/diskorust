@@ -57,6 +57,11 @@ impl DiskClient {
         self.token.is_some()
     }
 
+    /// Внутренний HTTP-клиент (для гео-проверки подключения в `netcheck`).
+    pub(crate) fn http_client(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.api_base, path)
     }

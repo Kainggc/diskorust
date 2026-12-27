@@ -10,9 +10,11 @@ pub mod client;
 pub mod error;
 pub mod link;
 pub mod models;
+pub mod netcheck;
 pub mod oauth;
 
 pub use client::{DEFAULT_API_BASE, DiskClient};
 pub use error::{ApiError, ApiResult};
 pub use link::extract_public_key;
 pub use models::{DiskInfo, Link, PublicMeta, ResourceList, User};
+pub use netcheck::ConnectionInfo;

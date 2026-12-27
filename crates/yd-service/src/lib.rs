@@ -8,10 +8,12 @@ pub mod client;
 pub mod control;
 pub mod dto;
 pub mod error;
+pub mod server;
 pub mod service;
 
 pub use client::ControlClient;
 pub use control::{API_VERSION, ControlInfo};
 pub use dto::*;
 pub use error::ControlError;
+pub use server::ControlServer;
 pub use service::AppService;

@@ -1,5 +1,14 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 (ночь) — этап 6: yd-service + идеи автора (сессия 5)
+- `yd-service`: `AppService` (store + engine + настройки, `recover_on_startup` при старте, `with_options(api_base)` для тестов), контрольный HTTP-сервер (`server.rs`): axum на 127.0.0.1:0, constant-time Bearer-проверка, `control.json` пишется при старте и удаляется при остановке (`ControlServer::stop`/Drop), маршруты: `/api/v1/status`, `/api/v1/tasks`, `/api/v1/tasks/{id}` (`?only_failed`), `/api/v1/tasks/{id}/{pause|resume|cancel|verify}`, `DELETE /api/v1/tasks/{id}`, `POST /api/v1/downloads`, `POST /api/v1/uploads` (501), `GET/PATCH /api/v1/settings`, `GET /api/v1/connection`; ошибки в конверте `{error:{code,message}}`; `ControlClient` дополнен `get_settings/patch_settings/connection_info`.
+- Папка скачивания: `AppSettings.default_dest_dir: Option<PathBuf>` (+ `default_download_dir()` = «Загрузки\YaDiskRust»), `CreateDownloadRequest.dest_dir: Option<PathBuf>` (None → по умолчанию), `SettingsPatch`; настройки сохраняются в Store (`app_settings`).
+- Идея «статус подключения/VPN»: `yd-api::netcheck` — `DiskClient::connection_info()` (ipwho.is, тем же клиентом/маршрутом; ip/country/country_code/city/region/org), юнит-тесты разбора; отдаётся `GET /api/v1/connection`.
+- Ответ на вопрос про публичную ссылку: да — `PUT /v1/disk/resources/publish?path=` → `Link` → `GET href` → `public_url`/`public_key`; отмена — `PUT /v1/disk/resources/unpublish?path=` (в этап 10).
+- Анализ Mail.ru Cloud: `docs/analysis-mailru-cloud.md` (публичное скачивание реально; выгрузка — неофициальный веб-API с cookie+CSRF, 2FA; хэш «mrCloud»; рекомендация — в v1 не делать).
+- Тесты: yd-service — 3 юнит + 2 интеграционных (auth 401/200, скачивание через API в папку по умолчанию и в явную папку, settings PATCH/GET, verify, remove, 404/501/400/401); yd-api +2 (netcheck); итого по workspace 40 тестов (yd-core 10, yd-api 11? см. прогон: yd-core 9+?..). Точные числа — в выводе `cargo test --workspace`.
+- Не проверено: реальный ipwho.is из этой сети; живой Яндекс.Диск.
+
 ## 28.12.2026 — движок загрузки: этапы 2–5 (сессия 4)
 - Реализован `yd-engine` (загрузка по публичной ссылке) с упором на большие объёмы (2 ТБ+):
   - `download.rs`: рекурсивный обход публичной папки (BFS, пагинация limit/offset по 1000, санитизация имён, защита от коллизий), пул воркеров (concurrency из задачи или конфига, по умолчанию 16), очередь отсортирована по размеру (крупные первыми), Range-докачка из `.part`, буфер записи 512 КБ, инкрементальный SHA-256/MD5 по ходу качания (докачка дохеширует только префикс `.part`), свежий download href на каждую попытку, ретраи с экспоненциальным backoff на 401/403/410 (протухшая ссылка), 429 (Retry-After), 5xx и сетевые обрывы, 404 — без ретраев, пересинхронизация счётчиков с `.part` после обрыва, 416/200-на-Range обработаны, проверка размера и хэша перед rename.

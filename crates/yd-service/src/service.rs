@@ -1,27 +1,65 @@
 //! `AppService` — фасад приложения. Владелец: GUI-процесс (`yd-app`).
 //!
-//! Создаёт `Store`, `Engine` (на tokio-runtime) и контрольный HTTP-сервер на
-//! loopback. Все мутации идут через команды; GUI читает снимки и слушает
-//! события. Реализация сервера — этап 6.
+//! Держит `Store`, `Engine` и настройки; даёт методы для GUI и для
+//! контрольного HTTP-API (`server.rs`). Все действия — через движок.
 
-use std::sync::Arc;
-use yd_core::{AppPaths, CoreResult, Store, TaskId};
+use crate::control::API_VERSION;
+use crate::dto::*;
+use crate::server::ControlServer;
+use std::sync::{Arc, RwLock};
+use yd_api::DiskClient;
+use yd_api::netcheck::ConnectionInfo;
+use yd_core::{
+    AppPaths, AppSettings, CoreError, CoreResult, FileStatus, Store, Task, TaskId, TaskOptions,
+};
+use yd_engine::{Command, Engine, EngineConfig};
 
-/// Фасад приложения (заготовка контракта; реализация — этап 6).
+const SETTINGS_KEY: &str = "app_settings";
+/// Допустимый диапазон пула воркеров.
+pub const MAX_CONCURRENCY: usize = 128;
+
 pub struct AppService {
     paths: AppPaths,
     store: Arc<Store>,
+    engine: Arc<Engine>,
+    settings: RwLock<AppSettings>,
 }
 
 impl AppService {
-    /// Открыть хранилище и подготовить сервис (движок и HTTP-сервер — этап 6).
-    pub fn new(paths: AppPaths) -> CoreResult<Self> {
+    /// Открыть хранилище, загрузить настройки, поднять движок и починить
+    /// прерванные задачи (Running/Scanning → Paused, докачка из `.part`).
+    pub fn new(paths: AppPaths) -> CoreResult<Arc<Self>> {
+        Self::with_options(paths, None)
+    }
+
+    /// То же, но с переопределённым базовым адресом API Диска
+    /// (`None` — настоящий `https://cloud-api.yandex.net`; для тестов).
+    pub fn with_options(paths: AppPaths, api_base: Option<String>) -> CoreResult<Arc<Self>> {
         paths.ensure_dirs()?;
-        let store = Store::open(paths.db_path())?;
-        Ok(Self {
+        let store = Arc::new(Store::open(paths.db_path())?);
+        let settings: AppSettings = store
+            .get_setting(SETTINGS_KEY)?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let api = match api_base {
+            Some(b) => DiskClient::with_base(b, None),
+            None => DiskClient::new(),
+        };
+        let engine = Arc::new(Engine::new(
+            store.clone(),
+            api,
+            EngineConfig::from(&settings),
+        ));
+        let recovered = engine.recover_on_startup()?;
+        if recovered > 0 {
+            tracing::info!("после перезапуска возвращено в паузу задач: {recovered}");
+        }
+        Ok(Arc::new(Self {
             paths,
-            store: Arc::new(store),
-        })
+            store,
+            engine,
+            settings: RwLock::new(settings),
+        }))
     }
 
     pub fn paths(&self) -> &AppPaths {
@@ -32,7 +70,208 @@ impl AppService {
         &self.store
     }
 
-    pub fn create_download(&self, _url: &str, _dest_dir: std::path::PathBuf) -> CoreResult<TaskId> {
-        todo!("yd-service: создание задачи загрузки — этап 6")
+    pub fn engine(&self) -> &Arc<Engine> {
+        &self.engine
+    }
+
+    // ---------- Настройки ----------
+
+    pub fn settings(&self) -> AppSettings {
+        self.settings.read().expect("settings lock").clone()
+    }
+
+    /// Ответ для API: настройки + действующая папка скачивания по умолчанию.
+    pub fn settings_response(&self) -> SettingsResponse {
+        let s = self.settings();
+        let default_dest_dir = s.default_download_dir();
+        SettingsResponse {
+            settings: s,
+            default_dest_dir,
+        }
+    }
+
+    /// Применить частичное обновление настроек и сохранить в Store.
+    pub fn update_settings(&self, patch: &SettingsPatch) -> CoreResult<SettingsResponse> {
+        let mut cur = self.settings.write().expect("settings lock");
+        if let Some(c) = patch.concurrency {
+            if c == 0 || c > MAX_CONCURRENCY {
+                return Err(CoreError::InvalidInput(format!(
+                    "concurrency должно быть от 1 до {MAX_CONCURRENCY}, получено {c}"
+                )));
+            }
+            cur.concurrency = c;
+        }
+        if let Some(v) = patch.verify_after_download {
+            cur.verify_after_download = v;
+        }
+        if let Some(v) = patch.keep_part_on_cancel {
+            cur.keep_part_on_cancel = v;
+        }
+        if let Some(v) = patch.preserve_root_folder {
+            cur.preserve_root_folder = v;
+        }
+        if let Some(v) = patch.overwrite_uploads {
+            cur.overwrite_uploads = v;
+        }
+        if let Some(d) = &patch.default_dest_dir {
+            if d.as_os_str().is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "пустая папка скачивания по умолчанию".into(),
+                ));
+            }
+            cur.default_dest_dir = Some(d.clone());
+        }
+        let json = serde_json::to_string(&*cur)?;
+        self.store.set_setting(SETTINGS_KEY, &json)?;
+        let default_dest_dir = cur.default_download_dir();
+        Ok(SettingsResponse {
+            settings: cur.clone(),
+            default_dest_dir,
+        })
+    }
+
+    // ---------- Задачи ----------
+
+    /// Создать задачу загрузки по публичной ссылке и сразу её запустить.
+    /// `dest_dir = None` → папка по умолчанию из настроек.
+    pub async fn create_download(&self, req: CreateDownloadRequest) -> CoreResult<TaskId> {
+        let s = self.settings();
+        let dest = req.dest_dir.unwrap_or_else(|| s.default_download_dir());
+        let concurrency = req.concurrency.unwrap_or(s.concurrency);
+        if concurrency == 0 || concurrency > MAX_CONCURRENCY {
+            return Err(CoreError::InvalidInput(format!(
+                "concurrency должно быть от 1 до {MAX_CONCURRENCY}"
+            )));
+        }
+        let options = TaskOptions {
+            concurrency: Some(concurrency),
+            verify: req.verify.unwrap_or(s.verify_after_download),
+            keep_part_on_cancel: s.keep_part_on_cancel,
+            preserve_root_folder: s.preserve_root_folder,
+            overwrite_uploads: s.overwrite_uploads,
+        };
+        let id = self.engine.create_download_task(&req.url, dest, options)?;
+        self.engine
+            .handle(Command::StartDownload { task_id: id.clone() })
+            .await?;
+        Ok(id)
+    }
+
+    fn ensure_exists(&self, id: &str) -> CoreResult<()> {
+        if self.engine.snapshot_task(id)?.is_none() {
+            return Err(CoreError::NotFound(format!("задача {id}")));
+        }
+        Ok(())
+    }
+
+    pub async fn pause(&self, id: &str) -> CoreResult<()> {
+        self.ensure_exists(id)?;
+        self.engine.handle(Command::Pause(id.to_string())).await
+    }
+
+    pub async fn resume(&self, id: &str) -> CoreResult<()> {
+        self.ensure_exists(id)?;
+        self.engine.handle(Command::Resume(id.to_string())).await
+    }
+
+    pub async fn cancel(&self, id: &str) -> CoreResult<()> {
+        self.ensure_exists(id)?;
+        self.engine.handle(Command::Cancel(id.to_string())).await
+    }
+
+    pub async fn verify(&self, id: &str) -> CoreResult<()> {
+        self.ensure_exists(id)?;
+        self.engine.handle(Command::VerifyOnly(id.to_string())).await
+    }
+
+    pub async fn remove(&self, id: &str) -> CoreResult<()> {
+        self.ensure_exists(id)?;
+        self.engine.handle(Command::Remove(id.to_string())).await
+    }
+
+    /// Список задач (свежие снимки из движка поверх сохранённых в Store).
+    pub fn list_tasks(&self) -> CoreResult<Vec<Task>> {
+        let mut tasks = self.store.list_tasks()?;
+        for t in tasks.iter_mut() {
+            if let Some(live) = self.engine.snapshot_task(&t.id)? {
+                *t = live;
+            }
+        }
+        Ok(tasks)
+    }
+
+    pub fn task_detail(&self, id: &str, only_failed: bool) -> CoreResult<TaskDetail> {
+        let task = self
+            .engine
+            .snapshot_task(id)?
+            .ok_or_else(|| CoreError::NotFound(format!("задача {id}")))?;
+        let mut files = self.engine.snapshot_files(id)?;
+        if only_failed {
+            files.retain(|f| matches!(f.status, FileStatus::Failed | FileStatus::Skipped));
+        }
+        Ok(TaskDetail { task, files })
+    }
+
+    pub fn status(&self) -> CoreResult<StatusResponse> {
+        let tasks = self.list_tasks()?;
+        Ok(StatusResponse {
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            api_version: API_VERSION,
+            pid: std::process::id(),
+            concurrency: self.settings().concurrency,
+            active_tasks: tasks.iter().filter(|t| t.status.is_active()).count(),
+        })
+    }
+
+    // ---------- Подключение ----------
+
+    /// Из какой страны/через какой IP приложение ходит в интернет.
+    pub async fn connection_info(&self) -> Result<ConnectionInfo, yd_api::ApiError> {
+        self.engine.api().connection_info(None).await
+    }
+
+    // ---------- Контрольный сервер ----------
+
+    /// Поднять loopback HTTP-API и записать `control.json`.
+    pub async fn start_control(self: &Arc<Self>) -> CoreResult<ControlServer> {
+        crate::server::start(self.clone()).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_persist_and_default_dir_applies() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::new(paths.clone()).unwrap();
+        assert_eq!(svc.settings().concurrency, yd_core::settings::DEFAULT_CONCURRENCY);
+
+        let custom = dir.path().join("Мои загрузки");
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                concurrency: Some(4),
+                default_dest_dir: Some(custom.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(resp.settings.concurrency, 4);
+        assert_eq!(resp.default_dest_dir, custom);
+
+        drop(svc);
+        let svc2 = AppService::new(paths).unwrap();
+        assert_eq!(svc2.settings().concurrency, 4);
+        assert_eq!(svc2.settings().default_download_dir(), custom);
+        assert_eq!(svc2.settings_response().default_dest_dir, custom);
+
+        let err = svc2
+            .update_settings(&SettingsPatch {
+                concurrency: Some(0),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
     }
 }

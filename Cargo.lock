@@ -9001,6 +9001,9 @@ dependencies = [
 name = "yd-service"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "hex",
+ "md-5",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
@@ -9009,6 +9012,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "yd-api",
  "yd-core",
  "yd-engine",
 ]

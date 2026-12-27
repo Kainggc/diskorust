@@ -1,0 +1,293 @@
+//! Интеграционные тесты контрольного API: авторизация, задачи через
+//! ControlClient, папка по умолчанию и выбор другой папки, настройки.
+
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use md5::{Digest, Md5};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use yd_core::AppPaths;
+use yd_service::{
+    AppService, ControlClient, ControlError, CreateDownloadRequest, CreateUploadRequest,
+    ErrorEnvelope, SettingsPatch,
+};
+
+// ---------- мини-мок Яндекс.Диска ----------
+
+#[derive(Clone)]
+struct MockState {
+    base: Arc<Mutex<String>>,
+    data: Arc<Vec<u8>>,
+    md5: String,
+}
+
+fn gen_data(len: usize, seed: u8) -> Vec<u8> {
+    (0..len).map(|i| ((i as u32 * 13 + seed as u32 * 5) % 251) as u8).collect()
+}
+
+async fn start_mock(data: Vec<u8>) -> String {
+    let mut h = Md5::new();
+    h.update(&data);
+    let state = MockState {
+        base: Arc::new(Mutex::new(String::new())),
+        data: Arc::new(data),
+        md5: hex::encode(h.finalize()),
+    };
+    let app = Router::new()
+        .route("/v1/disk/public/resources", get(m_resources))
+        .route("/v1/disk/public/resources/download", get(m_href))
+        .route("/file", get(m_file))
+        .with_state(state.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    *state.base.lock().unwrap() = base.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    base
+}
+
+async fn m_resources(State(st): State<MockState>) -> Response {
+    // Корень — папка "share" с одним файлом a.txt (и пустой папкой вложенной нет).
+    axum::Json(serde_json::json!({
+        "name": "share",
+        "type": "dir",
+        "path": "/",
+        "_embedded": {
+            "items": [
+                { "name": "a.txt", "type": "file", "path": "/a.txt", "size": st.data.len(),
+                  "md5": st.md5, "mime_type": "text/plain" }
+            ],
+            "limit": 1000, "offset": 0, "total": 1, "path": "/"
+        }
+    }))
+    .into_response()
+}
+
+async fn m_href(State(st): State<MockState>, Query(_q): Query<HashMap<String, String>>) -> Response {
+    let base = st.base.lock().unwrap().clone();
+    axum::Json(serde_json::json!({
+        "href": format!("{base}/file"), "method": "GET", "templated": false
+    }))
+    .into_response()
+}
+
+async fn m_file(State(st): State<MockState>) -> Response {
+    (StatusCode::OK, st.data.as_ref().clone()).into_response()
+}
+
+// ---------- тесты ----------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auth_required_and_status_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_data_dir(dir.path().join("data"));
+    let svc = AppService::new(paths.clone()).unwrap();
+    let server = svc.start_control().await.unwrap();
+    let base = format!("http://127.0.0.1:{}", server.port());
+    let http = reqwest::Client::new();
+
+    // Без токена — 401 и конверт ошибки.
+    let r = http
+        .get(format!("{base}/api/v1/status"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let env: ErrorEnvelope = r.json().await.unwrap();
+    assert_eq!(env.error.code, "unauthorized");
+
+    // Неверный токен — тоже 401.
+    let r = http
+        .get(format!("{base}/api/v1/status"))
+        .bearer_auth("wrong-token")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+
+    // Через ControlClient по control.json — 200.
+    let client = ControlClient::discover(&paths.control_json()).unwrap();
+    let st = client.status().await.unwrap();
+    assert_eq!(st.api_version, 1);
+    assert_eq!(st.concurrency, 16);
+    assert_eq!(st.active_tasks, 0);
+    assert!(!st.app_version.is_empty());
+
+    // Без токена на другом маршруте — тоже 401.
+    let r = http
+        .get(format!("{base}/api/v1/tasks"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+
+    server.stop().await;
+    assert!(!paths.control_json().exists(), "control.json должен удаляться при остановке");
+    let err = client.status().await.unwrap_err();
+    assert!(matches!(err, ControlError::Http(_) | ControlError::Api { .. }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_download_default_folder_and_settings() {
+    let data = gen_data(4096, 1);
+    let mock_base = start_mock(data.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_data_dir(dir.path().join("data"));
+    let svc = AppService::with_options(paths.clone(), Some(mock_base)).unwrap();
+    let server = svc.start_control().await.unwrap();
+    let client = ControlClient::discover(&paths.control_json()).unwrap();
+
+    // 1) Настройки: папка по умолчанию + частичное обновление.
+    let custom_default = dir.path().join("Мои загрузки");
+    let resp = client
+        .patch_settings(&SettingsPatch {
+            default_dest_dir: Some(custom_default.clone()),
+            concurrency: Some(4),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(resp.default_dest_dir, custom_default);
+    assert_eq!(resp.settings.concurrency, 4);
+    let got = client.get_settings().await.unwrap();
+    assert_eq!(got.settings.default_dest_dir.as_deref(), Some(custom_default.as_path()));
+    assert_eq!(got.default_dest_dir, custom_default);
+
+    // 2) Задача без dest_dir уходит в папку по умолчанию.
+    let accepted = client
+        .add_download(&CreateDownloadRequest {
+            url: "https://disk.yandex.ru/d/TESTKEY".into(),
+            dest_dir: None,
+            concurrency: None,
+            verify: Some(true),
+        })
+        .await
+        .unwrap();
+    let id = accepted.task_id.clone();
+    let detail = wait_done(&client, &id).await;
+    assert_eq!(detail.task.dest_dir, custom_default);
+    assert_eq!(detail.files.len(), 1);
+    assert_eq!(
+        std::fs::read(custom_default.join("share/a.txt")).unwrap(),
+        data
+    );
+
+    // 3) Список задач и статус.
+    let tasks = client.list_tasks().await.unwrap();
+    assert!(tasks.iter().any(|t| t.id == id));
+    let st = client.status().await.unwrap();
+    assert_eq!(st.active_tasks, 0);
+
+    // 4) Другая папка — явный выбор dest_dir.
+    let other_dir = dir.path().join("Другая папка");
+    let accepted2 = client
+        .add_download(&CreateDownloadRequest {
+            url: "https://disk.yandex.ru/d/TESTKEY".into(),
+            dest_dir: Some(other_dir.clone()),
+            concurrency: Some(2),
+            verify: Some(false),
+        })
+        .await
+        .unwrap();
+    let d2 = wait_done(&client, &accepted2.task_id).await;
+    assert_eq!(d2.task.dest_dir, other_dir);
+    assert_eq!(std::fs::read(other_dir.join("share/a.txt")).unwrap(), data);
+
+    // 5) Verify-only по команде из API.
+    client.verify_task(&id).await.unwrap();
+    let detail = wait_terminal(&client, &id).await;
+    assert_eq!(detail.task.status, yd_core::TaskStatus::Completed);
+
+    // 6) Ошибки: неизвестная задача → 404, выгрузка → 501, плохая ссылка → 400.
+    match client.get_task("no-such-task").await.unwrap_err() {
+        ControlError::Api { status, .. } => assert_eq!(status, 404),
+        other => panic!("ожидали 404, получили {other:?}"),
+    }
+    match client.pause_task("no-such-task").await.unwrap_err() {
+        ControlError::Api { status, .. } => assert_eq!(status, 404),
+        other => panic!("ожидали 404, получили {other:?}"),
+    }
+    match client
+        .add_upload(&CreateUploadRequest {
+            paths: vec![custom_default.clone()],
+            dest_dir: "/".into(),
+            overwrite: None,
+            concurrency: None,
+        })
+        .await
+        .unwrap_err()
+    {
+        ControlError::Api { status, body } => {
+            assert_eq!(status, 501);
+            assert!(body.contains("not_implemented"), "{body}");
+        }
+        other => panic!("ожидали 501, получили {other:?}"),
+    }
+    match client
+        .add_download(&CreateDownloadRequest {
+            url: "https://example.com/not-a-yadisk-link".into(),
+            dest_dir: None,
+            concurrency: None,
+            verify: None,
+        })
+        .await
+        .unwrap_err()
+    {
+        ControlError::Api { status, body } => {
+            assert_eq!(status, 400);
+            assert!(body.contains("bad_request"), "{body}");
+        }
+        other => panic!("ожидали 400, получили {other:?}"),
+    }
+
+    // 7) Удаление задачи.
+    client.remove_task(&id).await.unwrap();
+    match client.get_task(&id).await.unwrap_err() {
+        ControlError::Api { status, .. } => assert_eq!(status, 404),
+        other => panic!("ожидали 404 после удаления, получили {other:?}"),
+    }
+
+    // Неверный токен у клиента — 401.
+    let bad = ControlClient::new(format!("http://127.0.0.1:{}", server.port()), "bad");
+    match bad.status().await.unwrap_err() {
+        ControlError::Api { status, .. } => assert_eq!(status, 401),
+        other => panic!("ожидали 401, получили {other:?}"),
+    }
+
+    server.stop().await;
+    drop(svc);
+}
+
+async fn wait_terminal(client: &ControlClient, id: &str) -> yd_service::TaskDetail {
+    let t0 = std::time::Instant::now();
+    loop {
+        let d = client.get_task(id).await.unwrap();
+        if d.task.status.is_terminal() {
+            return d;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(15),
+            "таймаут ожидания задачи {id}, статус {:?}",
+            d.task.status
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+async fn wait_done(client: &ControlClient, id: &str) -> yd_service::TaskDetail {
+    let d = wait_terminal(client, id).await;
+    assert_eq!(
+        d.task.status,
+        yd_core::TaskStatus::Completed,
+        "задача не завершилась успешно: {:?}, ошибка: {:?}",
+        d.task.status,
+        d.task.error
+    );
+    d
+}
