@@ -17,3 +17,7 @@ gpui-kit = "1.1"
 rfd = { workspace = true }
 chrono = "0.4"
 tokio = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+winresource = "0.1"

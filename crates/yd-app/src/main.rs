@@ -1687,21 +1687,10 @@ impl Root {
                     .items_center()
                     .gap_2()
                     .child(
-                        div()
-                            .w(px(28.))
-                            .h(px(28.))
-                            .rounded(px(8.))
-                            .bg(pal.accent)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(pal.accent_fg)
-                                    .child("Y"),
-                            ),
+                        img(icon_image())
+                            .w(px(36.))
+                            .h(px(36.))
+                            .rounded(px(9.)),
                     )
                     .child(
                         div()
@@ -5191,6 +5180,25 @@ impl Render for Root {
     }
 }
 
+/// Иконка приложения для окна (PNG встроен в бинарь).
+fn app_icon() -> Option<Arc<image::RgbaImage>> {
+    let bytes = include_bytes!("../../../assets/icon.png");
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    Some(Arc::new(img))
+}
+
+/// Иконка для логотипа в шапке окна (gpui::Image из тех же байтов PNG).
+fn icon_image() -> Arc<Image> {
+    static ICON: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../../assets/icon.png").to_vec(),
+        ))
+    })
+    .clone()
+}
+
 fn main() {
     let paths = AppPaths::resolve();
     let svc = match AppService::new(paths) {
@@ -5235,6 +5243,8 @@ fn main() {
                     title: Some("Yadirust".into()),
                     ..Default::default()
                 }),
+                // Иконка окна/панели задач из assets/icon.png (та же, что в .exe).
+                icon: app_icon(),
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
