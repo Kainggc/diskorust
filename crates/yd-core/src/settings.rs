@@ -3,24 +3,47 @@ use std::path::{Path, PathBuf};
 
 /// Расположение файлов приложения.
 ///
-/// `%APPDATA%\YaDiskRust\` (Windows) — `state.db`, `control.json`, `logs\`.
+/// **Портативно по умолчанию:** `state.db`, `control.json`, `logs\` лежат в
+/// папке с программой (рядом с `yadirust.exe`). Переопределяется переменной
+/// окружения `YADIRUST_DATA_DIR`.
 #[derive(Clone, Debug)]
 pub struct AppPaths {
     pub data_dir: PathBuf,
 }
 
 impl AppPaths {
-    /// Пути по умолчанию в профиле текущего пользователя.
-    pub fn resolve() -> Self {
-        let base = directories::BaseDirs::new()
-            .map(|b| b.data_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."));
-        Self {
-            data_dir: base.join("YaDiskRust"),
-        }
+    /// Папка с исполняемым файлом (где лежит программа).
+    fn exe_dir() -> Option<PathBuf> {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
     }
 
-    /// Явные пути (для тестов и переносимого режима).
+    /// Старый каталог данных (до портативного режима) — для одноразового переноса.
+    pub fn legacy_dir() -> Option<PathBuf> {
+        let base = directories::BaseDirs::new()?;
+        let dir = base.data_dir().join("YaDiskRust");
+        if dir.is_dir() { Some(dir) } else { None }
+    }
+
+    /// Пути по умолчанию: портативно — папка с программой
+    /// (либо `YADIRUST_DATA_DIR`, если задана).
+    pub fn resolve() -> Self {
+        if let Ok(dir) = std::env::var("YADIRUST_DATA_DIR") {
+            let dir = dir.trim();
+            if !dir.is_empty() {
+                return Self {
+                    data_dir: PathBuf::from(dir),
+                };
+            }
+        }
+        let dir = Self::exe_dir()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        Self { data_dir: dir }
+    }
+
+    /// Явные пути (для тестов и нестандартного размещения).
     pub fn with_data_dir(dir: impl Into<PathBuf>) -> Self {
         Self {
             data_dir: dir.into(),
@@ -40,9 +63,48 @@ impl AppPaths {
     }
 
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
+        self.migrate_legacy();
         std::fs::create_dir_all(&self.data_dir)?;
         std::fs::create_dir_all(self.logs_dir())?;
         Ok(())
+    }
+
+    /// Одноразовый перенос данных из старого `%APPDATA%\YaDiskRust`, если в
+    /// папке с программой ещё нет `state.db` (лучшее старание, ошибки не
+    /// считаются фатальными). `control.json` не переносится — он от старого
+    /// запущенного процесса.
+    pub fn migrate_legacy(&self) {
+        let Some(old) = Self::legacy_dir() else { return };
+        if old == self.data_dir || self.db_path().exists() {
+            return;
+        }
+        let _ = std::fs::create_dir_all(&self.data_dir);
+        for name in ["state.db"] {
+            let src = old.join(name);
+            if src.is_file() {
+                let dst = self.data_dir.join(name);
+                if !dst.exists() {
+                    if std::fs::rename(&src, &dst).is_err() {
+                        if std::fs::copy(&src, &dst).is_ok() {
+                            let _ = std::fs::remove_file(&src);
+                        }
+                    }
+                }
+            }
+        }
+        let old_logs = old.join("logs");
+        if old_logs.is_dir() {
+            let new_logs = self.logs_dir();
+            let _ = std::fs::create_dir_all(&new_logs);
+            if let Ok(rd) = std::fs::read_dir(&old_logs) {
+                for e in rd.flatten() {
+                    let dst = new_logs.join(e.file_name());
+                    if !dst.exists() {
+                        let _ = std::fs::rename(e.path(), &dst);
+                    }
+                }
+            }
+        }
     }
 
     pub fn db_path_for(root: &Path) -> PathBuf {

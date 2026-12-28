@@ -1,5 +1,12 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — портативность: данные рядом с программой (сессия 8, доп.)
+- Просьба автора: все данные — в папке с программой (портативно по умолчанию).
+- `AppPaths::resolve()`: `data_dir` = папка исполняемого файла (`current_exe().parent()`, фоллбэк — текущий каталог); переопределяется `YADIRUST_DATA_DIR`. `state.db`, `control.json`, `logs\` теперь лежат рядом с `yadirust.exe` (в dev-сборке — в `target/debug`).
+- Перенос старых данных: `ensure_dirs()` вызывает `migrate_legacy()` — если рядом с программой ещё нет `state.db`, а в `%APPDATA%\YaDiskRust` он есть, файл переносится (rename, при неудаче copy+remove), логи — переезжают; `control.json` не переносится (он от старого процесса).
+- Проверено: старый GUI остановлен, новый запущен (PID 31232) — `state.db` (73728 байт) и `control.json` появились в `target/debug`, старый `%APPDATA%\YaDiskRust` остался только со stale `control.json` и пустым `logs` (удалены); `yd settings` показывает прежние настройки (`папка по умолчанию: C:\Users\User\Downloads\yadirust`), `yd status` работает.
+- Доки: PLAN/REQUIREMENTS/README обновлены.
+
 ## 28.12.2026 — этап 9: аккаунт Яндекс.Диска (токен, инфо, список своего диска) (сессия 8)
 - `yd-api`: токен в `DiskClient` теперь в `Arc<RwLock<Option<String>>>` (клоны клиента — движок и сервис — видят смену токена); `set_token(&self)`, `token()`. `DiskInfo/User/PublicMeta/ResourceList/Link` получили `Serialize`.
 - `yd-service`: `account.rs` — хранение токена в диспетчере учётных данных Windows (`keyring 4.2`, service `yadirust`, user `yandex-disk-oauth-token`); `AppService::with_options(paths, api_base, persist_token)` (в тестах false — Credential Manager не трогается), при старте подхватывает токен из keyring. Методы `account_info()` (401/NoToken если токена нет), `set_token()` (проверка `GET /v1/disk`, при ошибке откат, при успехе сохранение в keyring), `logout()` (сброс токена и записи), `list_remote(path, limit, offset)`.
