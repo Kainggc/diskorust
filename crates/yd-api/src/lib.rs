@@ -13,6 +13,7 @@ pub mod mailru;
 pub mod models;
 pub mod netcheck;
 pub mod oauth;
+pub mod update;
 
 pub use client::{DEFAULT_API_BASE, DiskClient};
 pub use error::{ApiError, ApiResult};
@@ -23,3 +24,7 @@ pub use mailru::{
 pub use models::{DiskInfo, Link, PublicMeta, ResourceList, User};
 pub use netcheck::ConnectionInfo;
 pub use oauth::{DeviceCode, OAuthApp, OAuthClient, OAuthToken, TokenPoll};
+pub use update::{
+    GITHUB_API_BASE, GITHUB_REPO, ReleaseInfo, UpdateClient, is_newer, normalize_version,
+    parse_version,
+};

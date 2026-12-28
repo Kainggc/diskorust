@@ -308,6 +308,14 @@ async fn h_remote(
     }
 }
 
+async fn h_check_updates(State(st): State<ApiState>) -> Result<Json<UpdateStatus>, ApiErr> {
+    st.svc
+        .check_updates()
+        .await
+        .map(Json)
+        .map_err(|e| ApiErr::new(StatusCode::BAD_GATEWAY, "update_check_failed", e.to_string()))
+}
+
 async fn h_connection(State(st): State<ApiState>) -> Result<Json<ConnectionResponse>, ApiErr> {
     match st.svc.connection_info().await {
         Ok(info) => Ok(Json(info)),
@@ -339,6 +347,7 @@ fn router(st: ApiState) -> Router {
         .route("/api/v1/uploads", post(h_create_upload))
         .route("/api/v1/settings", get(h_get_settings).patch(h_patch_settings))
         .route("/api/v1/connection", get(h_connection))
+        .route("/api/v1/updates", get(h_check_updates))
         .route("/api/v1/account", get(h_account).delete(h_logout))
         .route("/api/v1/account/token", post(h_set_token))
         .route("/api/v1/account/device", post(h_device_start).get(h_device_status))

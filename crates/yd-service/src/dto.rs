@@ -103,6 +103,9 @@ pub struct SettingsPatch {
     /// Секрет приложения Яндекс OAuth (device flow); пустая строка — очистить.
     #[serde(default)]
     pub oauth_client_secret: Option<String>,
+    /// Проверять обновления на GitHub при запуске программы.
+    #[serde(default)]
+    pub check_updates_on_start: Option<bool>,
 }
 
 /// Тело `PATCH /api/v1/tasks/{id}/title`: новое название задачи (`null` или
@@ -150,6 +153,29 @@ pub struct SettingsResponse {
     pub settings: AppSettings,
     /// Действующая папка скачивания по умолчанию (с учётом «Загрузки\\yadirust»).
     pub default_dest_dir: PathBuf,
+}
+
+/// Результат проверки обновлений (`GET /api/v1/updates`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpdateStatus {
+    /// Текущая версия программы.
+    pub current: String,
+    /// Версия последнего релиза на GitHub (без ведущей `v`).
+    pub latest: String,
+    /// Есть ли более новый релиз.
+    pub has_update: bool,
+    /// Страница релиза на GitHub.
+    pub url: String,
+    /// Описание изменений релиза.
+    pub notes: String,
+    /// Дата публикации релиза.
+    #[serde(default)]
+    pub published_at: Option<String>,
+    /// Когда выполнена проверка (мс Unix).
+    pub checked_at: i64,
+    /// Имена приложенных к релизу файлов.
+    #[serde(default)]
+    pub assets: Vec<String>,
 }
 
 /// Ответ `GET /api/v1/connection` — из какой страны и через какой IP

@@ -34,4 +34,8 @@ pub enum CoreError {
     /// Ошибка обращения к API Яндекс.Диска (публикация, сеть, ответ).
     #[error("API Диска: {0}")]
     Api(String),
+
+    /// Ошибка обращения к GitHub (проверка обновлений).
+    #[error("GitHub: {0}")]
+    GitHub(String),
 }

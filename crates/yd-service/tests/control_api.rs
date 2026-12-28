@@ -544,3 +544,58 @@ async fn account_token_flow_and_remote_listing() {
 
     server.stop().await;
 }
+
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn update_check_via_control_api() {
+    // Мини-мок GitHub Releases.
+    let app = Router::new().route(
+        "/repos/redgitor/yadirust/releases/latest",
+        get(|| async {
+            axum::Json(serde_json::json!({
+                "tag_name": "v9.9.9",
+                "html_url": "https://github.com/redgitor/yadirust/releases/tag/v9.9.9",
+                "body": "## Что нового\n- проверка обновлений",
+                "published_at": "2027-01-01T00:00:00Z",
+                "assets": [{"name": "yadirust.zip"}]
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_data_dir(dir.path().join("data"));
+    let svc = AppService::new(paths.clone()).unwrap();
+    svc.set_update_base(Some(format!("http://{addr}")));
+    let server = svc.start_control().await.unwrap();
+    let client = ControlClient::discover(&paths.control_json()).unwrap();
+
+    let u = client.check_updates().await.unwrap();
+    assert_eq!(u.current, env!("CARGO_PKG_VERSION"));
+    assert_eq!(u.latest, "9.9.9");
+    assert!(u.has_update);
+    assert_eq!(
+        u.url,
+        "https://github.com/redgitor/yadirust/releases/tag/v9.9.9"
+    );
+    assert_eq!(u.assets, vec!["yadirust.zip".to_string()]);
+    assert!(u.notes.contains("проверка обновлений"));
+    // Время проверки сохранилось (для автопроверки раз в сутки).
+    let s = client.get_settings().await.unwrap();
+    assert!(s.settings.last_update_check.unwrap_or(0) > 0);
+
+    // Галка «проверять при запуске» ходит через SettingsPatch.
+    let s = client
+        .patch_settings(&SettingsPatch {
+            check_updates_on_start: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!s.settings.check_updates_on_start);
+    server.stop().await;
+}

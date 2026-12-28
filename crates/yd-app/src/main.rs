@@ -25,12 +25,20 @@ use yd_api::{ConnectionInfo, DiskInfo};
 use yd_core::{AppPaths, ByteFormat, FileStatus, Task, TaskStatus};
 use yd_service::{
     AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, DeviceState, PublicLink,
-    SettingsPatch, TaskDetail,
+    SettingsPatch, TaskDetail, UpdateStatus,
 };
 
 // ---------- вспомогательные функции ----------
 
 /// Обрезает начало строки, оставляя конец: «D:\\Очень\\длинный\\путь\\Папка» → «…длинный\\путь\\Папка».
+/// Текущее время в миллисекундах Unix.
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn ellipsize_start(s: &str, max_chars: usize) -> String {
     let n = s.chars().count();
     if n <= max_chars {
@@ -593,6 +601,16 @@ struct Root {
     unpublish_slot: Arc<Mutex<Option<(String, Result<(), String>)>>>,
     /// Результат фонового создания папки на Диске: (путь, результат).
     upload_mkdir_slot: Arc<Mutex<Option<(String, Result<(), String>)>>>,
+    /// Настройка «проверять обновления при запуске».
+    updates_on_start: bool,
+    /// Результат последней проверки обновлений (None — ещё не проверяли).
+    update_result: Option<Result<UpdateStatus, String>>,
+    /// Идёт ли фоновая проверка обновлений.
+    update_checking: bool,
+    /// Автопроверка при запуске уже запускалась в этой сессии.
+    auto_update_done: bool,
+    /// Слот фоновой проверки обновлений.
+    update_slot: Arc<Mutex<Option<Result<UpdateStatus, String>>>>,
 }
 
 impl Root {
@@ -608,6 +626,7 @@ impl Root {
         let log_open = settings.log_open;
         let total_fmt = settings.total_format;
         let files_fmt = settings.files_format;
+        let updates_on_start = settings.check_updates_on_start;
         let oauth_id_val = settings.oauth_client_id.clone().unwrap_or_default();
         let oauth_secret_val = settings.oauth_client_secret.clone().unwrap_or_default();
 
@@ -717,6 +736,11 @@ impl Root {
             publish_slot: Arc::new(Mutex::new(None)),
             unpublish_slot: Arc::new(Mutex::new(None)),
             upload_mkdir_slot: Arc::new(Mutex::new(None)),
+            updates_on_start,
+            update_result: None,
+            update_checking: false,
+            auto_update_done: false,
+            update_slot: Arc::new(Mutex::new(None)),
         };
         root.refresh();
         root.request_connection();
@@ -825,6 +849,38 @@ impl Root {
         self.total_fmt = st.total_format;
         self.files_fmt = st.files_format;
         self.verify_setting = st.verify_after_download;
+        self.updates_on_start = st.check_updates_on_start;
+        // Результат фоновой проверки обновлений.
+        let ures = self.update_slot.lock().unwrap().take();
+        if let Some(res) = ures {
+            self.update_checking = false;
+            match &res {
+                Ok(u) if u.has_update => self.push_log(format!(
+                    "Доступно обновление {}: {}",
+                    u.latest, u.url
+                )),
+                Ok(u) => self.push_log(format!(
+                    "Проверка обновлений: у вас последняя версия ({}).",
+                    u.current
+                )),
+                Err(e) => self.push_log(format!("Проверка обновлений не удалась: {e}")),
+            }
+            self.update_result = Some(res);
+        }
+        // Автопроверка при запуске — не чаще раза в сутки, если включена в настройках.
+        if !self.auto_update_done {
+            self.auto_update_done = true;
+            if self.updates_on_start {
+                let now = now_ms();
+                let due = st
+                    .last_update_check
+                    .map(|t| now - t > 24 * 3600 * 1000)
+                    .unwrap_or(true);
+                if due {
+                    self.spawn_update_check();
+                }
+            }
+        }
         if self.selected.is_none() {
             if let Some(t) = self.tasks.first() {
                 self.selected = Some(t.id.clone());
@@ -1547,6 +1603,55 @@ impl Root {
             pending.lock().unwrap().push(m);
         });
         cx.notify();
+    }
+
+    /// Переключить настройку «проверять обновления при запуске».
+    fn on_toggle_updates(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.updates_on_start = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                check_updates_on_start: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Проверка обновлений при запуске {}.",
+                    if checked { "включена" } else { "выключена" }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    /// Запустить фоновую проверку обновлений на GitHub Releases.
+    fn spawn_update_check(&mut self) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        let svc = self.svc.clone();
+        let slot = self.update_slot.clone();
+        self.rt.spawn(async move {
+            let res = svc.check_updates().await.map_err(|e| e.to_string());
+            *slot.lock().unwrap() = Some(res);
+        });
+    }
+
+    /// Короткая строка-итог проверки обновлений для «Настроек».
+    fn update_summary(&self) -> String {
+        match &self.update_result {
+            None if self.update_checking => "Проверяю…".to_string(),
+            None => String::new(),
+            Some(Ok(u)) if u.has_update => {
+                format!("Доступна новая версия {} (у вас {}).", u.latest, u.current)
+            }
+            Some(Ok(u)) => format!("У вас последняя версия ({}).", u.current),
+            Some(Err(e)) => format!("Не удалось проверить: {e}"),
+        }
     }
 
     fn set_theme(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -5098,6 +5203,77 @@ impl Root {
                                     ),
                             )
 
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Обновления"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("settings-check-updates")
+                                            .label(if self.update_checking {
+                                                "Проверяю…"
+                                            } else {
+                                                "Проверить обновления"
+                                            })
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                                this.spawn_update_check();
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(match &self.update_result {
+                                                Some(Ok(u)) if u.has_update => pal.accent,
+                                                Some(Err(_)) => pal.err,
+                                                _ => pal.muted,
+                                            })
+                                            .child(self.update_summary()),
+                                    ),
+                            )
+                            .child(if let Some(url) = self
+                                .update_result
+                                .as_ref()
+                                .and_then(|r| r.as_ref().ok())
+                                .filter(|u| u.has_update)
+                                .map(|u| u.url.clone())
+                            {
+                                let u_open = url.clone();
+                                div()
+                                    .id("settings-release-link")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(pal.accent)
+                                    .child(format!("Открыть страницу релиза: {url}"))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                        this.open_url(u_open.clone(), cx);
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
+                            })
+                            .child(
+                                Checkbox::new("settings-updates-on-start")
+                                    .checked(self.updates_on_start)
+                                    .label("Проверять обновления при запуске (не чаще раза в сутки)")
+                                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
+                                        this.on_toggle_updates(*checked, cx)
+                                    })),
+                            ),
                     )
                     .child(account_section),
             )

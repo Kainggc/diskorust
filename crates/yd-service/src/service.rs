@@ -29,6 +29,8 @@ pub struct AppService {
     persist_token: bool,
     /// Состояние входа по коду (device flow).
     device: Arc<RwLock<DeviceState>>,
+    /// Базовый адрес GitHub API для проверки обновлений (`None` — настоящий).
+    update_base: RwLock<Option<String>>,
 }
 
 impl AppService {
@@ -79,6 +81,7 @@ impl AppService {
             settings: RwLock::new(settings),
             persist_token,
             device: Arc::new(RwLock::new(DeviceState::default())),
+            update_base: RwLock::new(None),
         }))
     }
 
@@ -149,6 +152,9 @@ impl AppService {
         if let Some(v) = &patch.oauth_client_secret {
             let v = v.trim();
             cur.oauth_client_secret = if v.is_empty() { None } else { Some(v.to_string()) };
+        }
+        if let Some(v) = patch.check_updates_on_start {
+            cur.check_updates_on_start = v;
         }
         if let Some(d) = &patch.default_dest_dir {
             if d.as_os_str().is_empty() {
@@ -646,6 +652,59 @@ impl AppService {
     /// Из какой страны/через какой IP приложение ходит в интернет.
     pub async fn connection_info(&self) -> Result<ConnectionInfo, yd_api::ApiError> {
         self.engine.api().connection_info().await
+    }
+
+    // ---------- Обновления ----------
+
+    /// Подменить базовый адрес GitHub API (для тестов на wiremock).
+    pub fn set_update_base(&self, base: Option<String>) {
+        *self.update_base.write().unwrap_or_else(|e| e.into_inner()) = base;
+    }
+
+    /// Проверить наличие новой версии на GitHub Releases и запомнить время
+    /// проверки (чтобы автопроверка при запуске была не чаще раза в сутки).
+    pub async fn check_updates(&self) -> CoreResult<UpdateStatus> {
+        let base = {
+            let g = self.update_base.read().unwrap_or_else(|e| e.into_inner());
+            g.clone()
+        };
+        let http = self.api.http_client().clone();
+        let client = match base {
+            Some(b) => yd_api::UpdateClient::with_base(http, b),
+            None => yd_api::UpdateClient::new(http),
+        };
+        let rel = client.latest(yd_api::GITHUB_REPO).await.map_err(|e| {
+            let msg = match e.status() {
+                Some(404) => "на GitHub ещё нет опубликованных релизов".to_string(),
+                Some(403) | Some(429) => {
+                    "GitHub временно ограничил число запросов — попробуйте позже".to_string()
+                }
+                _ => e.to_string(),
+            };
+            CoreError::GitHub(msg)
+        })?;
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let has_update = yd_api::is_newer(&rel.version, &current);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        {
+            let mut w = self.settings.write().expect("settings lock");
+            w.last_update_check = Some(now);
+            let json = serde_json::to_string(&*w)?;
+            self.store.set_setting(SETTINGS_KEY, &json)?;
+        }
+        Ok(UpdateStatus {
+            current,
+            latest: rel.version,
+            has_update,
+            url: rel.url,
+            notes: rel.notes,
+            published_at: rel.published_at,
+            checked_at: now,
+            assets: rel.assets,
+        })
     }
 
     // ---------- Контрольный сервер ----------

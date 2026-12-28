@@ -4,7 +4,7 @@
 //! Инструменты v1: yd_list_tasks, yd_get_task, yd_add_download, yd_add_upload,
 //! yd_pause_task, yd_resume_task, yd_cancel_task, yd_verify_task,
 //! yd_remove_task, yd_get_account, yd_list_remote, yd_get_status
-//! (+ yd_get_settings, yd_get_connection).
+//! (+ yd_get_settings, yd_get_connection, yd_check_updates).
 //!
 //! Подключение в MCP-хосте (Hermes / Claude Desktop):
 //! `{"command": "yadirust-mcp.exe"}`.
@@ -342,6 +342,14 @@ impl YadiskMcp {
         let c = self.client()?;
         let s = c.get_settings().await.map_err(mcp_err)?;
         to_json(&s)
+    }
+
+    /// Проверить обновления программы на GitHub Releases: текущая версия, последний релиз, есть ли новая и ссылка на страницу релиза.
+    #[tool(name = "yd_check_updates")]
+    async fn yd_check_updates(&self) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        let u = c.check_updates().await.map_err(mcp_err)?;
+        to_json(&u)
     }
 
     /// Проверка подключения «глазами Яндекса»: IP, страна, город, провайдер — видно, включён ли VPN для трафика к Яндексу или он идёт напрямую.

@@ -91,11 +91,16 @@ enum Cmd {
         /// Секрет приложения Яндекс OAuth (если включён).
         #[arg(long)]
         oauth_client_secret: Option<String>,
+        /// Проверять обновления при запуске: on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        check_updates: Option<String>,
     },
     /// Подключение к Яндекс.Диску: из какой страны и через какой IP виден трафик (VPN или напрямую).
     Connection,
     /// Аккаунт Яндекс.Диска: подключён ли, логин, занято/всего.
     Account,
+    /// Проверить обновления программы на GitHub.
+    UpdateCheck,
     /// Подключить аккаунт: с токеном — сразу, без него — вход по коду на странице Яндекса.
     Login { token: Option<String> },
     /// Отключить аккаунт (удалить сохранённый токен).
@@ -176,6 +181,20 @@ async fn main() -> Result<()> {
             match client.connection_info().await {
                 Ok(c) => println!("{}", c.summary_ru()),
                 Err(e) => println!("Подключение к ЯД: не удалось определить ({e})"),
+            }
+        }
+        Cmd::UpdateCheck => {
+            let u = client.check_updates().await?;
+            println!("Текущая версия: {}", u.current);
+            println!("Последний релиз на GitHub: {}", u.latest);
+            if u.has_update {
+                println!("Доступно обновление: {} — {}", u.latest, u.url);
+                let notes = u.notes.trim();
+                if !notes.is_empty() {
+                    println!("{}", notes);
+                }
+            } else {
+                println!("У вас последняя версия.");
             }
         }
         Cmd::List => {
@@ -277,6 +296,7 @@ async fn main() -> Result<()> {
             files_format,
             oauth_client_id,
             oauth_client_secret,
+            check_updates,
         } => {
             if default_dest.is_none()
                 && concurrency.is_none()
@@ -284,6 +304,7 @@ async fn main() -> Result<()> {
                 && files_format.is_none()
                 && oauth_client_id.is_none()
                 && oauth_client_secret.is_none()
+                && check_updates.is_none()
             {
                 let s = client.get_settings().await?;
                 println!("одновременных загрузок: {}", s.settings.concurrency);
@@ -301,6 +322,10 @@ async fn main() -> Result<()> {
                 println!(
                     "OAuth секрет: {}",
                     if s.settings.oauth_client_secret.is_some() { "задан" } else { "не задан" }
+                );
+                println!(
+                    "проверять обновления при запуске: {}",
+                    if s.settings.check_updates_on_start { "да" } else { "нет" }
                 );
             } else {
                 let parse_fmt = |v: &Option<String>| -> Result<Option<ByteFormat>, String> {
@@ -321,6 +346,7 @@ async fn main() -> Result<()> {
                         files_format,
                         oauth_client_id,
                         oauth_client_secret,
+                        check_updates_on_start: check_updates.as_deref().map(|v| v == "on"),
                         ..Default::default()
                     })
                     .await?;

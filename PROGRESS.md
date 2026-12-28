@@ -1,5 +1,12 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — проверка обновлений на GitHub Releases (сессия 8, доп. 62)
+- `yd-api::update` (`UpdateClient`, `ReleaseInfo`, `is_newer`/`parse_version`/`normalize_version`, `GITHUB_REPO = "redgitor/yadirust"`): `GET https://api.github.com/repos/redgitor/yadirust/releases/latest` без токена, `User-Agent: Yadirust/<версия>`; 404 → «на GitHub ещё нет опубликованных релизов», 403/429 → лимит запросов. 4 теста (wiremock).
+- Настройки: `AppSettings.check_updates_on_start` (по умолчанию вкл.), `last_update_check` (мс Unix, автопроверка не чаще раза в сутки); `SettingsPatch.check_updates_on_start`; `CoreError::GitHub` (префикс «GitHub:»).
+- Сервис/API: `AppService::check_updates()` (→ `UpdateStatus{current, latest, has_update, url, notes, published_at, checked_at, assets}`, пишет `last_update_check`), `set_update_base` (для тестов), `GET /api/v1/updates`, `ControlClient::check_updates`; тест `update_check_via_control_api`.
+- CLI: `yd update-check`; `yd settings --check-updates on|off`. MCP: `yd_check_updates` (17 инструментов).
+- GUI: в «Настройках» секция «Обновления» — кнопка «Проверить обновления», строка итога (последняя версия / доступна новая / ошибка), ссылка «Открыть страницу релиза» (при наличии обновления), чекбокс «Проверять обновления при запуске (не чаще раза в сутки)». Автопроверка при запуске: если галка включена и с `last_update_check` прошло > 24 ч — фоновая проверка, итог в журнал (при наличии обновления — «Доступно обновление X: <url>»). Живьём: `yd update-check` → 502 `update_check_failed` «GitHub: на GitHub ещё нет опубликованных релизов» (репозиторий создан, релизов ещё нет — ожидаемо). GUI пересобран (PID 39232).
+
 ## 28.12.2026 — логотип в шапке: крупный кроп «арта» (assets/logo.png) (сессия 8, доп. 61)
 - В иконке 512×512 арт (краб+облако) занимает ~55% плитки — в 36 px был неразборчив. Для шапки сделан `assets/logo.png` (96×96): из `icon.png` вырезан центр с артом (кроп 16.5%..83.5% × 14.5%..84.5%) — тот же тёмный фон, скругление 9 px, но рисунок крупнее. `icon_image()` в шапке грузит `logo.png`; окно/таскбар и `.exe` по-прежнему `icon.png`/`icon.ico`. GUI пересобран (PID 4412). Коммит da63d03 (иконка/36px) + этот.
 

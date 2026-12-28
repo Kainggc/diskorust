@@ -302,6 +302,15 @@ impl ControlClient {
         Self::parse(resp).await
     }
 
+    /// Проверить наличие новой версии на GitHub Releases.
+    pub async fn check_updates(&self) -> Result<UpdateStatus, ControlError> {
+        let resp = self
+            .req(reqwest::Method::GET, "/api/v1/updates")
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
     pub async fn remove_task(&self, task_id: &str) -> Result<(), ControlError> {
         let resp = self
             .req(reqwest::Method::DELETE, &format!("/api/v1/tasks/{task_id}"))

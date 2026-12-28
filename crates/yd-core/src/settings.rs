@@ -199,6 +199,16 @@ pub struct AppSettings {
     /// Каким способом подключён аккаунт: `"code"` — вход по коду, `"token"` — токен вручную.
     #[serde(default)]
     pub account_auth_method: Option<String>,
+    /// Проверять обновления на GitHub при запуске программы.
+    #[serde(default = "default_true")]
+    pub check_updates_on_start: bool,
+    /// Время последней проверки обновлений (мс Unix) — автопроверка не чаще раза в сутки.
+    #[serde(default)]
+    pub last_update_check: Option<i64>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub const DEFAULT_CONCURRENCY: usize = 16;
@@ -219,6 +229,8 @@ impl Default for AppSettings {
             oauth_client_secret: None,
             oauth_device_id: None,
             account_auth_method: None,
+            check_updates_on_start: true,
+            last_update_check: None,
         }
     }
 }
