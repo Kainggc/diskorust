@@ -1355,7 +1355,7 @@ impl Root {
             )
             .child(
                 Button::new("upload")
-                    .label("Загрузить на Диск…")
+                    .label("Выгрузить на Диск…")
                     .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.open_upload(None, cx);
                     })),
@@ -1758,10 +1758,11 @@ impl Root {
                     .mx_2()
                     .mb_2()
                     .px_3()
-                    .py_3()
+                    .h(px(116.))
                     .flex()
                     .flex_col()
                     .items_center()
+                    .justify_center()
                     .gap_1()
                     .rounded(px(10.))
                     .border_1()
@@ -2431,7 +2432,7 @@ impl Root {
     }
 
     /// Окно «Выгрузка на Диск»: что выгрузить (файлы/папки), папка на Диске
-    /// (браузер папок), «Перезаписывать существующие файлы», «Отмена / Загрузить».
+    /// (браузер папок), «Перезаписывать существующие файлы», «Отмена / Выгрузить».
     fn render_upload(&self, cx: &mut Context<Self>) -> AnyElement {
         let dark = Theme::global(cx).mode.is_dark();
         let pal = palette(dark);
@@ -2919,7 +2920,7 @@ impl Root {
                 .child(
                     Button::new("upload-submit")
                         .primary()
-                        .label("Загрузить")
+                        .label("Выгрузить")
                         .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.submit_upload(cx))),
                 ),
         );
@@ -3640,7 +3641,7 @@ impl Render for Root {
             }
             drop_entity.update(cx, |this, cx| {
                 this.open_upload(Some(ps), cx);
-                this.push_log("Перетащено в окно — выберите папку на Диске и нажмите «Загрузить»");
+                this.push_log("Перетащено в окно — выберите папку на Диске и нажмите «Выгрузить»");
                 cx.notify();
             });
         });
