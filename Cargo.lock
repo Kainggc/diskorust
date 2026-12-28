@@ -8935,11 +8935,9 @@ dependencies = [
 name = "yd-app"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "gpui-kit",
  "tokio",
- "tracing",
- "tracing-subscriber",
+ "yd-api",
  "yd-core",
  "yd-service",
 ]
