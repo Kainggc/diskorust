@@ -9,7 +9,7 @@
 - Идея и фичи: [IDEA.md](IDEA.md)
 - Требования: [REQUIREMENTS.md](REQUIREMENTS.md)
 - Архитектура и план: [PLAN.md](PLAN.md)
-- Задачи: [TASKS.md](TASKS.md) · Журнал: [PROGRESS.md](PROGRESS.md)
+- Задачи: [TASKS.md](TASKS.md) · Журнал: [PROGRESS.md](PROGRESS.md) · Изменения: [CHANGELOG.md](CHANGELOG.md)
 
 ## Сборка (Windows)
 

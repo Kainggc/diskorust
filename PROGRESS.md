@@ -1,5 +1,13 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — версия 0.9.0, CHANGELOG для пользователей (сессия 8, доп. 63)
+- Версия воркспейса поднята `0.1.0` → `0.9.0` (`Cargo.toml`, `Cargo.lock`), без публикации на GitHub.
+- `CHANGELOG.md` (по-русски, для пользователей): 0.9.0 — первый предрелиз, разделы «Скачивание», «Выгрузка на свой Диск», «Аккаунт», «Программа», «Ограничения 0.9.0». Ссылка из `README.md`; `dist/` в `.gitignore`.
+- Release-сборка: `cargo build --release -p yd-app -p yd-cli -p yd-mcp`; архив `dist/yadirust-0.9.0-win64.zip` (yadirust.exe, yadirust-mcp.exe, yd.exe, README.md, CHANGELOG.md, LICENSE).
+
+## 28.12.2026 — аудит: утечка client secret через API/MCP исправлена (сессия 8, доп. 63а)
+- `SettingsResponse.oauth_client_secret_set: bool` (признак); `AppService::settings_view` вырезает `oauth_client_secret` из настроек во всех ответах API (`settings_response`, `update_settings`) — в GET/PATCH `/api/v1/settings` и в MCP `yd_get_settings` секрета больше нет, только «задан/не задан». Внутри сервиса секрет сохранён (им пользуется вход по коду), в redb пишется как раньше. CLI `yd settings` использует признак. Тест `settings_api_does_not_leak_oauth_secret` (в т.ч. проверка сырого JSON).
+
 ## 28.12.2026 — проверка обновлений на GitHub Releases (сессия 8, доп. 62)
 - `yd-api::update` (`UpdateClient`, `ReleaseInfo`, `is_newer`/`parse_version`/`normalize_version`, `GITHUB_REPO = "redgitor/yadirust"`): `GET https://api.github.com/repos/redgitor/yadirust/releases/latest` без токена, `User-Agent: Yadirust/<версия>`; 404 → «на GitHub ещё нет опубликованных релизов», 403/429 → лимит запросов. 4 теста (wiremock).
 - Настройки: `AppSettings.check_updates_on_start` (по умолчанию вкл.), `last_update_check` (мс Unix, автопроверка не чаще раза в сутки); `SettingsPatch.check_updates_on_start`; `CoreError::GitHub` (префикс «GitHub:»).

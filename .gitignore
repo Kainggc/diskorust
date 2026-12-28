@@ -14,3 +14,4 @@ control.json
 logs/
 state.db
 state.db-*
+dist/
