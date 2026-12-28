@@ -1061,7 +1061,17 @@ impl Root {
             .flex_row()
             .items_center()
             .gap_2()
-            .child(div().flex_1().min_w_0().child(Input::new(&self.url_input)))
+            .child(
+                div()
+                    .id("url-wrap")
+                    .flex_1()
+                    .min_w_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                    )
+                    .child(Input::new(&self.url_input)),
+            )
             .child(
                 Button::new("dest-browse")
                     .label("Выбрать папку…")
@@ -1512,7 +1522,17 @@ impl Root {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.rename_input)))
+                    .child(
+                        div()
+                            .id("rename-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                            )
+                            .child(Input::new(&self.rename_input)),
+                    )
                     .child(
                         Button::new("rename-save")
                             .primary()
@@ -2021,7 +2041,17 @@ impl Root {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.token_input)))
+                    .child(
+                        div()
+                            .id("token-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                            )
+                            .child(Input::new(&self.token_input)),
+                    )
                     .child(
                         Button::new("account-save")
                             .primary()
@@ -2427,8 +2457,15 @@ impl Root {
                                     .gap_2()
                                     .child(
                                         div()
+                                            .id("settings-dir-wrap")
                                             .flex_1()
                                             .min_w_0()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|_, _: &MouseDownEvent, _w, cx| {
+                                                    cx.stop_propagation()
+                                                }),
+                                            )
                                             .child(Input::new(&self.settings_dir_input)),
                                     )
                                     .child(
@@ -2465,8 +2502,17 @@ impl Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = palette(Theme::global(cx).mode.is_dark());
         let mut root = div()
+            .id("root")
             .relative()
             .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _: &MouseDownEvent, window, cx| {
+                    // Клик по любому месту вне полей ввода снимает фокус
+                    // (иначе подсветка и курсор остаются в поле после клика мимо).
+                    window.blur(cx);
+                }),
+            )
             .flex()
             .flex_col()
             .bg(pal.window)

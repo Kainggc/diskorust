@@ -201,6 +201,11 @@ cx.subscribe_in(&url_input, window, |this, _input, ev: &InputEvent, window, cx| 
     if matches!(ev, InputEvent::PressEnter { .. }) { this.on_add(window, cx); }
 }).detach();
 ```
+Клик по любому месту вне поля снимает фокус (подсветку и курсор): на корне окна —
+`div().id("root")…on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, window, cx| { window.blur(cx); }))`,
+а каждое поле ввода обёрнуто в `div().id("…-wrap").on_mouse_down(MouseButton::Left, cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()))`,
+чтобы клик по самому полю не всплывал до корня и не снимал фокус сразу же. Новые поля ввода — оборачивать так же.
+
 Многострочные подсказки/инструкции — `div().flex_1().min_w_0().whitespace_normal().child(...)`,
 для шагов — «номер + flex_1 текст» в `flex().flex_row().items_start().gap_1()`.
 
