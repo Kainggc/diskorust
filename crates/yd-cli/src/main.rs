@@ -120,11 +120,11 @@ fn human_bytes(n: u64) -> String {
     }
 }
 
-fn human_status(s: TaskStatus) -> &'static str {
+fn human_status(s: TaskStatus, upload: bool) -> &'static str {
     match s {
         TaskStatus::Queued => "в очереди",
-        TaskStatus::Scanning => "обход ссылки",
-        TaskStatus::Running => "качается",
+        TaskStatus::Scanning => if upload { "обход папок" } else { "обход ссылки" },
+        TaskStatus::Running => if upload { "выгружается" } else { "качается" },
         TaskStatus::Paused => "пауза",
         TaskStatus::Verifying => "проверка",
         TaskStatus::Completed => "готово",
@@ -164,7 +164,7 @@ async fn main() -> Result<()> {
             for t in tasks {
                 println!("{}  [{}]  {}  {}/{} файлов, {} / {}  → {}  {}",
                     t.id,
-                    human_status(t.status),
+                    human_status(t.status, t.kind == yd_core::TaskKind::Upload),
                     t.title.as_deref().unwrap_or("(без названия)"),
                     t.done_files, t.total_files,
                     human_bytes(t.done_bytes), human_bytes(t.total_bytes),
@@ -177,7 +177,7 @@ async fn main() -> Result<()> {
             let d = client.get_task(&task_id).await?;
             let t = &d.task;
             println!("Задача {}  [{}]  {}/{} файлов, {} / {}",
-                t.id, human_status(t.status), t.done_files, t.total_files,
+                t.id, human_status(t.status, t.kind == yd_core::TaskKind::Upload), t.done_files, t.total_files,
                 human_bytes(t.done_bytes), human_bytes(t.total_bytes));
             println!("Папка: {}", t.dest_dir.display());
             if let Some(e) = &t.error {

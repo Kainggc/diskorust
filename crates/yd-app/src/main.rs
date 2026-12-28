@@ -53,11 +53,11 @@ fn account_login(info: &DiskInfo) -> String {
         .unwrap_or_else(|| "аккаунт".to_string())
 }
 
-fn task_status_text(s: TaskStatus) -> &'static str {
+fn task_status_text(s: TaskStatus, upload: bool) -> &'static str {
     match s {
         TaskStatus::Queued => "в очереди",
-        TaskStatus::Scanning => "обход ссылки",
-        TaskStatus::Running => "качается",
+        TaskStatus::Scanning => if upload { "обход папок" } else { "обход ссылки" },
+        TaskStatus::Running => if upload { "выгружается" } else { "качается" },
         TaskStatus::Paused => "пауза",
         TaskStatus::Verifying => "проверка",
         TaskStatus::Completed => "готово",
@@ -1254,7 +1254,7 @@ impl Root {
                         .font_weight(FontWeight::SEMIBOLD)
                         .whitespace_nowrap()
                         .text_color(sc)
-                        .child(task_status_text(status)),
+                        .child(task_status_text(status, t.kind == yd_core::TaskKind::Upload)),
                 );
             }
             line = line
@@ -1569,7 +1569,7 @@ impl Root {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .whitespace_nowrap()
                                             .text_color(sc)
-                                            .child(task_status_text(status)),
+                                            .child(task_status_text(status, is_upload)),
                                     ),
                             )
                             .child(match &t.source {
