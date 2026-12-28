@@ -738,12 +738,40 @@ impl Engine {
                 "у задачи нет файлов для проверки".into(),
             ));
         }
+        // verify-only проверяет только файлы, которые уже скачаны целиком:
+        // готовые (Done) и провалившие проверку ранее (Failed, но без .part —
+        // их можно перепроверить, например после замены файла). Недокачанные
+        // (с .part, Pending/пауза) не трогаем — они появятся после докачки.
+        let dest_dir = task.dest_dir.clone();
+        let include: Vec<bool> = files
+            .iter()
+            .map(|e| {
+                let target = dest_dir.join(&e.local_rel);
+                e.status == FileStatus::Done
+                    || (e.status == FileStatus::Failed
+                        && !crate::verify::part_path(&target).exists())
+            })
+            .collect();
+        let checked = include.iter().filter(|&&b| b).count();
+        if checked == 0 {
+            return Err(CoreError::InvalidInput(
+                "нет готовых файлов для проверки (задача ещё не докачана)".into(),
+            ));
+        }
         let slots: Vec<FileSlot> = files
             .iter()
-            .map(|e| FileSlot::from_entry(e, Some(FileStatus::Pending)))
+            .zip(include.iter())
+            .map(|(e, &inc)| {
+                let force = if inc {
+                    FileStatus::Done
+                } else {
+                    FileStatus::Pending
+                };
+                FileSlot::from_entry(e, Some(force))
+            })
             .collect();
         let rt = TaskRuntime::new(&task);
-        rt.total_files.store(slots.len() as u64, Ordering::Relaxed);
+        rt.total_files.store(checked as u64, Ordering::Relaxed);
         rt.total_bytes.store(0, Ordering::Relaxed);
         rt.done_files.store(0, Ordering::Relaxed);
         rt.done_bytes.store(0, Ordering::Relaxed);
@@ -1097,8 +1125,20 @@ impl Engine {
             .concurrency
             .unwrap_or(self.config.concurrency)
             .max(1);
+        // Проверяем только файлы, которые были готовы (Done); недокачанные
+        // (Pending/пауза/ошибка) не трогаем — они появятся после докачки.
+        let check_idx: Vec<u32> = slots
+            .iter()
+            .filter(|s| s.status() == FileStatus::Done)
+            .map(|s| s.idx)
+            .collect();
+        if check_idx.is_empty() {
+            return RunOutcome::Failed("проверка: нет готовых файлов".into());
+        }
+        let checked = check_idx.len();
+        let all_were_done = checked == slots.len();
         let queue: Arc<Mutex<VecDeque<u32>>> =
-            Arc::new(Mutex::new((0..slots.len() as u32).collect()));
+            Arc::new(Mutex::new(check_idx.iter().copied().collect()));
 
         let stop_ticker = CancellationToken::new();
         let ticker = {
@@ -1131,7 +1171,10 @@ impl Engine {
 
         let mut mismatch = 0usize;
         let mut missing = 0usize;
-        for s in slots.iter() {
+        for &i in &check_idx {
+            let Some(s) = slots.get(i as usize) else {
+                continue;
+            };
             if s.status() != FileStatus::Done {
                 let err = s.error().unwrap_or_default();
                 if err.contains("отсутствует") {
@@ -1142,7 +1185,13 @@ impl Engine {
             }
         }
         if mismatch == 0 && missing == 0 {
-            RunOutcome::Completed
+            if all_were_done {
+                RunOutcome::Completed
+            } else {
+                // Проверили готовые файлы, а задача ещё не докачана — не
+                // превращаем её в ошибку: возвращаем «пауза» (можно продолжить).
+                RunOutcome::Paused
+            }
         } else {
             RunOutcome::Failed(format!(
                 "проверка: не совпало хэшей — {mismatch}, отсутствует файлов — {missing}"
