@@ -12,6 +12,7 @@
 
 use crate::download;
 use crate::events::EngineEvent;
+use crate::upload;
 use crate::verify;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -608,21 +609,76 @@ impl Engine {
         Ok(id)
     }
 
+    /// Создать задачу выгрузки локальных файлов/папок на свой Диск (без запуска).
+    /// `dest_dir` — папка на Диске (`/` или `/backups`).
+    pub fn create_upload_task(
+        &self,
+        paths: Vec<std::path::PathBuf>,
+        dest_dir: &str,
+        options: TaskOptions,
+    ) -> CoreResult<TaskId> {
+        if paths.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "не указаны файлы или папки для выгрузки".into(),
+            ));
+        }
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let mut abs_paths: Vec<std::path::PathBuf> = Vec::with_capacity(paths.len());
+        for p in paths {
+            let abs = if p.is_absolute() { p.clone() } else { cwd.join(&p) };
+            if !abs.exists() {
+                return Err(CoreError::InvalidInput(format!(
+                    "путь не найден: {}",
+                    abs.display()
+                )));
+            }
+            abs_paths.push(abs);
+        }
+        let remote_dir = upload::normalize_remote_dir(dest_dir);
+        let title = abs_paths[0]
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string());
+        // Локальная папка задачи — общий родитель выгружаемых путей
+        // (для «Папка: …» в детали и открытия проводника).
+        let local_root = common_local_root(&abs_paths);
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = now_ms();
+        let task = Task {
+            id: id.clone(),
+            kind: TaskKind::Upload,
+            status: TaskStatus::Queued,
+            source: TaskSource::LocalPaths {
+                paths: abs_paths,
+                dest_dir: remote_dir,
+            },
+            title,
+            dest_dir: local_root,
+            total_files: 0,
+            done_files: 0,
+            total_bytes: 0,
+            done_bytes: 0,
+            error: None,
+            created_at: now,
+            updated_at: now,
+            options,
+        };
+        self.store.upsert_task(&task)?;
+        Ok(id)
+    }
+
     // ---------- Команды ----------
 
     /// Обработка команды.
     pub async fn handle(self: &Arc<Self>, cmd: Command) -> CoreResult<()> {
         match cmd {
             Command::StartDownload { task_id } | Command::Resume(task_id) => {
-                self.start_download(&task_id).await
+                self.start_dispatch(&task_id).await
             }
+            Command::StartUpload { task_id } => self.start_upload(&task_id).await,
             Command::Pause(task_id) => self.pause(&task_id),
             Command::Cancel(task_id) => self.cancel(&task_id),
             Command::Remove(task_id) => self.remove(&task_id),
             Command::VerifyOnly(task_id) => self.start_verify(&task_id).await,
-            Command::StartUpload { .. } => Err(CoreError::InvalidInput(
-                "выгрузка на Диск — этап 10, пока не реализовано".into(),
-            )),
         }
     }
 
@@ -718,6 +774,109 @@ impl Engine {
         Ok(())
     }
 
+    /// Запуск/продолжение задачи по её виду (скачивание/выгрузка).
+    async fn start_dispatch(self: &Arc<Self>, task_id: &TaskId) -> CoreResult<()> {
+        let kind = match self.store.get_task(task_id)? {
+            Some(t) => t.kind,
+            None => return Err(CoreError::NotFound(format!("задача {task_id}"))),
+        };
+        if kind == TaskKind::Upload {
+            self.start_upload(task_id).await
+        } else {
+            self.start_download(task_id).await
+        }
+    }
+
+    async fn start_upload(self: &Arc<Self>, task_id: &TaskId) -> CoreResult<()> {
+        if let Some(rt) = self.runtime(task_id) {
+            if rt.status().is_active() || rt.status() == TaskStatus::Queued {
+                return Ok(()); // уже идёт — идемпотентно
+            }
+            self.tasks
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(task_id);
+        }
+        let task = self
+            .store
+            .get_task(task_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("задача {task_id}")))?;
+        if task.kind != TaskKind::Upload {
+            return Err(CoreError::InvalidInput(
+                "задача не является выгрузкой на Диск".into(),
+            ));
+        }
+        if !self.api.has_token() {
+            return Err(CoreError::InvalidInput(
+                "аккаунт Яндекс.Диска не подключён: введите OAuth-токен в настройках".into(),
+            ));
+        }
+
+        // Если список файлов уже есть (пауза/ошибка/повтор) — продолжаем с ним
+        // (Done/Skipped остаются, остальные — заново); иначе обходим пути.
+        let stored_files = self.store.list_files(task_id)?;
+        let slots: Option<Arc<Vec<FileSlot>>> = if stored_files.is_empty() {
+            None
+        } else {
+            Some(Arc::new(
+                stored_files
+                    .iter()
+                    .map(|e| {
+                        let force = match e.status {
+                            FileStatus::Done | FileStatus::Skipped => e.status,
+                            _ => FileStatus::Pending,
+                        };
+                        let slot = FileSlot::from_entry(e, Some(force));
+                        if !matches!(force, FileStatus::Done | FileStatus::Skipped) {
+                            slot.bytes_done.store(0, Ordering::Relaxed);
+                        }
+                        slot
+                    })
+                    .collect(),
+            ))
+        };
+
+        let rt = TaskRuntime::new(&task);
+        let initial_status = if slots.is_some() {
+            TaskStatus::Queued
+        } else {
+            TaskStatus::Scanning
+        };
+        rt.status
+            .store(task_status_to_u8(initial_status), Ordering::Relaxed);
+        if let Some(s) = slots {
+            let finished = |st: FileStatus| matches!(st, FileStatus::Done | FileStatus::Skipped);
+            rt.total_files.store(s.len() as u64, Ordering::Relaxed);
+            rt.total_bytes
+                .store(s.iter().map(|f| f.size).sum(), Ordering::Relaxed);
+            rt.done_files
+                .store(s.iter().filter(|f| finished(f.status())).count() as u64, Ordering::Relaxed);
+            rt.done_bytes.store(
+                s.iter()
+                    .filter(|f| finished(f.status()))
+                    .map(|f| f.size)
+                    .sum(),
+                Ordering::Relaxed,
+            );
+            let _ = rt.slots.set(s);
+        }
+        let rt = Arc::new(rt);
+        self.tasks
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(task_id.clone(), rt.clone());
+        let _ = self.store.upsert_task(&rt.snapshot());
+        self.emit(EngineEvent::TaskChanged {
+            task_id: task_id.clone(),
+        });
+
+        let engine = self.clone();
+        tokio::spawn(async move {
+            engine.run_upload(rt).await;
+        });
+        Ok(())
+    }
+
     async fn start_verify(self: &Arc<Self>, task_id: &TaskId) -> CoreResult<()> {
         if let Some(rt) = self.runtime(task_id) {
             if rt.status().is_active() {
@@ -732,6 +891,11 @@ impl Engine {
             .store
             .get_task(task_id)?
             .ok_or_else(|| CoreError::NotFound(format!("задача {task_id}")))?;
+        if task.kind == TaskKind::Upload {
+            return Err(CoreError::InvalidInput(
+                "проверка хэшей для задачи выгрузки не поддерживается".into(),
+            ));
+        }
         let files = self.store.list_files(task_id)?;
         if files.is_empty() {
             return Err(CoreError::InvalidInput(
@@ -1106,6 +1270,163 @@ impl Engine {
         }
     }
 
+    // ---------- Координатор выгрузки ----------
+
+    async fn run_upload(self: Arc<Self>, rt: Arc<TaskRuntime>) {
+        let outcome = self.upload_coordinator(&rt).await;
+        self.finish(&rt, outcome).await;
+    }
+
+    async fn upload_coordinator(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> RunOutcome {
+        // Фаза 1: обход локальных путей (если списка файлов ещё нет).
+        if rt.slots.get().is_none() {
+            let _ = self.set_status(rt, TaskStatus::Scanning);
+            let (paths, remote_dir) = match &rt.task_base().source {
+                TaskSource::LocalPaths { paths, dest_dir } => (paths.clone(), dest_dir.clone()),
+                _ => return RunOutcome::Failed("задача не является выгрузкой".into()),
+            };
+            let cancel = rt.cancel.clone();
+            let scan = match tokio::task::spawn_blocking(move || {
+                upload::scan_local(&paths, &remote_dir, &cancel)
+            })
+            .await
+            {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => return RunOutcome::Failed(format!("обход папок: {e}")),
+                Err(e) => return RunOutcome::Failed(format!("обход папок: {e}")),
+            };
+            if rt.cancel.is_cancelled() {
+                return stop_outcome(rt);
+            }
+            if scan.files.is_empty() && scan.dirs.is_empty() {
+                return RunOutcome::Failed("нечего выгружать: файлов не найдено".into());
+            }
+
+            let task_id = rt.task_id().to_string();
+            let entries: Vec<FileEntry> = scan
+                .files
+                .iter()
+                .enumerate()
+                .map(|(i, f)| FileEntry {
+                    task_id: task_id.clone(),
+                    idx: i as u32,
+                    remote_path: f.remote_path.clone(),
+                    local_rel: f.local_abs.clone(),
+                    size: f.size,
+                    md5: None,
+                    sha256: None,
+                    mrcloud_hash: None,
+                    status: FileStatus::Pending,
+                    bytes_done: 0,
+                    error: None,
+                })
+                .collect();
+            if let Err(e) = self.store.clear_files(&task_id) {
+                return RunOutcome::Failed(format!("запись списка файлов: {e}"));
+            }
+            for batch in entries.chunks(2000) {
+                if let Err(e) = self.store.upsert_files(batch) {
+                    return RunOutcome::Failed(format!("запись списка файлов: {e}"));
+                }
+            }
+            // Папки на Диске создаём заранее (включая пустые).
+            for d in &scan.dirs {
+                if rt.cancel.is_cancelled() {
+                    return stop_outcome(rt);
+                }
+                if let Err(e) = self.api.create_folder(d).await {
+                    if !e.is_retryable() {
+                        tracing::warn!("папка {d} на Диске не создана: {e}");
+                    }
+                }
+            }
+            let slots: Vec<FileSlot> = entries
+                .iter()
+                .map(|e| FileSlot::from_entry(e, Some(FileStatus::Pending)))
+                .collect();
+            rt.total_files.store(slots.len() as u64, Ordering::Relaxed);
+            rt.total_bytes
+                .store(slots.iter().map(|f| f.size).sum(), Ordering::Relaxed);
+            rt.done_files.store(0, Ordering::Relaxed);
+            rt.done_bytes.store(0, Ordering::Relaxed);
+            let _ = rt.slots.set(Arc::new(slots));
+            if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
+                tracing::warn!("не удалось сохранить задачу после обхода: {e}");
+            }
+            self.emit(EngineEvent::TaskChanged {
+                task_id: task_id.clone(),
+            });
+        }
+
+        let Some(slots) = rt.slots.get().cloned() else {
+            return RunOutcome::Failed("нет списка файлов".into());
+        };
+        if rt.stop_reason() != StopReason::None {
+            return stop_outcome(rt);
+        }
+
+        // Фаза 2: пул воркеров + тикер прогресса/чекпоинтов.
+        let _ = self.set_status(rt, TaskStatus::Running);
+
+        let mut indices: Vec<u32> = slots
+            .iter()
+            .filter(|s| !matches!(s.status(), FileStatus::Done | FileStatus::Skipped))
+            .map(|s| s.idx)
+            .collect();
+        indices.sort_by(|a, b| {
+            slots[*b as usize]
+                .size
+                .cmp(&slots[*a as usize].size)
+        });
+        let queue = Arc::new(Mutex::new(VecDeque::from(indices)));
+
+        let concurrency = rt
+            .task_base()
+            .options
+            .concurrency
+            .unwrap_or(self.config.concurrency)
+            .max(1);
+
+        let stop_ticker = CancellationToken::new();
+        let ticker = {
+            let engine = self.clone();
+            let rt = rt.clone();
+            let stop = stop_ticker.clone();
+            tokio::spawn(async move {
+                ticker_loop(engine, rt, stop).await;
+            })
+        };
+
+        let mut joinset = JoinSet::new();
+        for _ in 0..concurrency {
+            let engine = self.clone();
+            let rt_worker = rt.clone();
+            let slots_worker = slots.clone();
+            let queue_worker = queue.clone();
+            joinset.spawn(async move {
+                upload::worker_loop(engine, rt_worker, slots_worker, queue_worker).await;
+            });
+        }
+        while joinset.join_next().await.is_some() {}
+
+        stop_ticker.cancel();
+        let _ = ticker.await;
+
+        if rt.stop_reason() != StopReason::None {
+            return stop_outcome(rt);
+        }
+
+        let not_done = slots
+            .iter()
+            .filter(|s| !matches!(s.status(), FileStatus::Done | FileStatus::Skipped))
+            .count();
+        if not_done == 0 {
+            RunOutcome::Completed
+        } else {
+            RunOutcome::Failed(format!("не выгружено файлов: {not_done}"))
+        }
+    }
+
     // ---------- Координатор verify-only ----------
 
     async fn verify_coordinator(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> RunOutcome {
@@ -1288,6 +1609,34 @@ impl Engine {
             status,
         });
     }
+}
+
+/// Общий родительский каталог локальных путей (для «Папка: …» задачи
+/// выгрузки): самый длинный общий префикс компонентов.
+fn common_local_root(paths: &[std::path::PathBuf]) -> std::path::PathBuf {
+    let dirs: Vec<Vec<std::path::Component<'_>>> = paths
+        .iter()
+        .map(|p| {
+            let d = if p.is_dir() {
+                p.as_path()
+            } else {
+                p.parent().unwrap_or(p.as_path())
+            };
+            d.components().collect()
+        })
+        .collect();
+    let Some(first) = dirs.first() else {
+        return std::path::PathBuf::new();
+    };
+    let mut n = first.len();
+    for d in dirs.iter().skip(1) {
+        let mut k = 0;
+        while k < n && k < d.len() && d[k] == first[k] {
+            k += 1;
+        }
+        n = k;
+    }
+    first[..n].iter().collect()
 }
 
 fn stop_outcome(rt: &TaskRuntime) -> RunOutcome {

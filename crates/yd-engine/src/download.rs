@@ -387,7 +387,7 @@ enum StreamEnd {
     Stopped,
 }
 
-fn backoff(cfg: &EngineConfig, attempt: u32) -> Duration {
+pub(crate) fn backoff(cfg: &EngineConfig, attempt: u32) -> Duration {
     let exp = attempt.saturating_sub(1).min(10);
     let mult = 1u32 << exp;
     cfg.retry_base_delay
@@ -407,7 +407,7 @@ fn retry_after(resp: &reqwest::Response) -> Option<Duration> {
 }
 
 /// Сон с отменой: `true` — отменили (пауза/отмена задачи).
-async fn sleep_cancel(rt: &TaskRuntime, d: Duration) -> bool {
+pub(crate) async fn sleep_cancel(rt: &TaskRuntime, d: Duration) -> bool {
     tokio::select! {
         _ = rt.cancel.cancelled() => true,
         _ = tokio::time::sleep(d) => false,

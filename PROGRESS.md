@@ -1,5 +1,10 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — этап 10: движок выгрузки на свой Диск (сессия 8, доп. 24)
+- `yd-engine/src/upload.rs`: обход локальных путей `scan_local` (папки рекурсивно, пустые папки тоже, сортировка по имени), `worker_loop` + `upload_one`: на файл свежий `upload_href(path, overwrite)` → `PUT` потоком (чанки 256 КБ) с прогрессом по байтам; папка назначения создаётся `create_folder` (409 — ок); ретраи 429/5xx/сеть/протухшая ссылка (свежий href); `overwrite=false` и файл уже есть (409) → файл `Skipped`; при ретрае счётчики файла сбрасываются (PUT с нуля).
+- `Engine`: `create_upload_task(paths, dest_dir на Диске, options)` (абсолютные пути, `title` = имя первого пути, `dest_dir` задачи = общий локальный родитель), `start_upload`, `Command::StartUpload` (проверка токена: без токена — `InvalidInput` «аккаунт… не подключён»), `Resume`/`StartDownload` → `start_dispatch` по виду задачи; `upload_coordinator` (обход → создание папок → пул воркеров → тикер/чекпоинты → итог `Completed`, если все `Done`/`Skipped`, иначе `Failed`); verify-only для задачи выгрузки запрещён (`InvalidInput`).
+- Тесты `tests/upload.rs` на axum-mock (5): папка+файл рекурсивно с пустой папкой и содержимым, `overwrite=false` → `Skipped` / `overwrite=true` → замена, ретраи 503 (href и PUT) + свежий href, пауза/продолжение, отказ без токена. Всего `yd-core` 10, `yd-engine` 8+13+5+5 — зелёные.
+
 ## 28.12.2026 — этап 10: API Диска — upload_put потоком (сессия 8, доп. 24)
 - `DiskClient::upload_put(href, size, body)` — `PUT` тела по upload-ссылке с `Content-Length`; 2xx — успех, иначе `ApiError::Api` (`error_from_body`). Юнит-тест wiremock: тело + Content-Length, 201 → Ok, 409 → `DiskPathExistsError`.
 
