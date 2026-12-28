@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use yd_api::{ConnectionInfo, DiskInfo};
 use yd_core::{AppPaths, ByteFormat, FileStatus, Task, TaskStatus};
 use yd_service::{
-    AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, PublicLink,
+    AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, DeviceState, PublicLink,
     SettingsPatch, TaskDetail,
 };
 
@@ -407,6 +407,12 @@ struct Root {
     /// Поля ClientID и Client secret приложения OAuth (вход по коду).
     oauth_id_input: Entity<InputState>,
     oauth_secret_input: Entity<InputState>,
+    /// Вход по коду: состояние, флаги опроса и слоты фоновых запросов.
+    device_state: Option<DeviceState>,
+    device_polling: bool,
+    device_last_poll: Option<std::time::Instant>,
+    device_start_slot: Arc<Mutex<Option<Result<DeviceState, String>>>>,
+    device_status_slot: Arc<Mutex<Option<Result<DeviceState, String>>>>,
     /// Результат фонового запроса об аккаунте: Ok(Some) — подключён, Ok(None) — нет токена.
     account_slot: Arc<Mutex<Option<Result<Option<DiskInfo>, String>>>>,
     account_connected: bool,
@@ -538,6 +544,11 @@ impl Root {
             token_input,
             oauth_id_input,
             oauth_secret_input,
+            device_state: None,
+            device_polling: false,
+            device_last_poll: None,
+            device_start_slot: Arc::new(Mutex::new(None)),
+            device_status_slot: Arc::new(Mutex::new(None)),
             account_slot: Arc::new(Mutex::new(None)),
             account_connected: false,
             account_token_present: false,
@@ -723,6 +734,69 @@ impl Root {
                 }
                 Err(e) => self.push_log(format!("Ошибка: не удалось создать папку: {e}")),
             }
+        }
+        // Вход по коду: старт, результат опроса, периодический опрос статуса.
+        let taken = self.device_start_slot.lock().unwrap().take();
+        if let Some(res) = taken {
+            match res {
+                Ok(st) => {
+                    self.device_polling = true;
+                    self.device_last_poll = Some(std::time::Instant::now());
+                    self.push_log(format!(
+                        "Откройте {} и введите код: {}",
+                        st.verification_url
+                            .as_deref()
+                            .unwrap_or("https://oauth.yandex.ru/device"),
+                        st.user_code.as_deref().unwrap_or("—")
+                    ));
+                    self.device_state = Some(st);
+                }
+                Err(e) => {
+                    self.device_polling = false;
+                    self.push_log(format!("Ошибка: не удалось начать вход по коду: {e}"));
+                }
+            }
+        }
+        let taken = self.device_status_slot.lock().unwrap().take();
+        if let Some(res) = taken {
+            match res {
+                Ok(st) => match st.state.as_str() {
+                    "done" => {
+                        self.device_polling = false;
+                        self.push_log(
+                            st.message
+                                .clone()
+                                .unwrap_or_else(|| "Аккаунт подключён.".into()),
+                        );
+                        self.device_state = Some(st);
+                        self.request_account();
+                        self.token_help_open = false;
+                    }
+                    "error" => {
+                        self.device_polling = false;
+                        self.push_log(format!(
+                            "Ошибка входа по коду: {}",
+                            st.message.clone().unwrap_or_else(|| "не удалось".into())
+                        ));
+                        self.device_state = Some(st);
+                    }
+                    _ => self.device_state = Some(st),
+                },
+                Err(e) => {
+                    self.device_polling = false;
+                    self.push_log(format!("Ошибка опроса входа по коду: {e}"));
+                }
+            }
+        }
+        if self.device_polling
+            && self
+                .device_last_poll
+                .map(|t0| t0.elapsed().as_millis() >= 1000)
+                .unwrap_or(true)
+        {
+            self.device_last_poll = Some(std::time::Instant::now());
+            let st = self.svc.device_state();
+            *self.device_status_slot.lock().unwrap() = Some(Ok(st));
         }
     }
 
@@ -1165,6 +1239,33 @@ impl Root {
             };
             *slot.lock().unwrap() = Some(res);
         });
+    }
+
+    /// Начать вход по коду (device flow) из «Настроек».
+    fn on_device_start(
+        &mut self,
+        _ev: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.device_polling || self.device_start_slot.lock().unwrap().is_some() {
+            return;
+        }
+        let svc = self.svc.clone();
+        let slot = self.device_start_slot.clone();
+        self.rt.spawn(async move {
+            let res = svc.device_start().await.map_err(|e| e.to_string());
+            *slot.lock().unwrap() = Some(res);
+        });
+        self.device_state = Some(DeviceState {
+            state: "pending".into(),
+            user_code: None,
+            verification_url: None,
+            message: Some("Запрос кода у Яндекса…".into()),
+        });
+        self.device_polling = true;
+        self.device_last_poll = None;
+        cx.notify();
     }
 
     fn on_save_token(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -3300,6 +3401,25 @@ impl Root {
                 }
             });
         };
+        // Ссылка: клик — открыть в браузере, ПКМ — скопировать в буфер.
+        let link = |id: &'static str, text: &'static str, url: &'static str| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .text_color(pal.accent)
+                .hover(|s| s.underline())
+                .child(text)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    this.open_url(url.to_string(), cx)
+                }))
+                .context_menu(move |menu, _, _| {
+                    menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
+                        move |_, _window, cx: &mut App| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                        },
+                    ))
+                })
+        };
         // Секция «Аккаунт Яндекс.Диска».
         let account_section = if self.account_connected {
             let login = self
@@ -3363,6 +3483,99 @@ impl Root {
             if let Some(e) = &self.account_err {
                 col = col.child(div().text_xs().text_color(pal.err).child(e.clone()));
             }
+            // Вариант 1 — вход по коду (device flow).
+            let device_ui: AnyElement = match &self.device_state {
+                Some(st) if st.state == "pending" && st.user_code.is_some() => div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .bg(pal.card)
+                    .border_1()
+                    .border_color(pal.card_border)
+                    .rounded(px(8.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .child("Вариант 1 — вход по коду. Введите этот код на странице Яндекса:"),
+                    )
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(st.user_code.clone().unwrap_or_default()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .flex_wrap()
+                            .child("Откройте")
+                            .child(link(
+                                "device-link",
+                                "oauth.yandex.ru/device",
+                                "https://oauth.yandex.ru/device",
+                            ))
+                            .child("и нажмите «Разрешить»."),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_normal()
+                            .child(
+                                st.message
+                                    .clone()
+                                    .unwrap_or_else(|| "Ожидание подтверждения…".into()),
+                            ),
+                    )
+                    .into_any_element(),
+                _ => div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("device-start")
+                                    .primary()
+                                    .label("Подключить по коду")
+                                    .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                        this.on_device_start(ev, window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(if let Some(st) = &self.device_state {
+                        if st.state == "error" {
+                            div()
+                                .text_xs()
+                                .text_color(pal.err)
+                                .whitespace_normal()
+                                .child(st.message.clone().unwrap_or_default())
+                        } else {
+                            div()
+                                .text_xs()
+                                .text_color(pal.muted)
+                                .whitespace_normal()
+                                .child("Вариант 1: подключение без ручного копирования токена — нужны ClientID (и секрет) приложения в секции ниже.")
+                        }
+                    } else {
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_normal()
+                            .child("Вариант 1: подключение без ручного копирования токена — нужны ClientID (и секрет) приложения в секции ниже.")
+                    })
+                    .into_any_element(),
+            };
+            col = col.child(device_ui);
             col = col.child(
                 div()
                     .flex()
@@ -3424,7 +3637,7 @@ impl Root {
                             .label(if self.token_help_open {
                                 "Скрыть инструкцию"
                             } else {
-                                "Как получить токен?"
+                                "Как подключить аккаунт?"
                             })
                             .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                                 this.token_help_open = !this.token_help_open;
@@ -3433,25 +3646,6 @@ impl Root {
                     ),
             );
             if self.token_help_open {
-                // Ссылка в инструкции: клик — открыть в браузере, ПКМ — скопировать в буфер.
-                let link = |id: &'static str, text: &'static str, url: &'static str| {
-                    div()
-                        .id(id)
-                        .cursor_pointer()
-                        .text_color(pal.accent)
-                        .hover(|s| s.underline())
-                        .child(text)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                            this.open_url(url.to_string(), cx)
-                        }))
-                        .context_menu(move |menu, _, _| {
-                            menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
-                                move |_, _window, cx: &mut App| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
-                                },
-                            ))
-                        })
-                };
                 // Ссылка-шаблон (ClientID ещё не подставлен): клик или ПКМ — скопировать.
                 let copy_link = |id: &'static str, text: &'static str, url: &'static str| {
                     div()
@@ -3496,7 +3690,7 @@ impl Root {
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Как получить токен Яндекс.Диска"),
+                                .child("Подключение аккаунта Яндекс.Диска"),
                         )
                         .child(
                             div()
@@ -3574,15 +3768,43 @@ impl Root {
                         )
                         .child(step(
                             "3",
-                            "Скопируйте ClientID созданного приложения (в списке приложений или на его странице).",
+                            "Скопируйте ClientID созданного приложения (в списке приложений или на его странице), а если в кабинете показан Client secret — то и его.",
                         ))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Вариант 1 — вход по коду (рекомендуется)"),
+                        )
+                        .child(step(
+                            "а",
+                            "В секции «Приложение OAuth (для входа по коду)» ниже впишите ClientID (и Client secret, если он включён в приложении) и нажмите «Сохранить».",
+                        ))
+                        .child(step(
+                            "б",
+                            "Нажмите «Подключить по коду» — появится код из 7 символов и ссылка oauth.yandex.ru/device.",
+                        ))
+                        .child(step(
+                            "в",
+                            "Откройте ссылку, введите код и нажмите «Разрешить» — аккаунт подключится сам, токен сохранится в диспетчере учётных данных Windows.",
+                        ))
+                        .child(
+                            div()
+                                .text_color(pal.muted)
+                                .whitespace_normal()
+                                .child("Если Яндекс сообщит, что вход по коду для приложения не включён, используйте вариант 2."),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Вариант 2 — токен вручную (запасной)"),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .flex_row()
                                 .items_start()
                                 .gap_1()
-                                .child(div().whitespace_nowrap().child("4."))
+                                .child(div().whitespace_nowrap().child("1."))
                                 .child(
                                     div()
                                         .flex_1()
@@ -3600,7 +3822,7 @@ impl Root {
                                 ),
                         )
                         .child(step(
-                            "5",
+                            "2",
                             "После разрешения браузер вернёт на oauth.yandex.ru/verification_code — в адресной строке после access_token= появится токен. Скопируйте его (до символа &) и вставьте в поле выше, затем нажмите «Сохранить токен».",
                         ))
                         .child(
@@ -3615,7 +3837,7 @@ impl Root {
                 div()
                     .text_xs()
                     .text_color(pal.muted)
-                    .child("Не подключено. Нужен OAuth-токен с правом «Доступ к Диску» (oauth.yandex.ru); хранится в диспетчере учётных данных Windows."),
+                    .child("Не подключено. Вариант 1 — «Подключить по коду» (нужны ClientID и секрет приложения ниже); вариант 2 — вставить OAuth-токен вручную. Токен хранится в диспетчере учётных данных Windows."),
             )
         };
         // Секция «Приложение OAuth» — ClientID и секрет для входа по коду.
