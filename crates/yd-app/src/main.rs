@@ -2014,6 +2014,12 @@ impl Root {
                 let m_title = title.clone();
                 let m_upload = is_upload_task;
                 let m_published = self.public_links.contains_key(&t.id);
+                let m_pub_url = self
+                    .public_links
+                    .get(&t.id)
+                    .and_then(|v| v.first())
+                    .map(|l| l.url.clone());
+                let m_dir = t.dest_dir.clone();
                 let m_svc = self.svc.clone();
                 let m_status = status;
                 row.context_menu(move |mut menu, _, _| {
@@ -2044,6 +2050,21 @@ impl Root {
                                         svc.resume(&id1).await.map_err(|err| err.to_string())
                                     });
                                     cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                    if !m_status.is_active()
+                        && !m_upload
+                        && !matches!(m_status, TaskStatus::Queued | TaskStatus::Scanning)
+                    {
+                        let e1 = e.clone();
+                        let dir = m_dir.clone();
+                        menu = menu.item(PopupMenuItem::new("Открыть папку").on_click(
+                            move |_, _w, cx: &mut App| {
+                                let (e1, dir) = (e1.clone(), dir.clone());
+                                e1.update(cx, |this, cx| {
+                                    this.open_folder(dir, cx);
                                 });
                             },
                         ));
@@ -2079,6 +2100,28 @@ impl Root {
                                 });
                             },
                         ));
+                        let e2 = e.clone();
+                        let dir = m_dir.clone();
+                        menu = menu.item(PopupMenuItem::new("Открыть папку").on_click(
+                            move |_, _w, cx: &mut App| {
+                                let (e2, dir) = (e2.clone(), dir.clone());
+                                e2.update(cx, |this, cx| {
+                                    this.open_folder(dir, cx);
+                                });
+                            },
+                        ));
+                        if let Some(url) = &m_pub_url {
+                            let e3 = e.clone();
+                            let u = url.clone();
+                            menu = menu.item(PopupMenuItem::new("Открыть ссылку").on_click(
+                                move |_, _w, cx: &mut App| {
+                                    let (e3, u) = (e3.clone(), u.clone());
+                                    e3.update(cx, |this, cx| {
+                                        this.open_url(u, cx);
+                                    });
+                                },
+                            ));
+                        }
                         if m_published {
                             let (e1, id1) = (e.clone(), id.clone());
                             menu = menu.item(PopupMenuItem::new("Снять с публикации").on_click(
@@ -4523,12 +4566,7 @@ impl Root {
                                             })),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .child(format!("Сейчас: {}", self.default_dir.display())),
-                            ),
+
                     )
                     .child(account_section),
             )
