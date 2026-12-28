@@ -1,5 +1,12 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — версия 0.9.7 (сессия 8, доп. 93)
+- Версия воркспейса поднята 0.9.6 → **0.9.7** (по исправленной просьбе автора: после аудит-фикса п.7/п.8; в сообщении он сначала назвал 0.9.6, затем уточнил «0.9.7»); `Cargo.lock` обновлён (`yd-* 0.9.7`).
+- `CHANGELOG.md`: в конец добавлен раздел «0.9.7 — Надёжная сборка и поставка» (обновлённые зависимости/clippy, свойства версии в exe, CI/лицензии/зависимости, SBOM/SHA256SUMS/attestation/опциональная подпись).
+- Release-сборка успешна: `yadirust-cli --version` и `yadirust-mcp --version` → 0.9.7; свойства файлов проверены через PowerShell `VersionInfo`: FileVersion/ProductVersion = 0.9.7, ProductName=Yadirust, CompanyName=Redgitor Petrov, OriginalFilename корректны у всех трёх exe.
+- Архив `dist/yadirust-0.9.7-win64.zip` (7 файлов, `testzip` ок, 20 166 997 байт); `SHA256SUMS.txt` в `dist/`: `c58410dc19089b6dfc7fca51646b609793440c6de04edb4959564a95a0b10202`; старый `yadirust-0.9.6-win64.zip` удалён; `TASKS.md`/`REQUIREMENTS.md` — имя архива обновлено.
+- Git: коммит «Версия 0.9.7: надёжная сборка и поставка» и тег `v0.9.7` (фича п.8 — `bab05ac`, п.7 — `d84455a`).
+
 ## 29.12.2026 — аудит, п.8: CI и поставка (fmt, toolchain, SBOM, SHA256SUMS, attestation, свойства exe) (сессия 8, доп. 92)
 - `rust-toolchain.toml`: канал `1.100.0`, компоненты clippy/rustfmt, profile minimal; `cargo fmt --all` прогнан по репозиторию (много файлов переформатировано), `cargo fmt --all -- --check` — чисто.
 - `.github/workflows/ci.yml`: `cargo fmt --all -- --check`; toolchain в action `1.100.0` + components `clippy, rustfmt`; `taiki-e/install-action` теперь ставит только `cargo-deny`; шаг `cargo audit` убран — ворота по зависимостям через `cargo deny check` (`.cargo/audit.toml` остаётся опциональным локальным конфигом). SHA-пины и `permissions: contents: read` сохранены.
