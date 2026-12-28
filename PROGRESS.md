@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — этап 10: API Диска — upload_put потоком (сессия 8, доп. 24)
+- `DiskClient::upload_put(href, size, body)` — `PUT` тела по upload-ссылке с `Content-Length`; 2xx — успех, иначе `ApiError::Api` (`error_from_body`). Юнит-тест wiremock: тело + Content-Length, 201 → Ok, 409 → `DiskPathExistsError`.
+
 ## 28.12.2026 — этап 10: модель выгрузки (папка назначения на Диске) (сессия 8, доп. 24)
 - `TaskSource::LocalPaths { paths, dest_dir }` — добавлено поле `dest_dir`: папка на своём Диске, куда выгружаем (`/` или `/backups`).
 

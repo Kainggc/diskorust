@@ -228,6 +228,24 @@ impl DiskClient {
         Self::parse(resp).await
     }
 
+    /// Загрузить файл на свой диск по upload-href (тело — поток байт).
+    /// `size` уходит как `Content-Length`; не-2xx → `ApiError::Api`.
+    pub async fn upload_put(&self, href: &str, size: u64, body: reqwest::Body) -> ApiResult<()> {
+        let resp = self
+            .http
+            .put(href)
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(body)
+            .send()
+            .await?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let bytes = resp.bytes().await?;
+        Err(Self::error_from_body(status.as_u16(), &bytes))
+    }
+
     /// Создать папку на своём диске (409 «уже существует» считается успехом).
     pub async fn create_folder(&self, path: &str) -> ApiResult<()> {
         let resp = self
@@ -325,6 +343,39 @@ mod tests {
         assert!(err.is_not_found());
         assert!(!err.is_retryable());
         assert!(err.to_string().contains("DiskNotFoundError"));
+    }
+
+    #[tokio::test]
+    async fn upload_put_sends_body_and_maps_errors() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/up/ok"))
+            .and(wiremock::matchers::header("content-length", "5"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/up/conflict"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(serde_json::json!({
+                "error": "DiskPathExistsError", "description": "уже есть"
+            })))
+            .mount(&server)
+            .await;
+
+        let client = DiskClient::with_base(server.uri(), None);
+        let href = format!("{}/up/ok", server.uri());
+        client
+            .upload_put(&href, 5, reqwest::Body::from("hello"))
+            .await
+            .unwrap();
+        let href = format!("{}/up/conflict", server.uri());
+        let err = client
+            .upload_put(&href, 5, reqwest::Body::from("hello"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status(), Some(409));
+        assert!(err.to_string().contains("DiskPathExistsError"));
     }
 
     #[tokio::test]
