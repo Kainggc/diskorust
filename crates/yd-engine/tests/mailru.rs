@@ -70,6 +70,7 @@ struct Mock {
     inner: Arc<MockInner>,
 }
 
+#[allow(dead_code)]
 impl Mock {
     fn base(&self) -> String {
         self.inner.base.lock().unwrap().clone()
@@ -207,11 +208,10 @@ async fn h_folder(State(st): State<St>, Query(q): Query<HashMap<String, String>>
     let prefix = format!("{wl}/");
     let mut children: Vec<(bool, String)> = Vec::new(); // (is_dir, weblink)
     for (k, n) in st.inner.nodes.iter() {
-        if let Some(rest) = k.strip_prefix(&prefix) {
-            if !rest.contains('/') {
+        if let Some(rest) = k.strip_prefix(&prefix)
+            && !rest.contains('/') {
                 children.push((n.is_dir, k.clone()));
             }
-        }
     }
     children.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let folders = children.iter().filter(|c| c.0).count();
@@ -300,9 +300,9 @@ async fn h_download(
     let mut start = 0usize;
     let mut status = StatusCode::OK;
     let mut content_range: Option<String> = None;
-    if let Some(rh) = range.as_deref() {
-        if let Some(spec) = rh.strip_prefix("bytes=") {
-            if let Ok(s) = spec.split('-').next().unwrap_or("").parse::<usize>() {
+    if let Some(rh) = range.as_deref()
+        && let Some(spec) = rh.strip_prefix("bytes=")
+            && let Ok(s) = spec.split('-').next().unwrap_or("").parse::<usize>() {
                 if s >= len {
                     return Response::builder()
                         .status(StatusCode::RANGE_NOT_SATISFIABLE)
@@ -314,8 +314,6 @@ async fn h_download(
                 status = StatusCode::PARTIAL_CONTENT;
                 content_range = Some(format!("bytes {s}-{}/{}", len - 1, len));
             }
-        }
-    }
     let slice = data[start..].to_vec();
     let slice_len = slice.len() as u64;
     let mut builder = Response::builder()
@@ -380,11 +378,10 @@ fn make_engine(mock: &Mock, dir: &std::path::Path, concurrency: usize) -> (Arc<E
 async fn wait_terminal(engine: &Arc<Engine>, id: &str, timeout: Duration) -> TaskStatus {
     let t0 = std::time::Instant::now();
     loop {
-        if let Some(st) = engine.status_of(id) {
-            if st.is_terminal() {
+        if let Some(st) = engine.status_of(id)
+            && st.is_terminal() {
                 return st;
             }
-        }
         assert!(
             t0.elapsed() < timeout,
             "таймаут задачи {id}; статус: {:?}",

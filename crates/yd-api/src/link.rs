@@ -35,16 +35,14 @@ pub fn extract_public_key(input: &str) -> Result<String, ApiError> {
                 .path_segments()
                 .map(|p| p.filter(|x| !x.is_empty()).collect())
                 .unwrap_or_default();
-            if let Some(pos) = segs.iter().position(|x| *x == "d" || *x == "i") {
-                if let Some(key) = segs.get(pos + 1) {
-                    if !key.is_empty() {
+            if let Some(pos) = segs.iter().position(|x| *x == "d" || *x == "i")
+                && let Some(key) = segs.get(pos + 1)
+                    && !key.is_empty() {
                         let mut normalized = url.clone();
                         normalized.set_query(None);
                         normalized.set_fragment(None);
                         return Ok(normalized.to_string());
                     }
-                }
-            }
             Err(ApiError::BadLink(s.to_string()))
         }
         Err(_) => {
@@ -114,15 +112,13 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(hex) = std::str::from_utf8(&b[i + 1..i + 3]) {
-                if let Ok(v) = u8::from_str_radix(hex, 16) {
+        if b[i] == b'%' && i + 2 < b.len()
+            && let Ok(hex) = std::str::from_utf8(&b[i + 1..i + 3])
+                && let Ok(v) = u8::from_str_radix(hex, 16) {
                     out.push(v);
                     i += 3;
                     continue;
                 }
-            }
-        }
         out.push(b[i]);
         i += 1;
     }

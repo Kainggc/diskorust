@@ -323,8 +323,8 @@ async fn resources_handler(
         let mut c = inner.ctl.lock().unwrap();
         c.list_calls.push((folder.clone(), limit_req, offset));
         let key = format!("{folder}|{offset}");
-        if let Some(entry) = c.list_fail.get_mut(&key) {
-            if entry.0 > 0 {
+        if let Some(entry) = c.list_fail.get_mut(&key)
+            && entry.0 > 0 {
                 entry.0 -= 1;
                 let (code, retry_after) = (entry.1, entry.2);
                 drop(c);
@@ -336,7 +336,6 @@ async fn resources_handler(
                 }
                 return resp.body(Body::from("try later")).unwrap();
             }
-        }
     }
     let limit = limit_req.min(inner.page_cap).max(1);
     let end = (offset + limit).min(items.len());
@@ -425,12 +424,11 @@ async fn file_handler(
         if let Some(code) = c.always_status.get(&p).copied() {
             return (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST), "forced status").into_response();
         }
-        if let Some(left) = c.fail_503.get_mut(&p) {
-            if *left > 0 {
+        if let Some(left) = c.fail_503.get_mut(&p)
+            && *left > 0 {
                 *left -= 1;
                 return (StatusCode::SERVICE_UNAVAILABLE, "try later").into_response();
             }
-        }
         c.delay_ms
     };
     if delay_ms > 0 {
@@ -457,8 +455,8 @@ fn serve_file(inner: &Arc<MockInner>, p: &str, range_header: Option<&str>) -> Re
     let mut status = StatusCode::OK;
     let mut content_range: Option<String> = None;
 
-    if let Some(rh) = range_header {
-        if let Some(spec) = rh.strip_prefix("bytes=") {
+    if let Some(rh) = range_header
+        && let Some(spec) = rh.strip_prefix("bytes=") {
             let start_s = spec.split('-').next().unwrap_or("0");
             if let Ok(s) = start_s.parse::<usize>() {
                 if s >= len {
@@ -473,7 +471,6 @@ fn serve_file(inner: &Arc<MockInner>, p: &str, range_header: Option<&str>) -> Re
                 content_range = Some(format!("bytes {s}-{}/{}", len - 1, len));
             }
         }
-    }
 
     let slice: Vec<u8> = body_data[start..].to_vec();
     let slice_len = slice.len() as u64;
@@ -535,11 +532,10 @@ fn make_engine(
 async fn wait_terminal(engine: &Arc<Engine>, id: &str, timeout: Duration) -> TaskStatus {
     let t0 = std::time::Instant::now();
     loop {
-        if let Some(st) = engine.status_of(id) {
-            if st.is_terminal() {
+        if let Some(st) = engine.status_of(id)
+            && st.is_terminal() {
                 return st;
             }
-        }
         if t0.elapsed() > timeout {
             panic!(
                 "таймаут ожидания терминального статуса задачи {id}; текущий: {:?}",
@@ -1219,14 +1215,13 @@ async fn skip_file_then_enable_back_after_completion() {
     let t0 = std::time::Instant::now();
     let idx_b = loop {
         let files = engine.snapshot_files(&id).unwrap_or_default();
-        if let Some(fb) = files.iter().find(|f| f.remote_path.ends_with("/b.bin")) {
-            if files
+        if let Some(fb) = files.iter().find(|f| f.remote_path.ends_with("/b.bin"))
+            && files
                 .iter()
                 .any(|f| f.remote_path.ends_with("/a.bin") && f.bytes_done > 0)
             {
                 break fb.idx;
             }
-        }
         assert!(
             t0.elapsed() < Duration::from_secs(10),
             "список файлов/старт не появились"
@@ -1397,12 +1392,12 @@ async fn same_destination_tasks_do_not_collide() {
     // Каждый файл скачан ровно один раз: вторая задача дождалась блокировки
     // пути и увидела готовый файл с совпавшим хэшем.
     let ranges = mock.ranges();
-    for i in 0..4 {
+    for (i, expected) in data.iter().enumerate() {
         let name = format!("/c{i}.bin");
         let n = ranges.iter().filter(|(p, _)| p == &name).count();
         assert_eq!(n, 1, "файл {name} запрошен {n} раз(а): {ranges:?}");
         let got = std::fs::read(dest.join("share").join(format!("c{i}.bin"))).unwrap();
-        assert_eq!(got, data[i], "содержимое c{i}.bin повреждено");
+        assert_eq!(&got, expected, "содержимое c{i}.bin повреждено");
         assert!(!dest.join("share").join(format!("c{i}.bin.part")).exists());
     }
     for id in [&id1, &id2] {

@@ -49,6 +49,15 @@ use crate::snapshot::*;
 use crate::theme::*;
 use crate::util::*;
 
+/// Слот результата фонового запроса об аккаунте.
+type AccountSlot = Arc<Mutex<Option<Result<Option<DiskInfo>, String>>>>;
+/// Слот результата фонового листинга папки на Диске: (путь, подпапки).
+type UploadRemoteSlot = Arc<Mutex<Option<(String, Result<Vec<String>, String>)>>>;
+/// Слот результата фоновой публикации: (id задачи, ссылки или ошибка).
+type PublishSlot = Arc<Mutex<Option<(String, Result<Vec<PublicLink>, String>)>>>;
+/// Слот результата фоновой операции с идентификатором задачи.
+type TaskOpSlot = Arc<Mutex<Option<(String, Result<(), String>)>>>;
+
 struct Root {
     svc: Arc<AppService>,
     rt: tokio::runtime::Handle,
@@ -112,7 +121,7 @@ struct Root {
     device_start_slot: Arc<Mutex<Option<Result<DeviceState, String>>>>,
     device_status_slot: Arc<Mutex<Option<Result<DeviceState, String>>>>,
     /// Результат фонового запроса об аккаунте: Ok(Some) — подключён, Ok(None) — нет токена.
-    account_slot: Arc<Mutex<Option<Result<Option<DiskInfo>, String>>>>,
+    account_slot: AccountSlot,
     account_connected: bool,
     /// Токен сохранён (в памяти/диспетчере учётных данных Windows).
     account_token_present: bool,
@@ -150,7 +159,7 @@ struct Root {
     /// Результат системного диалога выбора файлов/папки для выгрузки.
     upload_browse: Arc<Mutex<Option<Vec<PathBuf>>>>,
     /// Результат фонового листинга папки на Диске: (путь, подпапки).
-    upload_remote_slot: Arc<Mutex<Option<(String, Result<Vec<String>, String>)>>>,
+    upload_remote_slot: UploadRemoteSlot,
     /// Развёрнут ли список папок на Диске (увеличенная высота окна выбора).
     upload_folders_big: bool,
     /// Скорость задач в списке: id → (прошлые байты, время, байт/с).
@@ -158,11 +167,11 @@ struct Root {
     /// Публичные ссылки выгруженных задач: id → ссылки.
     public_links: HashMap<String, Vec<PublicLink>>,
     /// Результат фоновой публикации: (id задачи, ссылки или ошибка).
-    publish_slot: Arc<Mutex<Option<(String, Result<Vec<PublicLink>, String>)>>>,
+    publish_slot: PublishSlot,
     /// Результат фонового снятия с публикации: (id, результат).
-    unpublish_slot: Arc<Mutex<Option<(String, Result<(), String>)>>>,
+    unpublish_slot: TaskOpSlot,
     /// Результат фонового создания папки на Диске: (путь, результат).
-    upload_mkdir_slot: Arc<Mutex<Option<(String, Result<(), String>)>>>,
+    upload_mkdir_slot: TaskOpSlot,
     /// Настройка «проверять обновления при запуске».
     updates_on_start: bool,
     /// Результат последней проверки обновлений (None — ещё не проверяли).
@@ -396,7 +405,7 @@ impl Root {
         self.log.insert(
             0,
             LogEntry {
-                time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                time: startup::format_local_hms(),
                 text,
                 error,
             },
@@ -504,19 +513,17 @@ impl Root {
             }
         }
         // Автовыбор первой задачи — в UI-потоке, по уже готовому снимку.
-        if self.selected.is_none() {
-            if let Some(t) = self.tasks.first() {
+        if self.selected.is_none()
+            && let Some(t) = self.tasks.first() {
                 self.selected = Some(t.id.clone());
                 self.sync_selected_and_wake();
             }
-        }
-        if let Some(id) = self.selected.clone() {
-            if self.detail.is_none() && !self.tasks.iter().any(|t| t.id == id) {
+        if let Some(id) = self.selected.clone()
+            && self.detail.is_none() && !self.tasks.iter().any(|t| t.id == id) {
                 // Задачу удалили — снимаем выбор.
                 self.selected = None;
                 self.sync_selected_and_wake();
             }
-        }
         // Разовая починка счётчиков пропущенных у задач, сохранённых до их
         // появления (в фоне, не в UI-потоке): обновлённую задачу подхватит снимок.
         for t in &self.tasks {
@@ -549,8 +556,8 @@ impl Root {
         }
         // Результат листинга папки на Диске (только для текущей папки браузера).
         let rem = self.upload_remote_slot.lock().unwrap().take();
-        if let Some((dir, res)) = rem {
-            if dir == self.upload_cur_dir {
+        if let Some((dir, res)) = rem
+            && dir == self.upload_cur_dir {
                 match res {
                     Ok(dirs) => {
                         self.upload_folders = Some(dirs);
@@ -562,7 +569,6 @@ impl Root {
                     }
                 }
             }
-        }
         // Результат создания папки на Диске: заходим в неё и грузим список.
         let mk = self.upload_mkdir_slot.lock().unwrap().take();
         if let Some((dir, res)) = mk {

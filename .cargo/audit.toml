@@ -1,0 +1,16 @@
+# cargo-audit: конфигурация для `cargo audit` (читается автоматически).
+# Cargo.lock содержит и Linux-only зависимости (zbus/keyring-secret-service),
+# которые не входят в Windows-сборку; для них advisories ниже — только
+# «unmaintained» (информационные), не уязвимости.
+[advisories]
+ignore = [
+    "RUSTSEC-2024-0436", # paste — proc-macro через gpui-component 1.1 (обновление ждёт GPUI)
+    "RUSTSEC-2026-0192", # ttf-parser — через gpui 0.3 (шрифты); альтернатива skrifa не поддерживается gpui 0.3
+    "RUSTSEC-2026-0543", # chrono — через rmcp/schemars в yadirust-mcp; прямой chrono из yd-app убран (time)
+    "RUSTSEC-2026-0370", # zvariant — Linux-only (zbus), в Windows-сборку не входит
+    "RUSTSEC-2026-0371", # zbus_names — Linux-only (zbus), в Windows-сборку не входит
+    "RUSTSEC-2026-0372", # zvariant_derive — Linux-only (zbus), в Windows-сборку не входит
+]
+
+[output]
+quiet = false

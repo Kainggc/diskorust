@@ -158,6 +158,12 @@ impl OkResponse {
     }
 }
 
+impl Default for OkResponse {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Ответ `GET /api/v1/settings`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SettingsResponse {

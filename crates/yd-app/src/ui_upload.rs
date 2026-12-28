@@ -40,11 +40,10 @@ impl Root {
             } else {
                 rfd::FileDialog::new().pick_files()
             };
-            if let Some(v) = picked {
-                if !v.is_empty() {
+            if let Some(v) = picked
+                && !v.is_empty() {
                     *slot.lock().unwrap() = Some(v);
                 }
-            }
         });
     }
 

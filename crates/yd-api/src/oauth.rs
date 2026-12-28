@@ -176,11 +176,10 @@ impl OAuthClient {
             ("code", device_code.to_string()),
             ("client_id", app.client_id.clone()),
         ];
-        if let Some(s) = app.client_secret.as_deref() {
-            if !s.is_empty() {
+        if let Some(s) = app.client_secret.as_deref()
+            && !s.is_empty() {
                 form.push(("client_secret", s.to_string()));
             }
-        }
         let resp = self
             .http
             .post(format!("{}/token", self.base))

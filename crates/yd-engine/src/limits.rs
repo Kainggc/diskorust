@@ -126,11 +126,10 @@ impl PathLocks {
     pub(crate) fn lock_for(&self, path: &Path) -> Arc<AsyncMutex<()>> {
         let key = normalize_key(path);
         let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = map.get(&key) {
-            if let Some(existing) = entry.upgrade() {
+        if let Some(entry) = map.get(&key)
+            && let Some(existing) = entry.upgrade() {
                 return existing;
             }
-        }
         if map.len() >= 1024 {
             map.retain(|_, w| w.strong_count() > 0);
         }

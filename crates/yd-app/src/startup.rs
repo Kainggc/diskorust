@@ -89,10 +89,35 @@ impl Drop for InstanceGuard {
     }
 }
 
+/// Текущее локальное время (при недоступности пояса — UTC).
+fn local_now() -> time::OffsetDateTime {
+    time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+}
+
+fn local_offset() -> time::UtcOffset {
+    time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)
+}
+
+fn date_of(dt: &time::OffsetDateTime) -> String {
+    format!("{:04}-{:02}-{:02}", dt.year(), u8::from(dt.month()), dt.day())
+}
+
+/// Время ЧЧ:ММ:СС для журнала GUI (без chrono: крейт unmaintained).
+pub(crate) fn format_local_hms() -> String {
+    let now = local_now();
+    format!("{:02}:{:02}:{:02}", now.hour(), now.minute(), now.second())
+}
+
 fn timestamp() -> String {
-    chrono::Local::now()
-        .format("%Y-%m-%d %H:%M:%S%.3f")
-        .to_string()
+    let now = local_now();
+    format!(
+        "{} {:02}:{:02}:{:02}.{:03}",
+        date_of(&now),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        now.millisecond()
+    )
 }
 
 /// Дописать строку в файл внутри папки logs (папка создаётся при надобности).
@@ -155,7 +180,7 @@ pub(crate) fn already_running(logs_dir: &Path) {
 }
 
 fn local_day() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
+    date_of(&local_now())
 }
 
 /// Удалить самые старые дневные архивы, оставив не больше `max_archives`.
@@ -193,14 +218,13 @@ fn archive_active_log(dir: &Path, day: &str, max_archives: usize) {
     if std::fs::metadata(fs_path(&active)).is_ok() {
         let archive = dir.join(format!("{LOG_ARCHIVE_PREFIX}{day}.log"));
         if std::fs::metadata(fs_path(&archive)).is_ok() {
-            if let Ok(mut src) = std::fs::File::open(fs_path(&active)) {
-                if let Ok(mut dst) = OpenOptions::new().append(true).open(fs_path(&archive)) {
+            if let Ok(mut src) = std::fs::File::open(fs_path(&active))
+                && let Ok(mut dst) = OpenOptions::new().append(true).open(fs_path(&archive)) {
                     let _ = io::copy(&mut src, &mut dst);
                     drop(dst);
                     drop(src);
                     let _ = std::fs::remove_file(fs_path(&active));
                 }
-            }
         } else {
             let _ = std::fs::rename(fs_path(&active), fs_path(&archive));
         }
@@ -219,8 +243,8 @@ fn rotate_stale_active(dir: &Path, today: &str, max_archives: usize) {
         .modified()
         .ok()
         .map(|t| {
-            let dt: chrono::DateTime<chrono::Local> = t.into();
-            dt.format("%Y-%m-%d").to_string()
+            let dt = time::OffsetDateTime::from(t).to_offset(local_offset());
+            date_of(&dt)
         })
         .unwrap_or_else(|| today.to_string());
     if day != today {

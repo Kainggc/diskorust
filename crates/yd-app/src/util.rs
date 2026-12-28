@@ -60,7 +60,6 @@ pub(crate) fn task_status_text(s: TaskStatus, upload: bool) -> &'static str {
 }
 
 /// Короткая подпись источника задачи: ссылка без схемы.
-
 pub(crate) fn source_short(url: &str) -> String {
     let s = url.trim();
     let s = s
@@ -157,15 +156,15 @@ pub(crate) fn build_file_rows(
     }
     // Прямые файлы по папкам (папка → позиции в исходном порядке).
     let mut dirs: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
-    for pos in 0..shown {
+    for (pos, file) in files.iter().enumerate().take(shown) {
         let rel = match root {
-            Some(r) => files[pos]
+            Some(r) => file
                 .local_rel
                 .strip_prefix(std::path::Path::new(r))
-                .unwrap_or(&files[pos].local_rel)
+                .unwrap_or(&file.local_rel)
                 .to_string_lossy()
                 .into_owned(),
-            None => files[pos].local_rel.to_string_lossy().into_owned(),
+            None => file.local_rel.to_string_lossy().into_owned(),
         };
         let dir = match rel.rsplit_once('\\') {
             Some((d, _)) => d.to_string(),
@@ -246,8 +245,8 @@ pub(crate) fn build_file_rows(
             depth,
             files: files_in_tree,
         });
-        if !collapsed_now {
-            if let Some(positions) = dirs.get(&d) {
+        if !collapsed_now
+            && let Some(positions) = dirs.get(&d) {
                 for pos in positions {
                     out.push(FileListRow::File {
                         pos: *pos,
@@ -255,19 +254,16 @@ pub(crate) fn build_file_rows(
                     });
                 }
             }
-        }
     }
     out
 }
 
-pub(crate) fn common_root<'a>(files: &'a [yd_core::FileEntry], shown: usize) -> Option<&'a str> {
+pub(crate) fn common_root(files: &[yd_core::FileEntry], shown: usize) -> Option<&str> {
     let mut it = files.iter().take(shown);
     let first = it.next()?;
     let mut c = first.local_rel.components();
     let name = c.next()?.as_os_str().to_str()?;
-    if c.next().is_none() {
-        return None;
-    }
+    c.next()?;
     for f in it {
         let mut c = f.local_rel.components();
         let n = c.next()?.as_os_str().to_str()?;

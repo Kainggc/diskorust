@@ -8,6 +8,7 @@ use crate::util::*;
 use crate::Root;
 
 impl Root {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_actions(
         &self,
         status: TaskStatus,
@@ -172,7 +173,7 @@ impl Root {
                 .into_any_element();
         };
         let t = &detail.task;
-        let pct = (t.progress_fraction() * 100.0) as f32;
+        let pct = t.progress_fraction() * 100.0;
         let status = t.status;
         let sc = task_status_color(status, pal);
         let remaining = t.total_bytes.saturating_sub(t.done_bytes);

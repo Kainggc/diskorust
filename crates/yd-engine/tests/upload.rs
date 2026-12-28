@@ -136,8 +136,8 @@ async fn h_put(
 
     let mut m = st.mock.lock().unwrap();
     m.put_log.push((path.clone(), range.clone(), bytes.len()));
-    if let Some(n) = m.stale_hrefs.get_mut(&path) {
-        if *n > 0 {
+    if let Some(n) = m.stale_hrefs.get_mut(&path)
+        && *n > 0 {
             *n -= 1;
             return (
                 StatusCode::FORBIDDEN,
@@ -147,10 +147,9 @@ async fn h_put(
             )
                 .into_response();
         }
-    }
-    if let Some(st_off) = start {
-        if let Some(n) = m.fail_ranges.get_mut(&(path.clone(), st_off)) {
-            if *n > 0 {
+    if let Some(st_off) = start
+        && let Some(n) = m.fail_ranges.get_mut(&(path.clone(), st_off))
+            && *n > 0 {
                 *n -= 1;
                 return (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -160,10 +159,8 @@ async fn h_put(
                 )
                     .into_response();
             }
-        }
-    }
-    if let Some(n) = m.fail_puts.get_mut(&path) {
-        if *n > 0 {
+    if let Some(n) = m.fail_puts.get_mut(&path)
+        && *n > 0 {
             *n -= 1;
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -173,9 +170,8 @@ async fn h_put(
             )
                 .into_response();
         }
-    }
-    if let Some(n) = m.fail_412.get_mut(&path) {
-        if *n > 0 {
+    if let Some(n) = m.fail_412.get_mut(&path)
+        && *n > 0 {
             *n -= 1;
             return (
                 StatusCode::PRECONDITION_FAILED,
@@ -185,7 +181,6 @@ async fn h_put(
             )
                 .into_response();
         }
-    }
 
     if let Some(_rh) = &range {
         let Ok((a, b, total)) = range_parsed else {
@@ -242,12 +237,11 @@ async fn h_meta(
     let path = q.get("path").cloned().unwrap_or_default();
     let mut m = st.mock.lock().unwrap();
     m.meta_calls += 1;
-    if let Some(n) = m.meta_not_ready.get_mut(&path) {
-        if *n > 0 {
+    if let Some(n) = m.meta_not_ready.get_mut(&path)
+        && *n > 0 {
             *n -= 1;
             return disk_not_found();
         }
-    }
     let Some(data) = m.files.get(&path).cloned() else {
         return disk_not_found();
     };
@@ -337,11 +331,10 @@ async fn wait_for(engine: &Arc<Engine>, id: &str, want: TaskStatus, timeout: Dur
 async fn wait_terminal(engine: &Arc<Engine>, id: &str, timeout: Duration) -> TaskStatus {
     let t0 = std::time::Instant::now();
     loop {
-        if let Some(st) = engine.status_of(id) {
-            if st.is_terminal() {
+        if let Some(st) = engine.status_of(id)
+            && st.is_terminal() {
                 return st;
             }
-        }
         if t0.elapsed() > timeout {
             panic!(
                 "таймаут ожидания терминального статуса {id}; сейчас {:?}",

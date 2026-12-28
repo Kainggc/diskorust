@@ -131,7 +131,7 @@ impl Store {
             let (_k, v) = item?;
             tasks.push(serde_json::from_slice::<Task>(v.value())?);
         }
-        tasks.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        tasks.sort_by_key(|t| std::cmp::Reverse(t.created_at));
         Ok(tasks)
     }
 

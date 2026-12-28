@@ -106,11 +106,10 @@ impl AppService {
             Some(b) => DiskClient::with_base(b, None),
             None => DiskClient::new(),
         };
-        if persist_token {
-            if let Some(t) = crate::account::load_token() {
+        if persist_token
+            && let Some(t) = crate::account::load_token() {
                 api.set_token(Some(t));
             }
-        }
         let engine = Arc::new(Engine::with_clients(
             store.clone(),
             api.clone(),
@@ -521,11 +520,10 @@ impl AppService {
         self.api.set_token(Some(token.clone()));
         match self.api.disk_info().await {
             Ok(info) => {
-                if self.persist_token {
-                    if let Err(e) = crate::account::save_token(&token) {
+                if self.persist_token
+                    && let Err(e) = crate::account::save_token(&token) {
                         tracing::warn!("не удалось сохранить токен в диспетчер учётных данных: {e}");
                     }
-                }
                 self.set_auth_method(Some(method));
                 tracing::info!(method = %method, "аккаунт подключён");
                 Ok(info)
@@ -792,11 +790,10 @@ impl AppService {
     pub fn stored_public_links_all(&self) -> CoreResult<Vec<(String, Vec<PublicLink>)>> {
         let mut out = Vec::new();
         for (id, json) in self.store.list_public_links()? {
-            if let Ok(links) = serde_json::from_str::<Vec<PublicLink>>(&json) {
-                if !links.is_empty() {
+            if let Ok(links) = serde_json::from_str::<Vec<PublicLink>>(&json)
+                && !links.is_empty() {
                     out.push((id, links));
                 }
-            }
         }
         Ok(out)
     }

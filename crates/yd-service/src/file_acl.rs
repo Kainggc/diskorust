@@ -17,7 +17,7 @@ pub fn restrict_to_owner(path: &std::path::Path) {
 
 #[cfg(windows)]
 mod imp {
-    use std::ffi::{OsStr, c_void};
+    use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use windows_sys::Win32::Foundation::LocalFree;
@@ -79,7 +79,7 @@ mod imp {
         })();
         // SAFETY: sd получен от ConvertStringSecurityDescriptor… и ещё не освобождён.
         unsafe {
-            LocalFree(sd as *mut c_void);
+            LocalFree(sd);
         }
         res
     }

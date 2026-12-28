@@ -262,14 +262,13 @@ async fn check_local(
         ));
     }
     let now = meta_mtime_ms(&meta);
-    if let Some(exp) = slot.local_mtime_ms {
-        if now != Some(exp) {
+    if let Some(exp) = slot.local_mtime_ms
+        && now != Some(exp) {
             return Err(format!(
                 "файл изменился после обхода: время изменения {} вместо {exp}",
                 now.map(|v| v.to_string()).unwrap_or_else(|| "нет".into())
             ));
         }
-    }
     match *baseline_mtime {
         Some(exp) if now != Some(exp) => {
             return Err("файл изменился во время выгрузки (время изменения)".into());
@@ -637,14 +636,13 @@ async fn upload_one(
                         )))
                     }
                 };
-                if offset > 0 {
-                    if let Err(e) = file.seek(SeekFrom::Start(offset)).await {
+                if offset > 0
+                    && let Err(e) = file.seek(SeekFrom::Start(offset)).await {
                         return ChunkSend::Error(ApiError::Decode(format!(
                             "позиционирование файла {}: {e}",
                             path.display()
                         )));
                     }
-                }
                 let body = reqwest::Body::wrap_stream(progress_stream(
                     file,
                     len,
@@ -667,7 +665,7 @@ async fn upload_one(
             a = send => a,
         };
         match action {
-            ChunkSend::Accepted(code) if matches!(code, 200 | 201 | 202) => {
+            ChunkSend::Accepted(200..=202) => {
                 chunk_failures = 0;
                 if len == 0 {
                     empty_sent = true;

@@ -31,6 +31,38 @@ cargo build --release -p yd-app -p yd-cli -p yd-mcp
 # README.md, CHANGELOG.md, LICENSE, docs/mcp-examples.md
 ```
 
+## Проверка зависимостей и CI
+
+```bash
+cargo audit              # уязвимости RustSec (настройки — .cargo/audit.toml)
+cargo deny check         # уязвимости, лицензии, бан-лист, источники (deny.toml)
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+`deny.toml` проверяет граф зависимостей Windows-сборки (`x86_64-pc-windows-msvc`).
+Advisories «unmaintained» для транзитивных крейтов (`paste`, `ttf-parser`, `chrono` в `rmcp`)
+перечислены в `.cargo/audit.toml` с причинами; обновление ждёт апстрим GPUI/`rmcp`.
+В CI (`.github/workflows/ci.yml`) действия закреплены по SHA коммита,
+запускаются тесты, clippy, `cargo audit` и `cargo deny check`.
+
+## Подпись exe (Authenticode, опционально)
+
+Подпись убирает предупреждения SmartScreen, но требует code-signing сертификата
+(в репозиторий и в CI он не кладётся). Скрипт `scripts/sign-release.ps1` подписывает
+`yadirust.exe`, `yadirust-mcp.exe`, `yadirust-cli.exe` из `target/release`
+(SHA-256 + timestamp, затем проверяет подпись через `Get-AuthenticodeSignature`):
+
+```powershell
+$env:YADIRUST_SIGN_PFX = "C:\certs\yadirust.pfx"
+$env:YADIRUST_SIGN_PFX_PASSWORD = "..."   # не хранить в git/истории
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1
+```
+
+Вместо PFX можно указать отпечаток сертификата из `CurrentUser\My`:
+`$env:YADIRUST_SIGN_THUMBPRINT = "..."`. Проверить наличие signtool и среды без
+подписи: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -CheckOnly`.
+Если сертификата нет — релиз собирается неподписанным (как раньше).
+
 ## Крейты
 
 | Крейт | Назначение |

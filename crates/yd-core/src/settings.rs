@@ -80,17 +80,16 @@ impl AppPaths {
             return;
         }
         let _ = std::fs::create_dir_all(fs_path(&self.data_dir));
-        for name in ["state.db"] {
+        {
+            let name = "state.db";
             let src = old.join(name);
             if std::fs::metadata(fs_path(&src)).map(|m| m.is_file()).unwrap_or(false) {
                 let dst = self.data_dir.join(name);
-                if std::fs::metadata(fs_path(&dst)).is_err() {
-                    if std::fs::rename(fs_path(&src), fs_path(&dst)).is_err() {
-                        if std::fs::copy(fs_path(&src), fs_path(&dst)).is_ok() {
+                if std::fs::metadata(fs_path(&dst)).is_err()
+                    && std::fs::rename(fs_path(&src), fs_path(&dst)).is_err()
+                        && std::fs::copy(fs_path(&src), fs_path(&dst)).is_ok() {
                             let _ = std::fs::remove_file(fs_path(&src));
                         }
-                    }
-                }
             }
         }
         let old_logs = old.join("logs");
@@ -289,8 +288,10 @@ mod tests {
 
     #[test]
     fn explicit_default_dir_wins_over_user_downloads() {
-        let mut s = AppSettings::default();
-        s.default_dest_dir = Some(PathBuf::from("D:/Загрузки"));
+        let mut s = AppSettings {
+            default_dest_dir: Some(PathBuf::from("D:/Загрузки")),
+            ..Default::default()
+        };
         assert_eq!(s.default_download_dir(), PathBuf::from("D:/Загрузки"));
         s.default_dest_dir = None;
         assert!(s.default_download_dir().ends_with("yadirust"));

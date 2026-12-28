@@ -26,7 +26,7 @@ impl Root {
         for (i, t) in self.tasks.iter().enumerate() {
             let sel_id = t.id.clone();
             let selected = self.selected.as_deref() == Some(t.id.as_str());
-            let pct = (t.progress_fraction() * 100.0) as f32;
+            let pct = t.progress_fraction() * 100.0;
             let status = t.status;
             let sc = task_status_color(status, pal);
             let title = task_title(t);

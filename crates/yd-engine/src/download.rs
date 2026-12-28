@@ -767,11 +767,10 @@ async fn stream_body(
             }
             chunk = stream.next() => match chunk {
                 None => {
-                    if !buf.is_empty() {
-                        if let Err(e) = file.write_all(&buf).await {
+                    if !buf.is_empty()
+                        && let Err(e) = file.write_all(&buf).await {
                             return StreamEnd::Error(e.to_string());
                         }
-                    }
                     let _ = file.flush().await;
                     return StreamEnd::Eof;
                 }
@@ -829,14 +828,13 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
 
     let target = rt.task.dest_dir.join(&slot.local_rel);
     let part = part_path(&target);
-    if let Some(parent) = target.parent() {
-        if let Err(e) = tokio::fs::create_dir_all(fs_path(parent)).await {
+    if let Some(parent) = target.parent()
+        && let Err(e) = tokio::fs::create_dir_all(fs_path(parent)).await {
             return FileOutcome::Failed(format!(
                 "не удалось создать папку {}: {e}",
                 parent.display()
             ));
         }
-    }
 
     let want_verify = opts.verify;
     let algo = if want_verify {
@@ -851,9 +849,9 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
     };
 
     // Итоговый файл уже на месте и совпадает (например, сбой между rename и чекпоинтом).
-    if slot.size > 0 {
-        if let Ok(m) = tokio::fs::metadata(fs_path(&target)).await {
-            if m.len() == slot.size {
+    if slot.size > 0
+        && let Ok(m) = tokio::fs::metadata(fs_path(&target)).await
+            && m.len() == slot.size {
                 let ok = match (algo, expected.clone()) {
                     (Some(a), Some(exp)) => {
                         let path = target.clone();
@@ -873,8 +871,6 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
                     return FileOutcome::Done;
                 }
             }
-        }
-    }
 
     // Смещение докачки = размер .part на диске (а не сохранённое в базе число).
     let mut offset = match tokio::fs::metadata(fs_path(&part)).await {

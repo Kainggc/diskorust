@@ -627,30 +627,28 @@ impl Engine {
 
     /// Список файлов задачи (память или Store).
     pub fn snapshot_files(&self, id: &str) -> CoreResult<Vec<FileEntry>> {
-        if let Some(rt) = self.runtime(id) {
-            if let Some(slots) = rt.slots.get() {
+        if let Some(rt) = self.runtime(id)
+            && let Some(slots) = rt.slots.get() {
                 return Ok(slots.iter().map(|s| s.to_entry(id)).collect());
             }
-        }
         self.store.list_files(id)
     }
 
     /// Число файлов задачи (без чтения самих записей: активная — из слотов,
     /// иначе — подсчёт ключей диапазона в Store).
     pub fn files_total(&self, id: &str) -> CoreResult<u32> {
-        if let Some(rt) = self.runtime(id) {
-            if let Some(slots) = rt.slots.get() {
+        if let Some(rt) = self.runtime(id)
+            && let Some(slots) = rt.slots.get() {
                 return Ok(slots.len() as u32);
             }
-        }
         self.store.files_count(id)
     }
 
     /// Окно файлов задачи `offset..offset+limit` и общее число файлов.
     /// Для 100-тысячных списков читает и разбирает только окно.
     pub fn files_page(&self, id: &str, offset: u32, limit: u32) -> CoreResult<(Vec<FileEntry>, u32)> {
-        if let Some(rt) = self.runtime(id) {
-            if let Some(slots) = rt.slots.get() {
+        if let Some(rt) = self.runtime(id)
+            && let Some(slots) = rt.slots.get() {
                 let total = slots.len() as u32;
                 let files = slots
                     .iter()
@@ -660,7 +658,6 @@ impl Engine {
                     .collect();
                 return Ok((files, total));
             }
-        }
         let total = self.store.files_count(id)?;
         let files = self.store.files_page(id, offset, limit)?;
         Ok((files, total))
@@ -1286,8 +1283,8 @@ impl Engine {
             rt.request_pause();
             return Ok(());
         }
-        if let Some(mut t) = self.store.get_task(task_id)? {
-            if t.status.is_active() {
+        if let Some(mut t) = self.store.get_task(task_id)?
+            && t.status.is_active() {
                 t.status = TaskStatus::Paused;
                 t.updated_at = now_ms();
                 self.store.upsert_task(&t)?;
@@ -1295,7 +1292,6 @@ impl Engine {
                     task_id: t.id.clone(),
                 });
             }
-        }
         Ok(())
     }
 
@@ -1304,8 +1300,8 @@ impl Engine {
             rt.request_cancel();
             return Ok(());
         }
-        if let Some(mut t) = self.store.get_task(task_id)? {
-            if !t.status.is_terminal() {
+        if let Some(mut t) = self.store.get_task(task_id)?
+            && !t.status.is_terminal() {
                 let delete_parts = !t.options.keep_part_on_cancel;
                 t.status = TaskStatus::Canceled;
                 t.updated_at = now_ms();
@@ -1323,7 +1319,6 @@ impl Engine {
                     task_id: t.id.clone(),
                 });
             }
-        }
         Ok(())
     }
 
@@ -1450,8 +1445,8 @@ impl Engine {
             };
             let mut last_emit = Instant::now();
             let on_progress = |files: usize, bytes: u64| {
-                let _ = rt.total_files.store(files as u64, Ordering::Relaxed);
-                let _ = rt.total_bytes.store(bytes, Ordering::Relaxed);
+                rt.total_files.store(files as u64, Ordering::Relaxed);
+                rt.total_bytes.store(bytes, Ordering::Relaxed);
                 if last_emit.elapsed() >= Duration::from_millis(500) {
                     last_emit = Instant::now();
                     self.emit(EngineEvent::TaskChanged {
@@ -1558,8 +1553,8 @@ impl Engine {
         // берём имя корня ссылки одним запросом метаданных.
         let has_title = rt.title.lock().unwrap_or_else(|e| e.into_inner()).is_some()
             || rt.task_base().title.is_some();
-        if rt.slots.get().is_some() && !has_title {
-            if let TaskSource::PublicLink { url, public_key } = &rt.task_base().source {
+        if rt.slots.get().is_some() && !has_title
+            && let TaskSource::PublicLink { url, public_key } = &rt.task_base().source {
                 let source = detect_public_link(url)
                     .unwrap_or(PublicSource::Yandex { key: public_key.clone() });
                 let name = match &source {
@@ -1584,7 +1579,6 @@ impl Engine {
                     }
                 }
             }
-        }
 
         let Some(slots) = rt.slots.get().cloned() else {
             return RunOutcome::Failed("нет списка файлов".into());
@@ -1726,11 +1720,10 @@ impl Engine {
                 if rt.cancel.is_cancelled() {
                     return stop_outcome(rt);
                 }
-                if let Err(e) = self.api.create_folder(d).await {
-                    if !e.is_retryable() {
+                if let Err(e) = self.api.create_folder(d).await
+                    && !e.is_retryable() {
                         tracing::warn!("папка {d} на Диске не создана: {e}");
                     }
-                }
             }
             let slots: Vec<FileSlot> = entries
                 .iter()
@@ -1980,8 +1973,8 @@ impl Engine {
             return;
         }
 
-        if status == TaskStatus::Canceled && !rt.task_base().options.keep_part_on_cancel {
-            if let Some(slots) = rt.slots.get() {
+        if status == TaskStatus::Canceled && !rt.task_base().options.keep_part_on_cancel
+            && let Some(slots) = rt.slots.get() {
                 for s in slots.iter() {
                     if s.status() != FileStatus::Done {
                         let target = rt.task_base().dest_dir.join(&s.local_rel);
@@ -1989,7 +1982,6 @@ impl Engine {
                     }
                 }
             }
-        }
 
         if let Err(e) = self.flush_dirty(rt) {
             tracing::warn!("не удалось сохранить файлы задачи: {e}");
