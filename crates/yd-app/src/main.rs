@@ -88,13 +88,23 @@ fn file_status_color(s: FileStatus) -> Hsla {
     }
 }
 
+/// Какое поле заполнить путём, выбранным в системном диалоге «Выбор папки».
+#[derive(Clone, Copy)]
+enum PickKind {
+    /// «Папка скачивания по умолчанию» в настройках.
+    SettingsDir,
+    /// «Папка назначения» текущей задачи в строке добавления.
+    TaskDest,
+}
+
 // ---------- Экран (Root view) ----------
 
 struct Root {
     svc: Arc<AppService>,
     rt: tokio::runtime::Handle,
     url_input: Entity<InputState>,
-    dest_input: Entity<InputState>,
+    /// Папка, выбранная для текущей загрузки через «Другая папка…» (None — по умолчанию).
+    dest_choice: Option<PathBuf>,
     verify_flag: bool,
     tasks: Vec<Task>,
     selected: Option<String>,
@@ -112,6 +122,8 @@ struct Root {
     settings_dir_input: Entity<InputState>,
     /// Состояние подвижного разделителя между списком задач и деталью.
     resizable_state: Entity<ResizableState>,
+    /// Результат выбора папки в системном диалоге (заполняется из фонового потока).
+    browsed: Arc<Mutex<Option<(PickKind, PathBuf)>>>,
 }
 
 impl Root {
@@ -129,8 +141,6 @@ impl Root {
             InputState::new(window, cx)
                 .placeholder("Публичная ссылка: disk.yandex.ru/d/… или cloud.mail.ru/public/…")
         });
-        let dest_input = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Папка назначения (необязательно)"));
         let settings_dir_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
         });
@@ -140,7 +150,7 @@ impl Root {
             svc,
             rt,
             url_input,
-            dest_input,
+            dest_choice: None,
             verify_flag,
             tasks: Vec::new(),
             selected: None,
@@ -153,18 +163,21 @@ impl Root {
             settings_open: false,
             settings_dir_input,
             resizable_state,
+            browsed: Arc::new(Mutex::new(None)),
         };
         root.refresh();
         root.request_connection();
 
-        // Тикер: 4 раза в секунду обновляет снимки задач из движка.
-        cx.spawn(async move |this, cx| {
+        // Тикер: 4 раза в секунду обновляет снимки задач из движка
+        // и подставляет путь, выбранный в диалоге «Выбор папки».
+        cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(250))
                     .await;
                 if this
-                    .update(cx, |this, cx| {
+                    .update_in(cx, |this, window, cx| {
+                        this.apply_browsed(window, cx);
                         this.refresh();
                         cx.notify();
                     })
@@ -198,6 +211,34 @@ impl Root {
                 self.selected = None;
             }
         }
+    }
+
+    /// Подставить путь из системного диалога в нужное поле.
+    fn apply_browsed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = self.browsed.lock().unwrap().take();
+        if let Some((kind, path)) = picked {
+            let text = path.display().to_string();
+            match kind {
+                PickKind::SettingsDir => {
+                    self.settings_dir_input
+                        .update(cx, |st, cx| st.set_value(text, window, cx));
+                }
+                PickKind::TaskDest => {
+                    self.dest_choice = Some(path);
+                }
+            }
+        }
+    }
+
+    /// Открыть системный диалог выбора папки (в отдельном потоке, чтобы не
+    /// блокировать окно). Результат подхватит тикер и заполнит поле.
+    fn pick_folder(&self, kind: PickKind) {
+        let slot = self.browsed.clone();
+        std::thread::spawn(move || {
+            if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                *slot.lock().unwrap() = Some((kind, path));
+            }
+        });
     }
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
@@ -259,12 +300,7 @@ impl Root {
             cx.notify();
             return;
         }
-        let dest_text = self.dest_input.read(cx).value().trim().to_string();
-        let dest_dir = if dest_text.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(dest_text))
-        };
+        let dest_dir = self.dest_choice.clone();
         let verify = self.verify_flag;
         let svc = self.svc.clone();
         let pending = self.pending_msg.clone();
@@ -396,6 +432,65 @@ impl Root {
 
     fn render_add_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = Theme::global(cx).colors;
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().min_w_0().child(Input::new(&self.url_input)))
+            .child(
+                Button::new("dest-browse")
+                    .label("Другая папка…")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                        this.pick_folder(PickKind::TaskDest);
+                        cx.notify();
+                    })),
+            );
+        if let Some(d) = &self.dest_choice {
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .max_w(px(280.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(colors.muted_foreground)
+                            .child(format!("→ {}", d.display())),
+                    )
+                    .child(
+                        Button::new("dest-reset")
+                            .ghost()
+                            .label("×")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.dest_choice = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        row = row
+            .child(
+                Checkbox::new("verify")
+                    .checked(self.verify_flag)
+                    .label("Проверять хэш")
+                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
+                        this.verify_flag = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("add")
+                    .primary()
+                    .label("Скачать")
+                    .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                        this.on_add(ev, window, cx)
+                    })),
+            );
         div()
             .flex()
             .flex_col()
@@ -404,39 +499,14 @@ impl Root {
             .py_3()
             .border_b_1()
             .border_color(colors.border)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.url_input)))
-                    .child(div().w(px(260.)).child(Input::new(&self.dest_input)))
-                    .child(
-                        Checkbox::new("verify")
-                            .checked(self.verify_flag)
-                            .label("Проверять хэш")
-                            .on_click(cx.listener(|this, checked: &bool, _w, cx| {
-                                this.verify_flag = *checked;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("add")
-                            .primary()
-                            .label("Скачать")
-                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                                this.on_add(ev, window, cx)
-                            })),
-                    ),
-            )
+            .child(row)
             .child(
                 div()
                     .text_xs()
                     .text_color(colors.muted_foreground)
                     .child(format!(
-                        "Куда скачивать: «Папка назначения» пустая — папка по умолчанию ({}; сменить — в «Настройках»), \
-                         впишите другой путь — задача скачается в него.",
+                        "Куда скачивать: по умолчанию — {} (сменить — в «Настройках»). \
+                         Кнопка «Другая папка…» выберет отдельную папку для этой загрузки.",
                         self.default_dir.display()
                     )),
             )
@@ -911,6 +981,14 @@ impl Root {
                                             .flex_1()
                                             .min_w_0()
                                             .child(Input::new(&self.settings_dir_input)),
+                                    )
+                                    .child(
+                                        Button::new("settings-browse")
+                                            .label("Обзор…")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                                this.pick_folder(PickKind::SettingsDir);
+                                                cx.notify();
+                                            })),
                                     )
                                     .child(
                                         Button::new("settings-save-dir")
