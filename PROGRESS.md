@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — версия 0.9.3 (сессия 8, доп. 84)
+- Версия воркспейса поднята 0.9.2 → **0.9.3** (по просьбе автора после аудит-фикса п.3); `Cargo.lock` обновлён.
+- `CHANGELOG.md`: в конец добавлен раздел «0.9.3 — Надёжная выгрузка больших файлов» (чанки с докачкой, проверка размера/md5 на Диске с ожиданием 202, сверка размера/mtime локального файла).
+- Release-сборка успешна; `yadirust-cli --version` и `yadirust-mcp --version` → 0.9.3. Архив `dist/yadirust-0.9.3-win64.zip` (7 файлов, `testzip` ок); старый `yadirust-0.9.2-win64.zip` удалён; `TASKS.md`/`REQUIREMENTS.md` — имя архива обновлено.
+- Git: коммит «Версия 0.9.3: надёжная выгрузка больших файлов» и тег `v0.9.3` (фича — `fe63b2f`).
+
 ## 29.12.2026 — аудит, п.3: докачка выгрузки чанками, сверка локального файла и результата на Диске (сессия 8, доп. 83)
 - `yd-api::client`: `upload_put_chunk(href, offset, len, total, ranged, body)` — `PUT` части файла с `Content-Length` и `Content-Range: bytes start-end/total`, возвращает HTTP-код успеха (200/201/202); `upload_put` — обёртка без диапазона; `resource_size_md5(path)` — `GET /v1/disk/resources?path=&fields=size,md5`. Тест `upload_put_chunk_sends_content_range_and_returns_202`.
 - `yd-core::FileEntry` + `yd-engine::FileSlot`: новое опциональное поле `local_mtime_ms` (`#[serde(default)]`, JSON-совместимо со старыми базами); `upload::LocalFile` + `scan_local`/`walk_dir` сохраняют mtime; `upload_coordinator` пишет его в `FileEntry`; все литералы обновлены.
