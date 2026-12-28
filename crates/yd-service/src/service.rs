@@ -320,9 +320,27 @@ impl AppService {
         self.api.disk_info().await
     }
 
+    /// Запомнить, каким способом подключён аккаунт (`code` / `token`).
+    fn set_auth_method(&self, method: Option<&str>) {
+        let mut w = self.settings.write().expect("settings lock");
+        let v = method.map(|s| s.to_string());
+        if w.account_auth_method == v {
+            return;
+        }
+        w.account_auth_method = v;
+        if let Ok(json) = serde_json::to_string(&*w) {
+            let _ = self.store.set_setting(SETTINGS_KEY, &json);
+        }
+    }
+
     /// Подключить аккаунт по OAuth-токену: проверить запросом `GET /v1/disk`
     /// и сохранить в диспетчер учётных данных. Неверный токен отклоняется.
     pub async fn set_token(&self, token: &str) -> Result<DiskInfo, ApiError> {
+        self.set_token_with_method(token, "token").await
+    }
+
+    /// То же, что `set_token`, но с записью способа подключения (`token` / `code`).
+    pub async fn set_token_with_method(&self, token: &str, method: &str) -> Result<DiskInfo, ApiError> {
         let token = token
             .trim()
             .trim_start_matches("OAuth ")
@@ -344,6 +362,7 @@ impl AppService {
                         tracing::warn!("не удалось сохранить токен в диспетчер учётных данных: {e}");
                     }
                 }
+                self.set_auth_method(Some(method));
                 Ok(info)
             }
             Err(e) => {
@@ -359,6 +378,7 @@ impl AppService {
 
     /// Отключить аккаунт: убрать токен из памяти и из диспетчера учётных данных.
     pub fn logout(&self) {
+        self.set_auth_method(None);
         self.api.set_token(None);
         if self.persist_token {
             crate::account::delete_token();
@@ -448,7 +468,7 @@ impl AppService {
                 match oc.poll_token(&app, &device_code).await {
                     Ok(yd_api::TokenPoll::Pending) => continue,
                     Ok(yd_api::TokenPoll::Token(tok)) => {
-                        let res = svc.set_token(&tok.access_token).await;
+                        let res = svc.set_token_with_method(&tok.access_token, "code").await;
                         *svc.device.write().unwrap_or_else(|e| e.into_inner()) = match res {
                             Ok(info) => DeviceState {
                                 state: "done".to_string(),

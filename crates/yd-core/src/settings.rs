@@ -196,6 +196,9 @@ pub struct AppSettings {
     /// Идентификатор устройства для device flow (генерируется один раз).
     #[serde(default)]
     pub oauth_device_id: Option<String>,
+    /// Каким способом подключён аккаунт: `"code"` — вход по коду, `"token"` — токен вручную.
+    #[serde(default)]
+    pub account_auth_method: Option<String>,
 }
 
 pub const DEFAULT_CONCURRENCY: usize = 16;
@@ -215,6 +218,7 @@ impl Default for AppSettings {
             oauth_client_id: None,
             oauth_client_secret: None,
             oauth_device_id: None,
+            account_auth_method: None,
         }
     }
 }

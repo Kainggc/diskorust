@@ -3857,6 +3857,12 @@ impl Root {
         };
         // Секция «Аккаунт Яндекс.Диска».
         let account_section = if self.account_connected {
+            // Каким способом подключён аккаунт (вход по коду / токен вручную).
+            let method_note = match self.svc.settings().account_auth_method.as_deref() {
+                Some("code") => " · подключено по коду",
+                Some("token") => " · подключено токеном вручную",
+                _ => "",
+            };
             let login = self
                 .account_info
                 .as_ref()
@@ -3895,7 +3901,7 @@ impl Root {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child(format!("{login} · {usage}")),
+                                .child(format!("{login} · {usage}{method_note}")),
                         )
                         .child(
                             Button::new("account-logout")
@@ -4009,11 +4015,39 @@ impl Root {
                             .text_color(pal.muted)
                             .child("Введите этот код на странице Яндекса:"),
                     )
-                    .child(
+                    .child({
+                        let code = st.user_code.clone().unwrap_or_default();
+                        let code_for_click = code.clone();
+                        let code_for_menu = code.clone();
                         div()
+                            .id("device-code")
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
                             .text_2xl()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(st.user_code.clone().unwrap_or_default()),
+                            .child(code)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    code_for_click.clone(),
+                                ));
+                                this.push_log(format!("Скопировано в буфер: код {code_for_click}"));
+                            }))
+                            .context_menu(move |menu, _, _| {
+                                let code = code_for_menu.clone();
+                                menu.item(PopupMenuItem::new("Скопировать код").on_click(
+                                    move |_, _window, cx: &mut App| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            code.clone(),
+                                        ));
+                                    },
+                                ))
+                            })
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .child("Клик по коду или ПКМ — скопировать."),
                     )
                     .child(
                         div()
