@@ -124,7 +124,7 @@ impl Root {
                 .placeholder("Публичная ссылка: disk.yandex.ru/d/… или cloud.mail.ru/public/…")
         });
         let dest_input = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Другая папка (пусто — по умолчанию)"));
+            .new(|cx| InputState::new(window, cx).placeholder("Папка назначения (необязательно)"));
 
         let mut root = Self {
             svc,
@@ -273,7 +273,7 @@ impl Root {
         let dest = self.dest_input.read(cx).value().trim().to_string();
         if dest.is_empty() {
             self.msg = Some(
-                "Впишите путь в поле «Другая папка» и нажмите «Папкой по умолчанию» ещё раз."
+                "Впишите путь в поле «Папка назначения» и нажмите «Запомнить как папку» ещё раз."
                     .into(),
             );
             cx.notify();
@@ -288,7 +288,7 @@ impl Root {
                 ..Default::default()
             });
             let m = match res {
-                Ok(r) => format!("Папка по умолчанию: {}", r.default_dest_dir.display()),
+                Ok(r) => format!("Папка по умолчанию теперь: {}", r.default_dest_dir.display()),
                 Err(e) => format!("Ошибка: {e}"),
             };
             *pending.lock().unwrap() = Some(m);
@@ -382,38 +382,54 @@ impl Root {
         let colors = Theme::global(cx).colors;
         div()
             .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
+            .flex_col()
+            .gap_1()
             .px_4()
             .py_3()
             .border_b_1()
             .border_color(colors.border)
-            .child(div().flex_1().min_w_0().child(Input::new(&self.url_input)))
-            .child(div().w(px(280.)).child(Input::new(&self.dest_input)))
             .child(
-                Checkbox::new("verify")
-                    .checked(self.verify_flag)
-                    .label("Проверять хэш")
-                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
-                        this.verify_flag = *checked;
-                        cx.notify();
-                    })),
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.url_input)))
+                    .child(div().w(px(260.)).child(Input::new(&self.dest_input)))
+                    .child(
+                        Checkbox::new("verify")
+                            .checked(self.verify_flag)
+                            .label("Проверять хэш")
+                            .on_click(cx.listener(|this, checked: &bool, _w, cx| {
+                                this.verify_flag = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("add")
+                            .primary()
+                            .label("Скачать")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_add(ev, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("make-default")
+                            .label("Запомнить как папку")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_make_default(ev, window, cx)
+                            })),
+                    ),
             )
             .child(
-                Button::new("add")
-                    .primary()
-                    .label("Скачать")
-                    .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                        this.on_add(ev, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("make-default")
-                    .label("Папкой по умолчанию")
-                    .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                        this.on_make_default(ev, window, cx)
-                    })),
+                div()
+                    .text_xs()
+                    .text_color(colors.muted_foreground)
+                    .child(format!(
+                        "Куда скачивать: если «Папка назначения» пустая — файлы пойдут в папку по умолчанию ({}). \
+                         Впишите в поле другой путь, чтобы скачать в него; кнопка «Запомнить как папку» сделает этот путь папкой по умолчанию.",
+                        self.default_dir.display()
+                    )),
             )
             .into_any_element()
     }
