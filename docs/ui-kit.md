@@ -94,7 +94,7 @@ c.list_hover = p.card;  c.list_even = p.panel;
 root (flex col, size_full, bg window, text sm)
 ├─ render_header      h=56, bg panel, border_b — одна панель: логотип+Yadirust,
 │                     поле ссылки (w 390), «Выбрать папку…» (+ чип пути), «Скачать»,
-│                     растяжка, плашка подключения (max_w 360), «Настройки»
+│                     растяжка, «Настройки» (подключение — в полоске журнала)
 ├─ [баннер убран — сообщения идут в журнал]
 ├─ div(flex_1 min_h_0): h_resizable("main-split") + ResizableState
 │    ├─ resizable_panel(size 360, range 240..680) → render_master
@@ -119,11 +119,9 @@ root (flex col, size_full, bg window, text sm)
   название «Yadirust» (`text_lg` BOLD, без подписи), поле ссылки `div().id("url-wrap").w(px(390.))`
   (placeholder короткий: «Публичная ссылка: disk.yandex.ru/d/… или cloud.mail.ru/…»),
   кнопки «Выбрать папку…» и «Скачать» (primary), при выбранной папке — чип `→ путь` с «×»
-  (`max_w 220`), растяжка `flex_1()`, плашка подключения, ghost-кнопка «Настройки».
-  Отдельной строки добавления и подсказки «Куда скачивать» нет (папка по умолчанию — в «Настройках»).
-- Плашка подключения: `div().id("conn").cursor_pointer().px_2().py_1().rounded(px(8.)).text_xs()
-  .text_color(pal.muted).max_w(px(360.)).truncate().hover(|s| s.text_color(pal.text))` —
-  `on_click` → перепроверка связи, `.context_menu(… PopupMenuItem …)` → ПКМ «Показать/Скрыть IP».
+  (`max_w 220`), растяжка `flex_1()`, ghost-кнопка «Настройки».
+  Отдельной строки добавления, подсказки «Куда скачивать» и плашки подключения в шапке нет
+  (папка по умолчанию — в «Настройках», подключение — в полоске журнала).
 - «Настройки» — `Button::new("settings").ghost()`.
 
 ### Кнопки
@@ -179,6 +177,13 @@ border_color(pal.card_border) rounded(px(10.)) px_3 py_2` → значение `
 Показывается максимум 400 строк + «…и ещё N файлов».
 
 ### Журнал (`render_log`, внизу окна)
+В полоске журнала справа от «ЖУРНАЛ · N» — **подключение**: `div().id("conn")…max_w(px(520.)).truncate()
+.text_xs().text_color(pal.muted).hover(|s| s.text_color(pal.text))` без собственного `on_click` (клик по
+полоске по-прежнему сворачивает/разворачивает журнал, событие всплывает к шапке). По ПКМ —
+`context_menu`: «Проверить подключение» (`entity.update(cx, |this, cx| this.request_connection())`,
+через `cx.entity()`) и «Показать IP»/«Скрыть IP» (`Rc<Cell<bool>>`). Журнал **по умолчанию свёрнут**,
+состояние запоминается в настройках (`AppSettings.log_open`, `toggle_log` шлёт `PATCH /api/v1/settings`).
+
 `LogEntry { time, text, error }`, новые сверху, максимум 500. Пишется через `push_log(text)` (или
 `pending_msg: Arc<Mutex<Vec<String>>>` из фоновых потоков — забирается в `refresh()`). Ошибкой считается
 текст с «Ошибка…», «Не удалось…», «Токен не принят…», «…не создана». Сворачивание: `log_open`, клик по

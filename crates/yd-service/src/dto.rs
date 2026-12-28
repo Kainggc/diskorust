@@ -52,6 +52,8 @@ pub struct SettingsPatch {
     pub total_format: Option<ByteFormat>,
     #[serde(default)]
     pub files_format: Option<ByteFormat>,
+    #[serde(default)]
+    pub log_open: Option<bool>,
 }
 
 /// Тело `PATCH /api/v1/tasks/{id}/title`: новое название задачи (`null` или

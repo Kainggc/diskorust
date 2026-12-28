@@ -183,6 +183,10 @@ pub struct AppSettings {
     /// Единицы размеров файлов в списке файлов (по умолчанию ГБ).
     #[serde(default = "default_files_format")]
     pub files_format: ByteFormat,
+    /// Журнал в нижней панели развёрнут (по умолчанию свёрнут; состояние
+    /// запоминается между запусками).
+    #[serde(default)]
+    pub log_open: bool,
 }
 
 pub const DEFAULT_CONCURRENCY: usize = 16;
@@ -198,6 +202,7 @@ impl Default for AppSettings {
             default_dest_dir: None,
             total_format: default_total_format(),
             files_format: default_files_format(),
+            log_open: false,
         }
     }
 }

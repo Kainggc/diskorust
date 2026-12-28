@@ -395,6 +395,7 @@ impl Root {
         let settings = svc.settings();
         let default_dir = settings.default_download_dir();
         let verify_setting = settings.verify_after_download;
+        let log_open = settings.log_open;
         let total_fmt = settings.total_format;
         let files_fmt = settings.files_format;
 
@@ -438,7 +439,7 @@ impl Root {
             file_speed: HashMap::new(),
             confirm_delete: None,
             log: Vec::new(),
-            log_open: true,
+            log_open,
             rename_open: false,
             rename_target: None,
             rename_input,
@@ -808,6 +809,20 @@ impl Root {
         });
     }
 
+    /// Свернуть/развернуть журнал и запомнить состояние (в настройках).
+    fn toggle_log(&mut self, cx: &mut Context<Self>) {
+        self.log_open = !self.log_open;
+        let open = self.log_open;
+        let svc = self.svc.clone();
+        self.rt.spawn(async move {
+            let _ = svc.update_settings(&SettingsPatch {
+                log_open: Some(open),
+                ..Default::default()
+            });
+        });
+        cx.notify();
+    }
+
     /// Переключить общую настройку «проверять хэши при скачивании».
     fn on_toggle_verify(&mut self, checked: bool, cx: &mut Context<Self>) {
         self.verify_setting = checked;
@@ -947,25 +962,8 @@ impl Root {
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let dark = Theme::global(cx).mode.is_dark();
         let pal = palette(dark);
-        let conn_text = match self.conn.lock().unwrap().as_ref() {
-            None => "Подключение к ЯД: проверка…".to_string(),
-            Some(Ok(c)) => {
-                let mut t = c.summary_ru();
-                if self.show_ip.get() {
-                    t.push_str(&format!(" · IP {}", c.ip));
-                }
-                t
-            }
-            Some(Err(_)) => "Подключение к ЯД: не удалось определить".to_string(),
-        };
-        let show_ip_cell = self.show_ip.clone();
-        let show_ip_label = if self.show_ip.get() {
-            "Скрыть IP"
-        } else {
-            "Показать IP"
-        };
         // Вся шапка — одна панель: логотип и название, поле ссылки с кнопками,
-        // затем подключение и «Настройки».
+        // затем растяжка и «Настройки» (подключение — в полоске журнала).
         let mut header = div()
             .flex()
             .flex_row()
@@ -1067,32 +1065,6 @@ impl Root {
             )
             .child(div().flex_1())
             .child(
-                div()
-                    .id("conn")
-                    .cursor_pointer()
-                    .px_2()
-                    .py_1()
-                    .rounded(px(8.))
-                    .text_xs()
-                    .text_color(pal.muted)
-                    .max_w(px(360.))
-                    .truncate()
-                    .hover(|s| s.text_color(pal.text))
-                    .child(conn_text)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                        this.request_connection();
-                        cx.notify();
-                    }))
-                    .context_menu(move |menu, _, _| {
-                        let cell = show_ip_cell.clone();
-                        menu.item(
-                            PopupMenuItem::new(show_ip_label).on_click(move |_, _, _| {
-                                cell.set(!cell.get());
-                            }),
-                        )
-                    }),
-            )
-            .child(
                 Button::new("settings")
                     .ghost()
                     .label("Настройки")
@@ -1104,9 +1076,29 @@ impl Root {
     }
 
     /// Сворачиваемый журнал действий внизу окна (новые записи сверху).
+    /// В его полоске — информация о подключении; перепроверка и показ IP —
+    /// по правой кнопке мыши, чтобы не мешать клику по полоске (свернуть/развернуть).
     fn render_log(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette(Theme::global(cx).mode.is_dark());
         let open = self.log_open;
+        let conn_text = match self.conn.lock().unwrap().as_ref() {
+            None => "Подключение к ЯД: проверка…".to_string(),
+            Some(Ok(c)) => {
+                let mut t = c.summary_ru();
+                if self.show_ip.get() {
+                    t.push_str(&format!(" · IP {}", c.ip));
+                }
+                t
+            }
+            Some(Err(_)) => "Подключение к ЯД: не удалось определить".to_string(),
+        };
+        let show_ip_cell = self.show_ip.clone();
+        let show_ip_label = if self.show_ip.get() {
+            "Скрыть IP"
+        } else {
+            "Показать IP"
+        };
+        let conn_entity = cx.entity();
         let header = div()
             .id("log-header")
             .cursor_pointer()
@@ -1117,10 +1109,7 @@ impl Root {
             .px_4()
             .py_2()
             .hover(|s| s.bg(pal.card))
-            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                this.log_open = !this.log_open;
-                cx.notify();
-            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.toggle_log(cx)))
             .child(
                 div()
                     .text_xs()
@@ -1129,6 +1118,38 @@ impl Root {
                     .child(format!("ЖУРНАЛ · {}", self.log.len())),
             )
             .child(div().flex_1())
+            .child(
+                div()
+                    .id("conn")
+                    .px_2()
+                    .py_1()
+                    .rounded(px(8.))
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .max_w(px(520.))
+                    .truncate()
+                    .hover(|s| s.text_color(pal.text))
+                    .child(conn_text)
+                    .context_menu(move |menu, _, _| {
+                        let ent = conn_entity.clone();
+                        let cell = show_ip_cell.clone();
+                        menu.item(
+                            PopupMenuItem::new("Проверить подключение").on_click(
+                                move |_, _window, cx: &mut App| {
+                                    ent.update(cx, |this, cx| {
+                                        this.request_connection();
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        )
+                        .item(
+                            PopupMenuItem::new(show_ip_label).on_click(move |_, _, _| {
+                                cell.set(!cell.get());
+                            }),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .text_xs()

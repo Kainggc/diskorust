@@ -136,6 +136,9 @@ impl AppService {
         if let Some(v) = patch.files_format {
             cur.files_format = v;
         }
+        if let Some(v) = patch.log_open {
+            cur.log_open = v;
+        }
         if let Some(d) = &patch.default_dest_dir {
             if d.as_os_str().is_empty() {
                 return Err(CoreError::InvalidInput(
