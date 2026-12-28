@@ -476,6 +476,15 @@ impl Root {
         Some(s.bps * 8.0 / 1_000_000.0)
     }
 
+    /// Открыть ссылку в браузере по умолчанию.
+    fn open_url(&mut self, url: String, cx: &mut Context<Self>) {
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return;
+        }
+        let _ = std::process::Command::new("explorer.exe").arg(&url).spawn();
+        cx.notify();
+    }
+
     /// Начать переименование задачи: поле заполняется текущим названием.
     fn open_rename(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
         self.rename_input
@@ -1183,6 +1192,7 @@ impl Root {
             None => "—".to_string(),
         };
         let dest = t.dest_dir.clone();
+        let link_url = task_url(t);
         let title_text = task_title(t);
 
         let mut col = div()
@@ -1233,15 +1243,16 @@ impl Root {
                             )
                             .child(
                                 div()
+                                    .id("open-link")
+                                    .cursor_pointer()
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .truncate()
-                                    .child(format!(
-                                        "{} · {} файлов · {}",
-                                        source_short(&task_url(t)),
-                                        t.total_files,
-                                        tf.format_counter(t.total_bytes)
-                                    )),
+                                    .hover(|s| s.text_color(pal.accent))
+                                    .child(source_short(&link_url))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                        this.open_url(link_url.clone(), cx)
+                                    })),
                             ),
                     )
                     .child({
