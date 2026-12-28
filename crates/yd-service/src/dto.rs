@@ -1,5 +1,8 @@
 //! DTO контрольного API (общие для сервера и клиента).
 
+/// Размер окна файлов `yd_get_task`/`GET /tasks/{id}` по умолчанию (100).
+/// Поле `limit = 0` в запросе — явно весь список (для небольших задач).
+pub const DEFAULT_TASK_FILES_LIMIT: u32 = 100;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use yd_api::netcheck::ConnectionInfo;
