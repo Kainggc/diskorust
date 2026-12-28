@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — скорость загрузки в карточке статистики (сессия 8, доп. 5)
+- `SpeedCalc` + `update_speed()` (EMA α=0.35 по приращению `done_bytes` между тиками 250 мс), `speed_mbits()` = байт/с × 8 / 1e6; карточка «скорость» (`12.4 Мбит/с`, ≥100 — без десятой, «—» когда задача не качает).
+
 ## 28.12.2026 — единицы измерения ГБ/МБ в настройках (сессия 8, доп. 4)
 - `yd-core`: `ByteFormat { Gb, Mb }` (`format_counter`, `format_size`, `label`), поля `AppSettings.total_format` (по умолчанию **mb**) и `AppSettings.files_format` (по умолчанию **gb**), `#[serde(default)]`; тест `byte_format_gb_and_mb`.
 - `yd-service`: `SettingsPatch.total_format/files_format`, `update_settings` применяет; API и MCP `yd_get_settings` отдают поля. CLI: `yd settings` печатает единицы, флаги `--total-format gb|mb`, `--files-format gb|mb`.

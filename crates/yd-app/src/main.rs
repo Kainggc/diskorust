@@ -18,7 +18,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use yd_api::{ConnectionInfo, DiskInfo};
 use yd_core::{AppPaths, ByteFormat, FileStatus, Task, TaskStatus};
 use yd_service::{AppService, ControlServer, CreateDownloadRequest, SettingsPatch, TaskDetail};
@@ -236,6 +236,15 @@ enum PickKind {
 
 // ---------- Экран (Root view) ----------
 
+/// Сглаженная скорость выбранной задачи (байт/с): считается в GUI по
+/// приращению `done_bytes` между тиками обновления.
+struct SpeedCalc {
+    task_id: String,
+    last_bytes: u64,
+    at: Instant,
+    bps: f64,
+}
+
 struct Root {
     svc: Arc<AppService>,
     rt: tokio::runtime::Handle,
@@ -246,6 +255,7 @@ struct Root {
     tasks: Vec<Task>,
     selected: Option<String>,
     detail: Option<TaskDetail>,
+    speed: Option<SpeedCalc>,
     /// `None` — идёт проверка; `Some(Ok)` / `Some(Err)` — результат.
     conn: Arc<Mutex<Option<Result<ConnectionInfo, String>>>>,
     pending_msg: Arc<Mutex<Option<String>>>,
@@ -312,6 +322,7 @@ impl Root {
             tasks: Vec::new(),
             selected: None,
             detail: None,
+            speed: None,
             conn: Arc::new(Mutex::new(None)),
             pending_msg: Arc::new(Mutex::new(None)),
             msg: None,
@@ -391,6 +402,61 @@ impl Root {
                 self.selected = None;
             }
         }
+        self.update_speed();
+    }
+
+    /// Пересчитать сглаженную скорость по приращению скачанных байт.
+    fn update_speed(&mut self) {
+        let Some(d) = &self.detail else {
+            return;
+        };
+        let id = d.task.id.clone();
+        let bytes = d.task.done_bytes;
+        let active = matches!(
+            d.task.status,
+            TaskStatus::Running | TaskStatus::Scanning | TaskStatus::Verifying | TaskStatus::Queued
+        );
+        let now = Instant::now();
+        match &mut self.speed {
+            Some(s) if s.task_id == id => {
+                let dt = now.duration_since(s.at).as_secs_f64();
+                if dt >= 0.15 {
+                    let delta = bytes.saturating_sub(s.last_bytes) as f64;
+                    let inst = delta / dt;
+                    s.bps = 0.35 * inst + 0.65 * s.bps;
+                    if !active {
+                        s.bps = 0.0;
+                    }
+                    s.last_bytes = bytes;
+                    s.at = now;
+                }
+            }
+            _ => {
+                self.speed = Some(SpeedCalc {
+                    task_id: id,
+                    last_bytes: bytes,
+                    at: now,
+                    bps: 0.0,
+                });
+            }
+        }
+    }
+
+    /// Текущая скорость выбранной задачи в Мбит/с; `None` — задача не качает.
+    fn speed_mbits(&self) -> Option<f64> {
+        let d = self.detail.as_ref()?;
+        let active = matches!(
+            d.task.status,
+            TaskStatus::Running | TaskStatus::Scanning | TaskStatus::Verifying | TaskStatus::Queued
+        );
+        if !active {
+            return None;
+        }
+        let s = self.speed.as_ref()?;
+        if s.task_id != d.task.id {
+            return None;
+        }
+        Some(s.bps * 8.0 / 1_000_000.0)
     }
 
     /// Подставить путь из системного диалога в нужное поле.
@@ -1051,6 +1117,11 @@ impl Root {
         let status = t.status;
         let sc = task_status_color(status, pal);
         let remaining = t.total_bytes.saturating_sub(t.done_bytes);
+        let speed_text = match self.speed_mbits() {
+            Some(v) if v >= 100.0 => format!("{v:.0} Мбит/с"),
+            Some(v) => format!("{v:.1} Мбит/с"),
+            None => "—".to_string(),
+        };
 
         let mut col = div()
             .w_full()
@@ -1164,19 +1235,20 @@ impl Root {
                         .child(label.to_string()),
                 )
         };
-        col = col.child(
-            div()
-                .flex()
-                .flex_row()
-                .gap_2()
-                .child(stat(tf.format_counter(t.done_bytes), "скачано"))
-                .child(stat(tf.format_counter(remaining), "осталось"))
-                .child(stat(
-                    format!("{} из {}", t.done_files, t.total_files),
-                    "файлов",
-                ))
-                .child(stat(t.dest_dir.display().to_string(), "папка")),
-        );
+        col = col
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .child(stat(tf.format_counter(t.done_bytes), "скачано"))
+                    .child(stat(tf.format_counter(remaining), "осталось"))
+                    .child(stat(
+                        format!("{} из {}", t.done_files, t.total_files),
+                        "файлов",
+                    ))
+                    .child(stat(speed_text, "скорость")),
+            );
         if let Some(e) = &t.error {
             col = col.child(div().text_sm().text_color(pal.err).child(e.clone()));
         }
