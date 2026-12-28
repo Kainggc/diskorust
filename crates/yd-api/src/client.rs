@@ -246,6 +246,50 @@ impl DiskClient {
         Err(Self::error_from_body(status.as_u16(), &bytes))
     }
 
+    /// Опубликовать ресурс на своём диске (открыть публичный доступ).
+    pub async fn publish(&self, path: &str) -> ApiResult<Link> {
+        let resp = self
+            .auth(
+                self.http
+                    .put(self.url("/v1/disk/resources/publish"))
+                    .query(&[("path", path)]),
+            )
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Закрыть публичный доступ к ресурсу.
+    pub async fn unpublish(&self, path: &str) -> ApiResult<()> {
+        let resp = self
+            .auth(
+                self.http
+                    .put(self.url("/v1/disk/resources/unpublish"))
+                    .query(&[("path", path)]),
+            )
+            .send()
+            .await?;
+        let status = resp.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let bytes = resp.bytes().await?;
+        Err(Self::error_from_body(status.as_u16(), &bytes))
+    }
+
+    /// Публичные ссылка и ключ ресурса (`fields=public_key,public_url`).
+    pub async fn resource_public(&self, path: &str) -> ApiResult<(Option<String>, Option<String>)> {
+        let resp = self
+            .auth(self.http.get(self.url("/v1/disk/resources")).query(&[
+                ("path", path),
+                ("fields", "public_key,public_url"),
+            ]))
+            .send()
+            .await?;
+        let meta: PublicMeta = Self::parse(resp).await?;
+        Ok((meta.public_url, meta.public_key))
+    }
+
     /// Создать папку на своём диске (409 «уже существует» считается успехом).
     pub async fn create_folder(&self, path: &str) -> ApiResult<()> {
         let resp = self
@@ -343,6 +387,51 @@ mod tests {
         assert!(err.is_not_found());
         assert!(!err.is_retryable());
         assert!(err.to_string().contains("DiskNotFoundError"));
+    }
+
+    #[tokio::test]
+    async fn publish_unpublish_and_public_fields() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/v1/disk/resources/publish"))
+            .and(query_param("path", "/backups/ролик"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "href": "https://cloud-api.yandex.net/v1/disk/resources?path=disk%3A%2Fbackups",
+                "method": "GET",
+                "templated": false
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/disk/resources"))
+            .and(query_param("fields", "public_key,public_url"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "path": "disk:/backups/ролик",
+                "public_key": "AbCd123",
+                "public_url": "https://yadi.sk/d/AbCd123"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/v1/disk/resources/unpublish"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "href": "https://cloud-api.yandex.net/v1/disk/resources?path=disk%3A%2Fbackups",
+                "method": "GET",
+                "templated": false
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = DiskClient::with_base(server.uri(), Some("tok".into()));
+        let link = client.publish("/backups/ролик").await.unwrap();
+        assert!(link.href.contains("resources"));
+        let (url, key) = client.resource_public("/backups/ролик").await.unwrap();
+        assert_eq!(url.as_deref(), Some("https://yadi.sk/d/AbCd123"));
+        assert_eq!(key.as_deref(), Some("AbCd123"));
+        client.unpublish("/backups/ролик").await.unwrap();
     }
 
     #[tokio::test]

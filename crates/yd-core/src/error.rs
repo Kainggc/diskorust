@@ -30,4 +30,8 @@ pub enum CoreError {
 
     #[error("{0}")]
     InvalidInput(String),
+
+    /// Ошибка обращения к API Яндекс.Диска (публикация, сеть, ответ).
+    #[error("API Диска: {0}")]
+    Api(String),
 }

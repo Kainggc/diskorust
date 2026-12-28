@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — этап 10: публичная ссылка — API публикации (сессия 8, доп. 34)
+- `yd-api`: `publish(path)` (`PUT /v1/disk/resources/publish` → `Link`), `unpublish(path)` (`PUT /v1/disk/resources/unpublish`), `resource_public(path)` (`GET /v1/disk/resources?path=&fields=public_key,public_url` → `(public_url, public_key)`); wiremock-тест `publish_unpublish_and_public_fields`. `yd-core`: `CoreError::Api(String)` для ошибок API в сервисе.
+
 ## 28.12.2026 — TASKS: закрыты пункты GUI/выгрузки (сессия 8, доп. 33)
 - TASKS.md: [x] «Форма новой загрузки + список задач + прогресс», [x] «Управление», [x] «Загрузка файла и папки на свой диск» (живая проверка + GUI-форма C); имена бинарей в пункте release поправлены на `yadirust.exe`/`yadirust-mcp.exe`/`yd.exe`. Открытыми остаются: «Публичная ссылка после выгрузки» (`publish`/`unpublish`), Device flow, end-to-end MCP через Hermes, release-сборка.
 
