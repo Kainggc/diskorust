@@ -184,9 +184,17 @@ border_color(pal.card_border) rounded(px(10.)) px_3 py_2` → значение `
 ### Поля ввода и чекбокс
 ```rust
 div().flex_1().min_w_0().child(Input::new(&self.url_input))       // InputState создаётся в Root::new
-Checkbox::new("verify").checked(self.verify_flag).label("Проверять хэш")
-    .on_click(cx.listener(|this, v: &bool, _w, cx| { this.verify_flag = *v; cx.notify(); }));
+Checkbox::new("settings-verify").checked(self.verify_setting)
+    .label("Проверять хэши при скачивании (SHA-256 / MD5)")
+    .on_click(cx.listener(|this, v: &bool, _w, cx| this.on_toggle_verify(*v, cx)));
 ```
+Чекбокса в строке добавления нет: проверка хэшей — общая настройка (включена по умолчанию; хэш считается на лету при скачивании).
+
+**Всплывающая подсказка (пример — над галкой проверки хэшей):** обёртка `div().relative()`;
+на строке `div().id("verify-row").on_hover(listener)`, где listener — `cx.entity()` + `entity.update(cx, |this, cx| …)`
+(у `on_hover` сигнатура `Fn(&bool, &mut Window, &mut App)`, `cx.listener` не подходит), подсказка — соседний
+`div().absolute().left(px(0.)).bottom(px(30.)).w(px(452.))…` с фоном `pal.button_bg` + рамка `pal.border`
+(показывается только при `self.verify_hover`; абсолютное позиционирование, чтобы не сдвигать вёрстку).
 Enter в поле = нажать главную кнопку (как «Скачать»):
 ```rust
 cx.subscribe_in(&url_input, window, |this, _input, ev: &InputEvent, window, cx| {

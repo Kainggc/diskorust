@@ -333,7 +333,10 @@ struct Root {
     url_input: Entity<InputState>,
     /// Папка, выбранная для текущей загрузки через «Другая папка…» (None — по умолчанию).
     dest_choice: Option<PathBuf>,
-    verify_flag: bool,
+    /// Настройка «проверять хэши при скачивании» (общая, из AppSettings).
+    verify_setting: bool,
+    /// Курсор над строкой переключателя проверки хэшей (для подсказки).
+    verify_hover: bool,
     tasks: Vec<Task>,
     selected: Option<String>,
     detail: Option<TaskDetail>,
@@ -391,7 +394,7 @@ impl Root {
     ) -> Self {
         let settings = svc.settings();
         let default_dir = settings.default_download_dir();
-        let verify_flag = settings.verify_after_download;
+        let verify_setting = settings.verify_after_download;
         let total_fmt = settings.total_format;
         let files_fmt = settings.files_format;
 
@@ -426,7 +429,8 @@ impl Root {
             rt,
             url_input,
             dest_choice: None,
-            verify_flag,
+            verify_setting,
+            verify_hover: false,
             tasks: Vec::new(),
             selected: None,
             detail: None,
@@ -530,6 +534,7 @@ impl Root {
         self.default_dir = st.default_download_dir();
         self.total_fmt = st.total_format;
         self.files_fmt = st.files_format;
+        self.verify_setting = st.verify_after_download;
         if self.selected.is_none() {
             if let Some(t) = self.tasks.first() {
                 self.selected = Some(t.id.clone());
@@ -803,6 +808,28 @@ impl Root {
         });
     }
 
+    /// Переключить общую настройку «проверять хэши при скачивании».
+    fn on_toggle_verify(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.verify_setting = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                verify_after_download: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Проверка хэшей при скачивании {}.",
+                    if checked { "включена" } else { "выключена" }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     fn set_theme(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
         Theme::change(mode, Some(window), cx);
         // Theme::change сбрасывает цвета к встроенной теме — возвращаем палитру макета.
@@ -831,7 +858,7 @@ impl Root {
             return;
         }
         let dest_dir = self.dest_choice.clone();
-        let verify = self.verify_flag;
+        let verify = self.verify_setting;
         let svc = self.svc.clone();
         let pending = self.pending_msg.clone();
         self.rt.spawn(async move {
@@ -844,7 +871,11 @@ impl Root {
                 })
                 .await;
             let m = match res {
-                Ok(id) => format!("Задача создана: {}", short_id(&id)),
+                Ok(id) => format!(
+                    "Задача создана: {} (проверка хэшей {})",
+                    short_id(&id),
+                    if verify { "вкл" } else { "выкл" }
+                ),
                 Err(e) => format!("Ошибка: {e}"),
             };
             pending.lock().unwrap().push(m);
@@ -1067,15 +1098,6 @@ impl Root {
             );
         }
         row = row
-            .child(
-                Checkbox::new("verify")
-                    .checked(self.verify_flag)
-                    .label("Проверять хэш")
-                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
-                        this.verify_flag = *checked;
-                        cx.notify();
-                    })),
-            )
             .child(
                 Button::new("add")
                     .primary()
@@ -1919,6 +1941,17 @@ impl Root {
         let dark = Theme::global(cx).mode.is_dark();
         let pal = palette(dark);
         let panel_bg = if dark { pal.card } else { pal.detail };
+        // Наведение на строку переключателя проверки хэшей — показываем подсказку.
+        let hover_entity = cx.entity();
+        let verify_hover_in = move |hovered: &bool, _w: &mut Window, cx_app: &mut App| {
+            let hovered = *hovered;
+            hover_entity.update(cx_app, |this, cx| {
+                if this.verify_hover != hovered {
+                    this.verify_hover = hovered;
+                    cx.notify();
+                }
+            });
+        };
         // Секция «Аккаунт Яндекс.Диска».
         let account_section = if self.account_connected {
             let login = self
@@ -2311,6 +2344,68 @@ impl Root {
                                             .text_color(pal.muted)
                                             .child(format!("сейчас: {}", self.files_fmt.label())),
                                     ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Целостность файлов"),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        div()
+                                            .id("verify-row")
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .on_hover(verify_hover_in)
+                                            .child(
+                                                Checkbox::new("settings-verify")
+                                                    .checked(self.verify_setting)
+                                                    .label("Проверять хэши при скачивании (SHA-256 / MD5)")
+                                                    .on_click(cx.listener(
+                                                        |this, checked: &bool, _w, cx| {
+                                                            this.on_toggle_verify(*checked, cx)
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(pal.muted)
+                                                    .child("наведите — зачем можно выключить"),
+                                            ),
+                                    )
+                                    .child(if self.verify_hover {
+                                        div()
+                                            .absolute()
+                                            .left(px(0.))
+                                            .bottom(px(30.))
+                                            .w(px(452.))
+                                            .max_w(relative(0.95))
+                                            .bg(pal.button_bg)
+                                            .border_1()
+                                            .border_color(pal.border)
+                                            .rounded(px(8.))
+                                            .px_3()
+                                            .py_2()
+                                            .text_xs()
+                                            .text_color(pal.text)
+                                            .whitespace_normal()
+                                            .child("Обычно проверка не мешает: хэш считается на лету при скачивании и почти не нагружает компьютер. Выключить стоит, если контрольная сумма в метаданных Яндекса устарела или неверна — тогда без проверки файл сохранится как есть; ещё — на очень слабом ПК ради экономии процессора.")
+                                            .into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }),
                             ),
                     )
                     .child(
