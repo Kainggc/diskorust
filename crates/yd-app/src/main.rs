@@ -1831,6 +1831,103 @@ impl Root {
             } else {
                 row.bg(pal.panel)
             };
+            // Контекстное меню по ПКМ: все действия задачи без перехода в деталь.
+            let row = {
+                let menu_ent = cx.entity();
+                let m_id = t.id.clone();
+                let m_title = title.clone();
+                let m_upload = is_upload_task;
+                let m_published = self.public_links.contains_key(&t.id);
+                let m_svc = self.svc.clone();
+                let m_status = status;
+                row.context_menu(move |mut menu, _, _| {
+                    let e = menu_ent.clone();
+                    let id = m_id.clone();
+                    let name = m_title.clone();
+                    if m_status.is_active() {
+                        let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
+                        menu = menu.item(PopupMenuItem::new("Пауза").on_click(
+                            move |_, _w, cx: &mut App| {
+                                let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
+                                e1.update(cx, |this, cx| {
+                                    this.act(format!("Пауза: {name1}"), move |svc| async move {
+                                        svc.pause(&id1).await.map_err(|err| err.to_string())
+                                    });
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                    if m_status == TaskStatus::Paused || m_status == TaskStatus::Failed {
+                        let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
+                        menu = menu.item(PopupMenuItem::new("Продолжить").on_click(
+                            move |_, _w, cx: &mut App| {
+                                let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
+                                e1.update(cx, |this, cx| {
+                                    this.act(format!("Продолжено: {name1}"), move |svc| async move {
+                                        svc.resume(&id1).await.map_err(|err| err.to_string())
+                                    });
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                    let has_done = m_svc
+                        .task_detail(&id, false)
+                        .map(|d| d.files.iter().any(|f| f.status == FileStatus::Done))
+                        .unwrap_or(false);
+                    if !m_status.is_active() && !m_upload && has_done {
+                        let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
+                        menu = menu.item(PopupMenuItem::new("Проверить хэши").on_click(
+                            move |_, _w, cx: &mut App| {
+                                let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
+                                e1.update(cx, |this, cx| {
+                                    this.act(
+                                        format!("Проверка хэшей запущена: {name1}"),
+                                        move |svc| async move {
+                                            svc.verify(&id1).await.map_err(|err| err.to_string())
+                                        },
+                                    );
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
+                    if m_upload && m_status == TaskStatus::Completed {
+                        let (e1, id1) = (e.clone(), id.clone());
+                        menu = menu.item(PopupMenuItem::new("Получить ссылку").on_click(
+                            move |_, _w, cx: &mut App| {
+                                let (e1, id1) = (e1.clone(), id1.clone());
+                                e1.update(cx, |this, cx| {
+                                    this.request_publish(id1, cx);
+                                });
+                            },
+                        ));
+                        if m_published {
+                            let (e1, id1) = (e.clone(), id.clone());
+                            menu = menu.item(PopupMenuItem::new("Снять с публикации").on_click(
+                                move |_, _w, cx: &mut App| {
+                                    let (e1, id1) = (e1.clone(), id1.clone());
+                                    e1.update(cx, |this, cx| {
+                                        this.request_unpublish(id1, cx);
+                                    });
+                                },
+                            ));
+                        }
+                    }
+                    let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
+                    menu = menu.item(PopupMenuItem::new("Удалить").on_click(
+                        move |_, _w, cx: &mut App| {
+                            let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
+                            e1.update(cx, |this, cx| {
+                                this.confirm_delete = Some((id1, name1));
+                                cx.notify();
+                            });
+                        },
+                    ));
+                    menu
+                })
+            };
             list = list.child(row);
         }
         div()
