@@ -459,6 +459,17 @@ impl Root {
         Some(s.bps * 8.0 / 1_000_000.0)
     }
 
+    /// Открыть папку в проводнике Windows (если её ещё нет — сообщить).
+    fn open_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !path.exists() {
+            self.msg = Some(format!("Папка ещё не создана: {}", path.display()));
+            cx.notify();
+            return;
+        }
+        let _ = std::process::Command::new("explorer.exe").arg(&path).spawn();
+        cx.notify();
+    }
+
     /// Подставить путь из системного диалога в нужное поле.
     fn apply_browsed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = self.browsed.lock().unwrap().take();
@@ -1122,6 +1133,7 @@ impl Root {
             Some(v) => format!("{v:.1} Мбит/с"),
             None => "—".to_string(),
         };
+        let dest = t.dest_dir.clone();
 
         let mut col = div()
             .w_full()
@@ -1248,6 +1260,35 @@ impl Root {
                         "файлов",
                     ))
                     .child(stat(speed_text, "скорость")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_nowrap()
+                            .child("Папка:"),
+                    )
+                    .child(
+                        div()
+                            .id("open-dest")
+                            .cursor_pointer()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(pal.text)
+                            .whitespace_normal()
+                            .hover(|s| s.text_color(pal.accent))
+                            .child(dest.display().to_string())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                this.open_folder(dest.clone(), cx)
+                            })),
+                    ),
             );
         if let Some(e) = &t.error {
             col = col.child(div().text_sm().text_color(pal.err).child(e.clone()));
