@@ -92,6 +92,10 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         offset: u32,
     },
+    /// Получить публичную ссылку на выгруженную задачу.
+    Publish { task_id: String },
+    /// Закрыть публичный доступ к выгруженной задаче.
+    Unpublish { task_id: String },
     /// Выгрузить локальные файлы/папки на свой Диск (нужен OAuth-токен).
     Upload {
         #[arg(required = true)]
@@ -360,6 +364,16 @@ async fn main() -> Result<()> {
                 }
                 None => println!("Путь: {path} (не папка)"),
             }
+        }
+        Cmd::Publish { task_id } => {
+            let r = client.publish_task(&task_id).await?;
+            for l in &r.links {
+                println!("{}\t{}", l.path, l.url);
+            }
+        }
+        Cmd::Unpublish { task_id } => {
+            client.unpublish_task(&task_id).await?;
+            println!("Публичный доступ закрыт: {task_id}");
         }
         Cmd::Upload { paths, dest, overwrite } => {
             // Относительные пути превращаем в абсолютные здесь (GUI-процесс
