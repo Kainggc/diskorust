@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use yd_api::netcheck::ConnectionInfo;
-use yd_core::{AppSettings, Task, TaskId};
+use yd_core::{AppSettings, ByteFormat, Task, TaskId};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CreateDownloadRequest {
@@ -48,6 +48,10 @@ pub struct SettingsPatch {
     pub overwrite_uploads: Option<bool>,
     #[serde(default)]
     pub default_dest_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub total_format: Option<ByteFormat>,
+    #[serde(default)]
+    pub files_format: Option<ByteFormat>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

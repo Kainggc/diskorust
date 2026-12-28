@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use yd_api::{ConnectionInfo, DiskInfo};
-use yd_core::{AppPaths, FileStatus, Task, TaskStatus};
+use yd_core::{AppPaths, ByteFormat, FileStatus, Task, TaskStatus};
 use yd_service::{AppService, ControlServer, CreateDownloadRequest, SettingsPatch, TaskDetail};
 
 // ---------- вспомогательные функции ----------
@@ -42,12 +42,6 @@ fn human_bytes(n: u64) -> String {
     } else {
         format!("{v:.1} {}", UNITS[i])
     }
-}
-
-/// Всегда в мегабайтах (для живого прогресса: цифры меняются заметно чаще,
-/// чем «1.2 ГБ» с одним знаком после запятой).
-fn mb_bytes(n: u64) -> String {
-    format!("{:.1} МБ", n as f64 / (1024.0 * 1024.0))
 }
 
 fn account_login(info: &DiskInfo) -> String {
@@ -257,6 +251,10 @@ struct Root {
     pending_msg: Arc<Mutex<Option<String>>>,
     msg: Option<String>,
     default_dir: PathBuf,
+    /// Единицы общего счётчика прогресса (ГБ/МБ).
+    total_fmt: ByteFormat,
+    /// Единицы размеров файлов в списке (ГБ/МБ).
+    files_fmt: ByteFormat,
     /// Показывать ли IP в плашке «Подключение к ЯД» (ПКМ → «Показать IP»).
     show_ip: Rc<Cell<bool>>,
     /// Открыт ли оверлей «Настройки».
@@ -288,6 +286,8 @@ impl Root {
         let settings = svc.settings();
         let default_dir = settings.default_download_dir();
         let verify_flag = settings.verify_after_download;
+        let total_fmt = settings.total_format;
+        let files_fmt = settings.files_format;
 
         let url_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -316,6 +316,8 @@ impl Root {
             pending_msg: Arc::new(Mutex::new(None)),
             msg: None,
             default_dir,
+            total_fmt,
+            files_fmt,
             show_ip: Rc::new(Cell::new(false)),
             settings_open: false,
             settings_dir_input,
@@ -374,7 +376,10 @@ impl Root {
             }
         }
         self.account_token_present = self.svc.token_present();
-        self.default_dir = self.svc.settings().default_download_dir();
+        let st = self.svc.settings();
+        self.default_dir = st.default_download_dir();
+        self.total_fmt = st.total_format;
+        self.files_fmt = st.files_format;
         if self.selected.is_none() {
             if let Some(t) = self.tasks.first() {
                 self.selected = Some(t.id.clone());
@@ -568,6 +573,39 @@ impl Root {
             });
             let m = match res {
                 Ok(r) => format!("Папка по умолчанию теперь: {}", r.default_dest_dir.display()),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            *pending.lock().unwrap() = Some(m);
+        });
+        cx.notify();
+    }
+
+    fn on_set_total_format(&mut self, fmt: ByteFormat, cx: &mut Context<Self>) {
+        self.total_fmt = fmt;
+        self.save_format(Some(fmt), None, cx);
+    }
+
+    fn on_set_files_format(&mut self, fmt: ByteFormat, cx: &mut Context<Self>) {
+        self.files_fmt = fmt;
+        self.save_format(None, Some(fmt), cx);
+    }
+
+    fn save_format(
+        &self,
+        total: Option<ByteFormat>,
+        files: Option<ByteFormat>,
+        cx: &mut Context<Self>,
+    ) {
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                total_format: total,
+                files_format: files,
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => "Единицы сохранены.".to_string(),
                 Err(e) => format!("Ошибка: {e}"),
             };
             *pending.lock().unwrap() = Some(m);
@@ -798,6 +836,7 @@ impl Root {
 
     fn render_master(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette(Theme::global(cx).mode.is_dark());
+        let tf = self.total_fmt;
         let mut list = div()
             .id("task-list")
             .flex()
@@ -874,8 +913,8 @@ impl Root {
                             "{} / {} файлов · {} / {}",
                             t.done_files,
                             t.total_files,
-                            mb_bytes(t.done_bytes),
-                            mb_bytes(t.total_bytes)
+                            tf.format_counter(t.done_bytes),
+                            tf.format_counter(t.total_bytes)
                         )),
                 );
             row = if selected {
@@ -990,6 +1029,8 @@ impl Root {
 
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette(Theme::global(cx).mode.is_dark());
+        let tf = self.total_fmt;
+        let ff = self.files_fmt;
         let Some(detail) = &self.detail else {
             return div()
                 .w_full()
@@ -1062,7 +1103,7 @@ impl Root {
                                         "{} · {} файлов · {}",
                                         source_short(&task_url(t)),
                                         t.total_files,
-                                        human_bytes(t.total_bytes)
+                                        tf.format_counter(t.total_bytes)
                                     )),
                             ),
                     ),
@@ -1087,8 +1128,8 @@ impl Root {
                             .child(format!(
                                 "{}% · {} из {}",
                                 pct as i32,
-                                mb_bytes(t.done_bytes),
-                                mb_bytes(t.total_bytes)
+                                tf.format_counter(t.done_bytes),
+                                tf.format_counter(t.total_bytes)
                             )),
                     ),
             );
@@ -1128,8 +1169,8 @@ impl Root {
                 .flex()
                 .flex_row()
                 .gap_2()
-                .child(stat(mb_bytes(t.done_bytes), "скачано"))
-                .child(stat(mb_bytes(remaining), "осталось"))
+                .child(stat(tf.format_counter(t.done_bytes), "скачано"))
+                .child(stat(tf.format_counter(remaining), "осталось"))
                 .child(stat(
                     format!("{} из {}", t.done_files, t.total_files),
                     "файлов",
@@ -1187,7 +1228,7 @@ impl Root {
                             .justify_end()
                             .text_xs()
                             .text_color(pal.muted)
-                            .child(human_bytes(f.size)),
+                            .child(ff.format_size(f.size)),
                     )
                     .child(
                         div()
@@ -1442,6 +1483,100 @@ impl Root {
                                                 "сейчас: {}",
                                                 if dark { "тёмная" } else { "светлая" }
                                             )),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Единицы общего счётчика (скачано / осталось / объём)"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child({
+                                        let b = Button::new("total-gb").label("ГБ");
+                                        let b = if self.total_fmt == ByteFormat::Gb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_total_format(ByteFormat::Gb, cx)
+                                        }))
+                                    })
+                                    .child({
+                                        let b = Button::new("total-mb").label("МБ");
+                                        let b = if self.total_fmt == ByteFormat::Mb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_total_format(ByteFormat::Mb, cx)
+                                        }))
+                                    })
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(format!("сейчас: {}", self.total_fmt.label())),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Единицы размеров файлов в списке"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child({
+                                        let b = Button::new("files-gb").label("ГБ");
+                                        let b = if self.files_fmt == ByteFormat::Gb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_files_format(ByteFormat::Gb, cx)
+                                        }))
+                                    })
+                                    .child({
+                                        let b = Button::new("files-mb").label("МБ");
+                                        let b = if self.files_fmt == ByteFormat::Mb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_files_format(ByteFormat::Mb, cx)
+                                        }))
+                                    })
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(format!("сейчас: {}", self.files_fmt.label())),
                                     ),
                             ),
                     )

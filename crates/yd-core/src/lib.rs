@@ -9,5 +9,5 @@ pub mod store;
 
 pub use error::{CoreError, CoreResult};
 pub use model::*;
-pub use settings::{AppPaths, AppSettings};
+pub use settings::{AppPaths, AppSettings, ByteFormat};
 pub use store::Store;

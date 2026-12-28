@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use yd_core::{AppPaths, TaskStatus};
+use yd_core::ByteFormat;
 use yd_service::{ControlClient, CreateDownloadRequest, SettingsPatch};
 
 #[derive(Parser, Debug)]
@@ -62,6 +63,12 @@ enum Cmd {
         /// Число одновременных загрузок (1..=128).
         #[arg(long)]
         concurrency: Option<usize>,
+        /// Единицы общего счётчика: gb или mb.
+        #[arg(long, value_parser = ["gb", "mb"])]
+        total_format: Option<String>,
+        /// Единицы размеров файлов: gb или mb.
+        #[arg(long, value_parser = ["gb", "mb"])]
+        files_format: Option<String>,
     },
     /// Подключение к Яндекс.Диску: из какой страны и через какой IP виден трафик (VPN или напрямую).
     Connection,
@@ -214,8 +221,17 @@ async fn main() -> Result<()> {
             client.remove_task(&task_id).await?;
             println!("Удалено из списка: {task_id}");
         }
-        Cmd::Settings { default_dest, concurrency } => {
-            if default_dest.is_none() && concurrency.is_none() {
+        Cmd::Settings {
+            default_dest,
+            concurrency,
+            total_format,
+            files_format,
+        } => {
+            if default_dest.is_none()
+                && concurrency.is_none()
+                && total_format.is_none()
+                && files_format.is_none()
+            {
                 let s = client.get_settings().await?;
                 println!("одновременных загрузок: {}", s.settings.concurrency);
                 println!("проверять хэши: {}", if s.settings.verify_after_download { "да" } else { "нет" });
@@ -223,16 +239,33 @@ async fn main() -> Result<()> {
                 println!("сохранять корневую папку: {}", if s.settings.preserve_root_folder { "да" } else { "нет" });
                 println!("перезаписывать при выгрузке: {}", if s.settings.overwrite_uploads { "да" } else { "нет" });
                 println!("папка по умолчанию: {}", s.default_dest_dir.display());
+                println!("единицы общего счётчика: {}", s.settings.total_format.label());
+                println!("единицы размеров файлов: {}", s.settings.files_format.label());
             } else {
+                let parse_fmt = |v: &Option<String>| -> Result<Option<ByteFormat>, String> {
+                    match v.as_deref() {
+                        None => Ok(None),
+                        Some("gb") => Ok(Some(ByteFormat::Gb)),
+                        Some("mb") => Ok(Some(ByteFormat::Mb)),
+                        Some(other) => Err(format!("формат {other}: нужно gb или mb")),
+                    }
+                };
+                let total_format = parse_fmt(&total_format).map_err(|e| anyhow::anyhow!(e))?;
+                let files_format = parse_fmt(&files_format).map_err(|e| anyhow::anyhow!(e))?;
                 let s = client
                     .patch_settings(&SettingsPatch {
                         default_dest_dir: default_dest,
                         concurrency,
+                        total_format,
+                        files_format,
                         ..Default::default()
                     })
                     .await?;
-                println!("Сохранено. Папка по умолчанию: {}   загрузок: {}",
-                    s.default_dest_dir.display(), s.settings.concurrency);
+                println!("Сохранено. Папка по умолчанию: {}   загрузок: {}   счётчик: {}   файлы: {}",
+                    s.default_dest_dir.display(),
+                    s.settings.concurrency,
+                    s.settings.total_format.label(),
+                    s.settings.files_format.label());
             }
         }
         Cmd::Connection => {

@@ -112,6 +112,55 @@ impl AppPaths {
     }
 }
 
+/// Формат показа размеров: гигабайты или мегабайты (выбор в «Настройках»).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ByteFormat {
+    /// ГБ; значения меньше 1 ГБ показываются в МБ, чтобы не было «0.00 ГБ».
+    #[default]
+    Gb,
+    Mb,
+}
+
+impl ByteFormat {
+    /// Для общего счётчика прогресса (скачано / осталось / объём задачи).
+    pub fn format_counter(self, n: u64) -> String {
+        let gib = n as f64 / (1024.0 * 1024.0 * 1024.0);
+        match self {
+            ByteFormat::Gb if n >= 1024 * 1024 * 1024 => format!("{gib:.2} ГБ"),
+            _ => format!("{:.1} МБ", n as f64 / (1024.0 * 1024.0)),
+        }
+    }
+
+    /// Для размеров отдельных файлов.
+    pub fn format_size(self, n: u64) -> String {
+        let mib = n as f64 / (1024.0 * 1024.0);
+        let gib = mib / 1024.0;
+        match self {
+            ByteFormat::Gb if n >= 1024 * 1024 * 1024 => format!("{gib:.2} ГБ"),
+            ByteFormat::Gb if n >= 1024 * 1024 => format!("{mib:.1} МБ"),
+            _ if n >= 1024 * 1024 => format!("{mib:.1} МБ"),
+            _ if n >= 1024 => format!("{:.1} КБ", n as f64 / 1024.0),
+            _ => format!("{n} Б"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ByteFormat::Gb => "ГБ",
+            ByteFormat::Mb => "МБ",
+        }
+    }
+}
+
+pub fn default_total_format() -> ByteFormat {
+    ByteFormat::Mb
+}
+
+pub fn default_files_format() -> ByteFormat {
+    ByteFormat::Gb
+}
+
 /// Глобальные настройки (хранятся в таблице `settings`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
@@ -128,6 +177,12 @@ pub struct AppSettings {
     /// Папка скачивания по умолчанию; `None` — «Загрузки\yadirust».
     #[serde(default)]
     pub default_dest_dir: Option<PathBuf>,
+    /// Единицы общего счётчика прогресса (по умолчанию МБ — цифры заметнее).
+    #[serde(default = "default_total_format")]
+    pub total_format: ByteFormat,
+    /// Единицы размеров файлов в списке файлов (по умолчанию ГБ).
+    #[serde(default = "default_files_format")]
+    pub files_format: ByteFormat,
 }
 
 pub const DEFAULT_CONCURRENCY: usize = 16;
@@ -141,6 +196,8 @@ impl Default for AppSettings {
             preserve_root_folder: true,
             overwrite_uploads: false,
             default_dest_dir: None,
+            total_format: default_total_format(),
+            files_format: default_files_format(),
         }
     }
 }
@@ -165,6 +222,20 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_format_gb_and_mb() {
+        use ByteFormat::*;
+        let g: u64 = 3 * 1024 * 1024 * 1024;
+        assert_eq!(Gb.format_counter(g), "3.00 ГБ");
+        assert_eq!(Mb.format_counter(g), "3072.0 МБ");
+        assert_eq!(Gb.format_counter(500 * 1024 * 1024), "500.0 МБ");
+        assert_eq!(Gb.format_size(g), "3.00 ГБ");
+        assert_eq!(Mb.format_size(g), "3072.0 МБ");
+        assert_eq!(Mb.format_size(433 * 1024 * 1024), "433.0 МБ");
+        assert_eq!(Mb.format_size(86_527), "84.5 КБ");
+        assert_eq!(Mb.format_size(512), "512 Б");
+    }
 
     #[test]
     fn explicit_default_dir_wins_over_user_downloads() {

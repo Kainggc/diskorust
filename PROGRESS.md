@@ -1,5 +1,10 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — единицы измерения ГБ/МБ в настройках (сессия 8, доп. 4)
+- `yd-core`: `ByteFormat { Gb, Mb }` (`format_counter`, `format_size`, `label`), поля `AppSettings.total_format` (по умолчанию **mb**) и `AppSettings.files_format` (по умолчанию **gb**), `#[serde(default)]`; тест `byte_format_gb_and_mb`.
+- `yd-service`: `SettingsPatch.total_format/files_format`, `update_settings` применяет; API и MCP `yd_get_settings` отдают поля. CLI: `yd settings` печатает единицы, флаги `--total-format gb|mb`, `--files-format gb|mb`.
+- GUI «Настройки»: два переключателя ГБ/МБ — «Единицы общего счётчика» и «Единицы размеров файлов в списке» (активная — `.primary()`), сохраняются через `PATCH /api/v1/settings`.
+
 ## 28.12.2026 — прогресс в мегабайтах (сессия 8, доп. 3б)
 - Живые счётчики (строка под полосой, карточки «скачано»/«осталось», мета списка задач) переведены в МБ с десятыми — цифры заметно меняются на каждом тике обновления (4 Гц); объём задачи и размеры файлов оставлены в ГБ.
 
