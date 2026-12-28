@@ -16,6 +16,14 @@ fn file_key(task_id: &str, idx: u32) -> String {
     format!("{task_id}:{idx:010}")
 }
 
+/// Диапазон ключей файлов задачи в таблице `FILES`: `task_id:`..`task_id;`
+/// (`:` = 0x3A, `;` = 0x3B — верхняя граница исключительная). Позволяет читать
+/// и удалять файлы задачи через `range(..)`, не сканируя всю таблицу: важно
+/// для базы с сотнями тысяч файлов.
+fn task_file_bounds(task_id: &str) -> (String, String) {
+    (format!("{task_id}:"), format!("{task_id};"))
+}
+
 /// Локальное хранилище состояния (redb — ACID key-value на чистом Rust).
 ///
 /// Таблицы создаются при первом открытом write-транзакции в `init`.
@@ -131,19 +139,16 @@ impl Store {
     }
 
     pub fn delete_task(&self, id: &str) -> CoreResult<()> {
-        let prefix = format!("{id}:");
         let write_txn = self.db.begin_write()?;
         {
             let mut tasks = write_txn.open_table(TASKS)?;
             tasks.remove(id)?;
             let mut files = write_txn.open_table(FILES)?;
+            let (lo, hi) = task_file_bounds(id);
             let mut stale: Vec<String> = Vec::new();
-            for item in files.iter()? {
+            for item in files.range(lo.as_str()..hi.as_str())? {
                 let (k, _v) = item?;
-                let key = k.value();
-                if key.starts_with(&prefix) {
-                    stale.push(key.to_string());
-                }
+                stale.push(k.value().to_string());
             }
             for key in stale {
                 files.remove(key.as_str())?;
@@ -157,17 +162,14 @@ impl Store {
 
     /// Полностью заменить список файлов задачи.
     pub fn replace_files(&self, task_id: &str, files: &[FileEntry]) -> CoreResult<()> {
-        let prefix = format!("{task_id}:");
+        let (lo, hi) = task_file_bounds(task_id);
         let write_txn = self.db.begin_write()?;
         {
             let mut table = write_txn.open_table(FILES)?;
             let mut stale: Vec<String> = Vec::new();
-            for item in table.iter()? {
+            for item in table.range(lo.as_str()..hi.as_str())? {
                 let (k, _v) = item?;
-                let key = k.value();
-                if key.starts_with(&prefix) {
-                    stale.push(key.to_string());
-                }
+                stale.push(k.value().to_string());
             }
             for key in stale {
                 table.remove(key.as_str())?;
@@ -184,15 +186,13 @@ impl Store {
 
     /// Файлы задачи в порядке `idx`.
     pub fn list_files(&self, task_id: &str) -> CoreResult<Vec<FileEntry>> {
-        let prefix = format!("{task_id}:");
+        let (lo, hi) = task_file_bounds(task_id);
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(FILES)?;
         let mut files = Vec::new();
-        for item in table.iter()? {
-            let (k, v) = item?;
-            if k.value().starts_with(&prefix) {
-                files.push(serde_json::from_slice::<FileEntry>(v.value())?);
-            }
+        for item in table.range(lo.as_str()..hi.as_str())? {
+            let (_k, v) = item?;
+            files.push(serde_json::from_slice::<FileEntry>(v.value())?);
         }
         files.sort_by_key(|f| f.idx);
         Ok(files)
@@ -219,17 +219,14 @@ impl Store {
 
     /// Удалить все файлы задачи (перед повторной записью списка при сканировании).
     pub fn clear_files(&self, task_id: &str) -> CoreResult<()> {
-        let prefix = format!("{task_id}:");
+        let (lo, hi) = task_file_bounds(task_id);
         let write_txn = self.db.begin_write()?;
         {
             let mut table = write_txn.open_table(FILES)?;
             let mut stale: Vec<String> = Vec::new();
-            for item in table.iter()? {
+            for item in table.range(lo.as_str()..hi.as_str())? {
                 let (k, _v) = item?;
-                let key = k.value();
-                if key.starts_with(&prefix) {
-                    stale.push(key.to_string());
-                }
+                stale.push(k.value().to_string());
             }
             for key in stale {
                 table.remove(key.as_str())?;
@@ -324,6 +321,32 @@ mod tests {
         store.upsert_task(&sample_task("new", 2)).unwrap();
         let ids: Vec<_> = store.list_tasks().unwrap().into_iter().map(|t| t.id).collect();
         assert_eq!(ids, vec!["new".to_string(), "old".to_string()]);
+    }
+
+    #[test]
+    fn files_of_other_tasks_are_not_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("state.db")).unwrap();
+        // Соседние id, где ключи пересекаются лексикографически: t1 / t10 / t1x.
+        for id in ["t1", "t10", "t1x"] {
+            store.upsert_task(&sample_task(id, 1)).unwrap();
+            store
+                .replace_files(id, &[sample_file(id, 0), sample_file(id, 1)])
+                .unwrap();
+        }
+        store.replace_files("t1", &[sample_file("t1", 5)]).unwrap();
+        let idx: Vec<u32> = store.list_files("t1").unwrap().iter().map(|f| f.idx).collect();
+        assert_eq!(idx, vec![5]);
+        assert_eq!(store.list_files("t10").unwrap().len(), 2);
+        assert_eq!(store.list_files("t1x").unwrap().len(), 2);
+
+        store.clear_files("t1").unwrap();
+        assert!(store.list_files("t1").unwrap().is_empty());
+        assert_eq!(store.list_files("t10").unwrap().len(), 2);
+
+        store.delete_task("t10").unwrap();
+        assert!(store.list_files("t10").unwrap().is_empty());
+        assert_eq!(store.list_files("t1x").unwrap().len(), 2);
     }
 
     #[test]

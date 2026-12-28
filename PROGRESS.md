@@ -1,5 +1,9 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — аудит: диапазонный доступ к файлам задачи в redb вместо скана всей таблицы (сессия 8, доп. 65)
+- `yd-core/src/store.rs`: `task_file_bounds(task_id)` → `("task_id:", "task_id;")` (`:`=0x3A, `;`=0x3B — эксклюзивная верхняя граница); `list_files`, `replace_files`, `clear_files`, `delete_task` читают/удаляют ключи `FILES` через `table.range(lo..hi)` вместо `table.iter()` + `starts_with` — стоимость чтения файлов задачи больше не зависит от размера всей базы (важно для сотен тысяч файлов). Соседние id (`t1`/`t10`/`t1x`) не задеваются.
+- Тест `files_of_other_tasks_are_not_touched` (yd-core: 11 тестов); движок/сервис зелёные (yd-engine 8+14+5+5, yd-service 3+6). GUI/CLI/MCP пересобраны, GUI перезапущен (PID 56328, 0.9.0). Версия не менялась.
+
 ## 28.12.2026 — аудит: убрано блокирующее чтение redb с UI-потока GUI (сессия 8, доп. 64)
 - Добавлен фоновый поток снимков `snapshot_loop` (`std::thread` + канал-будильник `snap_tx`, таймаут 250 мс): читает `AppService::list_tasks`, `task_detail(выбранной)` и флаги для ПКМ-меню, кладёт `UiSnapshot { tasks, selected, detail, flags }` в `snap_slot`; `selected_shared` — выбор, обновляется из UI (`sync_selected_and_wake`). Флаги `has_done`/`can_resume` для Completed-скачиваний считаются там же и кэшируются по `(done_files, total_files)`.
 - `Root::refresh()` больше не вызывает `list_tasks()`/`task_detail()` — только забирает готовый снимок из `snap_slot` (и применяет detail, если `snap.selected == self.selected`). `select()`: `detail = None`, будит поток и делает ранний `refresh` через 30 мс; `act()` будит поток снимков после действий; `render_detail` при выбранной задаче без детали показывает «Загрузка…».
