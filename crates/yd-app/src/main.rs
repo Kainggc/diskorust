@@ -64,12 +64,125 @@ fn task_status_text(s: TaskStatus) -> &'static str {
     }
 }
 
-fn task_status_color(s: TaskStatus) -> Hsla {
+/// Цвета интерфейса из утверждённого макета C: светлая — Fluent-серый +
+/// индиго (#5b5ce6), тёмная — цвета варианта B (#141518 / #ffdb4d / #37b26c).
+#[derive(Clone, Copy)]
+struct Pal {
+    window: Hsla,
+    panel: Hsla,
+    detail: Hsla,
+    border: Hsla,
+    border_soft: Hsla,
+    text: Hsla,
+    muted: Hsla,
+    card: Hsla,
+    card_border: Hsla,
+    accent: Hsla,
+    accent_fg: Hsla,
+    ok: Hsla,
+    err: Hsla,
+    warn: Hsla,
+    run: Hsla,
+    input_bg: Hsla,
+}
+
+fn hx(v: u32) -> Hsla {
+    rgb(v).into()
+}
+
+fn palette(dark: bool) -> Pal {
+    if dark {
+        Pal {
+            window: hx(0x141518),
+            panel: hx(0x181a1e),
+            detail: hx(0x141518),
+            border: hx(0x26282e),
+            border_soft: hx(0x23262c),
+            text: hx(0xe6e7ea),
+            muted: hx(0x868c98),
+            card: hx(0x1b1d22),
+            card_border: hx(0x282b32),
+            accent: hx(0xffdb4d),
+            accent_fg: hx(0x16171a),
+            ok: hx(0x37b26c),
+            err: hx(0xe5484d),
+            warn: hx(0xe0b23c),
+            run: hx(0xffdb4d),
+            input_bg: hx(0x1d2025),
+        }
+    } else {
+        Pal {
+            window: hx(0xeef0f5),
+            panel: hx(0xf7f8fb),
+            detail: hx(0xffffff),
+            border: hx(0xe1e5ec),
+            border_soft: hx(0xeef0f5),
+            text: hx(0x1a1c20),
+            muted: hx(0x737987),
+            card: hx(0xf7f8fb),
+            card_border: hx(0xe6e9f0),
+            accent: hx(0x5b5ce6),
+            accent_fg: hx(0xffffff),
+            ok: hx(0x1a9b54),
+            err: hx(0xd6453a),
+            warn: hx(0xc79a2b),
+            run: hx(0x5b5ce6),
+            input_bg: hx(0xffffff),
+        }
+    }
+}
+
+/// Перенести палитру макета в глобальную тему gpui-component (кнопки, поля,
+/// чекбоксы, прогресс наследуют акцент и цвета из `Pal`).
+fn override_palette(cx: &mut App, dark: bool) {
+    let p = palette(dark);
+    let t = Theme::global_mut(cx);
+    let c = &mut t.colors;
+    c.background = p.window;
+    c.foreground = p.text;
+    c.border = p.border;
+    c.muted = p.card;
+    c.muted_foreground = p.muted;
+    c.secondary = p.card;
+    c.secondary_foreground = p.text;
+    c.primary = p.accent;
+    c.primary_foreground = p.accent_fg;
+    c.primary_hover = p.accent;
+    c.primary_active = p.accent;
+    c.ring = p.accent;
+    c.input = p.input_bg;
+    c.title_bar = p.panel;
+    c.sidebar = p.panel;
+    c.sidebar_border = p.border;
+    c.progress_bar = p.accent;
+    c.danger = p.err;
+    c.button = p.card;
+    c.button_hover = p.card;
+    c.button_active = p.card;
+    c.button_foreground = p.text;
+    c.button_primary = p.accent;
+    c.button_primary_hover = p.accent;
+    c.button_primary_active = p.accent;
+    c.button_primary_foreground = p.accent_fg;
+    c.list_hover = p.card;
+    c.list_even = p.panel;
+}
+
+fn apply_theme(cx: &mut App, dark: bool) {
+    Theme::change(
+        if dark { ThemeMode::Dark } else { ThemeMode::Light },
+        None,
+        cx,
+    );
+    override_palette(cx, dark);
+}
+
+fn task_status_color(s: TaskStatus, p: Pal) -> Hsla {
     match s {
-        TaskStatus::Completed => rgb(0x37b26c).into(),
-        TaskStatus::Failed => rgb(0xe5484d).into(),
-        TaskStatus::Paused | TaskStatus::Canceled => rgb(0x8b93a5).into(),
-        _ => rgb(0x5b7cfa).into(),
+        TaskStatus::Completed => p.ok,
+        TaskStatus::Failed => p.err,
+        TaskStatus::Paused | TaskStatus::Canceled => p.warn,
+        _ => p.run,
     }
 }
 
@@ -86,12 +199,29 @@ fn file_status_text(s: FileStatus) -> &'static str {
     }
 }
 
-fn file_status_color(s: FileStatus) -> Hsla {
+fn file_status_color(s: FileStatus, p: Pal) -> Hsla {
     match s {
-        FileStatus::Done => rgb(0x37b26c).into(),
-        FileStatus::Failed => rgb(0xe5484d).into(),
-        FileStatus::Paused => rgb(0x8b93a5).into(),
-        _ => rgb(0x5b7cfa).into(),
+        FileStatus::Done => p.ok,
+        FileStatus::Failed => p.err,
+        FileStatus::Paused | FileStatus::Pending | FileStatus::Skipped => p.muted,
+        _ => p.run,
+    }
+}
+
+/// Короткая подпись источника задачи: ссылка без схемы.
+fn source_short(url: &str) -> String {
+    let s = url.trim();
+    let s = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .unwrap_or(s);
+    s.trim_end_matches('/').to_string()
+}
+
+fn task_url(t: &Task) -> String {
+    match &t.source {
+        yd_core::TaskSource::PublicLink { url, .. } => url.clone(),
+        _ => String::new(),
     }
 }
 
@@ -365,6 +495,8 @@ impl Root {
 
     fn set_theme(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
         Theme::change(mode, Some(window), cx);
+        // Theme::change сбрасывает цвета к встроенной теме — возвращаем палитру макета.
+        override_palette(cx, mode.is_dark());
         cx.notify();
     }
 
@@ -440,7 +572,8 @@ impl Root {
     // ---------- Отрисовка ----------
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = Theme::global(cx).colors;
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
         let conn_text = match self.conn.lock().unwrap().as_ref() {
             None => "Подключение к ЯД: проверка…".to_string(),
             Some(Ok(c)) => {
@@ -465,24 +598,49 @@ impl Root {
             .gap_3()
             .px_4()
             .h(px(56.))
-            .bg(colors.title_bar)
+            .bg(pal.panel)
             .border_b_1()
-            .border_color(colors.border)
+            .border_color(pal.border)
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child("Yadirust"),
+                            .w(px(28.))
+                            .h(px(28.))
+                            .rounded(px(8.))
+                            .bg(pal.accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(pal.accent_fg)
+                                    .child("Y"),
+                            ),
                     )
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(colors.muted_foreground)
-                            .child("публичные ссылки: Яндекс.Диск и Облако Mail.ru"),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(pal.text)
+                                    .child("Yadirust"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("публичные ссылки: Яндекс.Диск и Облако Mail.ru"),
+                            ),
                     ),
             )
             .child(div().flex_1())
@@ -490,10 +648,14 @@ impl Root {
                 div()
                     .id("conn")
                     .cursor_pointer()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(8.))
                     .text_xs()
-                    .text_color(colors.muted_foreground)
+                    .text_color(pal.muted)
                     .max_w(px(640.))
                     .truncate()
+                    .hover(|s| s.text_color(pal.text))
                     .child(conn_text)
                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                         this.request_connection();
@@ -510,6 +672,7 @@ impl Root {
             )
             .child(
                 Button::new("settings")
+                    .ghost()
                     .label("Настройки")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.open_settings(window, cx)
@@ -519,7 +682,7 @@ impl Root {
     }
 
     fn render_add_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = Theme::global(cx).colors;
+        let pal = palette(Theme::global(cx).mode.is_dark());
         let mut row = div()
             .flex()
             .flex_row()
@@ -547,7 +710,7 @@ impl Root {
                             .min_w_0()
                             .truncate()
                             .text_xs()
-                            .text_color(colors.muted_foreground)
+                            .text_color(pal.muted)
                             .child(format!("→ {}", d.display())),
                     )
                     .child(
@@ -585,13 +748,11 @@ impl Root {
             .gap_1()
             .px_4()
             .py_3()
-            .border_b_1()
-            .border_color(colors.border)
             .child(row)
             .child(
                 div()
                     .text_xs()
-                    .text_color(colors.muted_foreground)
+                    .text_color(pal.muted)
                     .child(format!(
                         "Куда скачивать: по умолчанию — {} (сменить — в «Настройках»). \
                          Кнопка «Выбрать папку…» — скачать эту загрузку в другую папку (не по умолчанию).",
@@ -602,16 +763,21 @@ impl Root {
     }
 
     fn render_banner(&self, text: String, cx: &mut Context<Self>) -> AnyElement {
-        let colors = Theme::global(cx).colors;
+        let pal = palette(Theme::global(cx).mode.is_dark());
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap_3()
-            .px_4()
+            .mx_4()
+            .mb_2()
+            .px_3()
             .py_2()
-            .bg(colors.secondary)
-            .child(div().flex_1().text_sm().child(text))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(pal.card_border)
+            .bg(pal.card)
+            .child(div().flex_1().text_sm().text_color(pal.text).child(text))
             .child(
                 Button::new("banner-close")
                     .ghost()
@@ -625,7 +791,7 @@ impl Root {
     }
 
     fn render_master(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = Theme::global(cx).colors;
+        let pal = palette(Theme::global(cx).mode.is_dark());
         let mut list = div()
             .id("task-list")
             .flex()
@@ -636,7 +802,7 @@ impl Root {
             list = list.child(
                 div()
                     .p_4()
-                    .text_color(colors.muted_foreground)
+                    .text_color(pal.muted)
                     .child("Задач пока нет. Вставьте ссылку выше и нажмите «Скачать»."),
             );
         }
@@ -645,60 +811,73 @@ impl Root {
             let selected = self.selected.as_deref() == Some(t.id.as_str());
             let pct = (t.progress_fraction() * 100.0) as f32;
             let status = t.status;
-            let row_bg = if selected {
-                colors.secondary
-            } else {
-                colors.background
-            };
+            let sc = task_status_color(status, pal);
             let click = cx.listener(move |this, _: &ClickEvent, _w, cx| this.select(id.clone(), cx));
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("task-row-{i}")))
-                    .cursor_pointer()
-                    .p_3()
-                    .rounded(px(8.))
-                    .bg(row_bg)
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .on_click(click)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .whitespace_nowrap()
-                                    .text_color(task_status_color(status))
-                                    .child(task_status_text(status)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(t.dest_dir.display().to_string()),
-                            ),
-                    )
-                    .child(Progress::new(SharedString::from(format!("p-{i}"))).value(pct))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(colors.muted_foreground)
-                            .child(format!(
-                                "{} / {} · {} / {} · {}%",
-                                t.done_files,
-                                t.total_files,
-                                human_bytes(t.done_bytes),
-                                human_bytes(t.total_bytes),
-                                pct as i32
-                            )),
-                    ),
-            );
+            let mut row = div()
+                .id(SharedString::from(format!("task-row-{i}")))
+                .cursor_pointer()
+                .p_2()
+                .rounded(px(9.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .hover(|s| s.bg(pal.card))
+                .on_click(click)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .whitespace_nowrap()
+                                .text_color(sc)
+                                .child(task_status_text(status)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text)
+                                .child(source_short(&task_url(t))),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.muted)
+                                .child(format!("{}%", pct as i32)),
+                        ),
+                )
+                .child(
+                    Progress::new(SharedString::from(format!("p-{i}")))
+                        .value(pct)
+                        .color(sc),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.muted)
+                        .truncate()
+                        .child(format!(
+                            "{} / {} файлов · {} / {}",
+                            t.done_files,
+                            t.total_files,
+                            human_bytes(t.done_bytes),
+                            human_bytes(t.total_bytes)
+                        )),
+                );
+            row = if selected {
+                row.bg(pal.detail).border_1().border_color(pal.border)
+            } else {
+                row.bg(pal.panel)
+            };
+            list = list.child(row);
         }
         div()
             .w_full()
@@ -707,16 +886,18 @@ impl Root {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .bg(pal.panel)
             .child(
                 div()
                     .px_4()
                     .pt_3()
                     .pb_2()
                     .text_xs()
-                    .text_color(colors.muted_foreground)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.muted)
                     .child(format!("ЗАДАЧИ · {}", self.tasks.len())),
             )
-            .child(div().flex_1().min_h_0().px_2().child(list))
+            .child(div().flex_1().min_h_0().px_2().pb_2().child(list))
             .into_any_element()
     }
 
@@ -802,7 +983,7 @@ impl Root {
     }
 
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = Theme::global(cx).colors;
+        let pal = palette(Theme::global(cx).mode.is_dark());
         let Some(detail) = &self.detail else {
             return div()
                 .w_full()
@@ -810,9 +991,10 @@ impl Root {
                 .flex()
                 .items_center()
                 .justify_center()
+                .bg(pal.detail)
                 .child(
                     div()
-                        .text_color(colors.muted_foreground)
+                        .text_color(pal.muted)
                         .child("Выберите задачу слева или добавьте новую ссылку."),
                 )
                 .into_any_element();
@@ -820,6 +1002,8 @@ impl Root {
         let t = &detail.task;
         let pct = (t.progress_fraction() * 100.0) as f32;
         let status = t.status;
+        let sc = task_status_color(status, pal);
+        let remaining = t.total_bytes.saturating_sub(t.done_bytes);
 
         let mut col = div()
             .w_full()
@@ -830,119 +1014,203 @@ impl Root {
             .gap_2()
             .p_4()
             .overflow_hidden()
+            .bg(pal.detail)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(pal.text)
+                                            .child(format!("Задача {}", short_id(&t.id))),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(sc)
+                                            .child(task_status_text(status)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .truncate()
+                                    .child(format!(
+                                        "{} · {} файлов · {}",
+                                        source_short(&task_url(t)),
+                                        t.total_files,
+                                        human_bytes(t.total_bytes)
+                                    )),
+                            ),
+                    ),
+            )
+            .child(Progress::new("detail-progress").value(pct).color(sc))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_2()
                     .child(
                         div()
-                            .text_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .child(format!("Задача {}", short_id(&t.id))),
+                            .flex_1()
+                            .text_sm()
+                            .text_color(pal.muted)
+                            .child(format!("Файлов: {} из {}", t.done_files, t.total_files)),
                     )
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(task_status_color(status))
-                            .child(task_status_text(status)),
+                            .text_color(pal.muted)
+                            .child(format!(
+                                "{}% · {} из {}",
+                                pct as i32,
+                                human_bytes(t.done_bytes),
+                                human_bytes(t.total_bytes)
+                            )),
                     ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(colors.muted_foreground)
-                    .truncate()
-                    .child(format!("Папка: {}", t.dest_dir.display())),
-            )
-            .child(Progress::new("detail-progress").value(pct))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(colors.muted_foreground)
-                    .child(format!(
-                        "Файлов: {} из {} · {} из {} · {}%",
-                        t.done_files,
-                        t.total_files,
-                        human_bytes(t.done_bytes),
-                        human_bytes(t.total_bytes),
-                        pct as i32
-                    )),
             );
+
+        // Карточки-статистика как в макете C.
+        let stat = |value: String, label: &str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .flex_1()
+                .min_w_0()
+                .bg(pal.card)
+                .border_1()
+                .border_color(pal.card_border)
+                .rounded(px(10.))
+                .px_3()
+                .py_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .truncate()
+                        .child(value),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.muted)
+                        .whitespace_nowrap()
+                        .child(label.to_string()),
+                )
+        };
+        col = col.child(
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .child(stat(human_bytes(t.done_bytes), "скачано"))
+                .child(stat(human_bytes(remaining), "осталось"))
+                .child(stat(
+                    format!("{} из {}", t.done_files, t.total_files),
+                    "файлов",
+                ))
+                .child(stat(t.dest_dir.display().to_string(), "папка")),
+        );
         if let Some(e) = &t.error {
-            col = col.child(div().text_sm().text_color(rgb(0xe5484d)).child(e.clone()));
+            col = col.child(div().text_sm().text_color(pal.err).child(e.clone()));
         }
         col = col.child(self.render_actions(status, &t.id, cx));
 
-        let mut files_el = div()
+        // Файлы: карточка со строками (путь моноширинный, размер, статус).
+        let mut rows = div()
             .id("files")
             .flex()
             .flex_col()
-            .gap_1()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
         if detail.files.is_empty() {
-            files_el = files_el.child(
+            rows = rows.child(
                 div()
-                    .text_color(colors.muted_foreground)
+                    .px_3()
+                    .py_3()
+                    .text_color(pal.muted)
                     .child("Список файлов ещё не получен (идёт обход ссылки)."),
             );
         }
         let shown = detail.files.len().min(400);
         for f in detail.files.iter().take(shown) {
-            files_el = files_el.child(
+            rows = rows.child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .py_1()
-                    .child(
-                        div()
-                            .w(px(96.))
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .text_color(file_status_color(f.status))
-                            .child(file_status_text(f.status)),
-                    )
+                    .px_3()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(pal.border_soft)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
+                            .font_family("Consolas")
+                            .text_xs()
+                            .text_color(pal.text)
                             .child(f.local_rel.display().to_string()),
                     )
                     .child(
                         div()
-                            .whitespace_nowrap()
+                            .w(px(92.))
+                            .flex()
+                            .justify_end()
                             .text_xs()
-                            .text_color(colors.muted_foreground)
-                            .child(format!(
-                                "{} / {}",
-                                human_bytes(f.bytes_done),
-                                human_bytes(f.size)
-                            )),
+                            .text_color(pal.muted)
+                            .child(human_bytes(f.size)),
+                    )
+                    .child(
+                        div()
+                            .w(px(96.))
+                            .flex()
+                            .justify_end()
+                            .text_xs()
+                            .text_color(file_status_color(f.status, pal))
+                            .child(file_status_text(f.status)),
                     ),
             );
             if let Some(e) = &f.error {
-                files_el = files_el.child(
+                rows = rows.child(
                     div()
-                        .pl(px(104.))
+                        .px_3()
+                        .pb_1()
                         .text_xs()
-                        .text_color(rgb(0xe5484d))
+                        .text_color(pal.err)
                         .child(e.clone()),
                 );
             }
         }
         if detail.files.len() > shown {
-            files_el = files_el.child(
+            rows = rows.child(
                 div()
-                    .pt_2()
+                    .px_3()
+                    .py_2()
                     .text_xs()
-                    .text_color(colors.muted_foreground)
+                    .text_color(pal.muted)
                     .child(format!(
                         "…и ещё {} файлов (показаны первые {shown})",
                         detail.files.len() - shown
@@ -951,17 +1219,31 @@ impl Root {
         }
         col.child(
             div()
+                .pt_1()
                 .text_xs()
-                .text_color(colors.muted_foreground)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.muted)
                 .child(format!("ФАЙЛЫ · {}", detail.files.len())),
         )
-        .child(files_el)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .border_1()
+                .border_color(pal.card_border)
+                .rounded(px(10.))
+                .child(rows),
+        )
         .into_any_element()
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = Theme::global(cx).colors;
         let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
+        let panel_bg = if dark { pal.card } else { pal.detail };
         // Секция «Аккаунт Яндекс.Диска».
         let account_section = if self.account_connected {
             let login = self
@@ -987,7 +1269,7 @@ impl Root {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(colors.muted_foreground)
+                        .text_color(pal.muted)
                         .child("Аккаунт Яндекс.Диска"),
                 )
                 .child(
@@ -1019,11 +1301,11 @@ impl Root {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(colors.muted_foreground)
+                        .text_color(pal.muted)
                         .child("Аккаунт Яндекс.Диска"),
                 );
             if let Some(e) = &self.account_err {
-                col = col.child(div().text_xs().text_color(rgb(0xe5484d)).child(e.clone()));
+                col = col.child(div().text_xs().text_color(pal.err).child(e.clone()));
             }
             col = col.child(
                 div()
@@ -1053,7 +1335,7 @@ impl Root {
                                 .flex_1()
                                 .min_w_0()
                                 .text_xs()
-                                .text_color(rgb(0xd99a1c))
+                                .text_color(pal.warn)
                                 .child("В Windows сохранён токен, но аккаунт сейчас не подключён."),
                         )
                         .child(
@@ -1068,7 +1350,7 @@ impl Root {
             col.child(
                 div()
                     .text_xs()
-                    .text_color(colors.muted_foreground)
+                    .text_color(pal.muted)
                     .child("Не подключено. Нужен OAuth-токен с правом «Доступ к Диску» (oauth.yandex.ru); хранится в диспетчере учётных данных Windows."),
             )
         };
@@ -1090,11 +1372,11 @@ impl Root {
                     .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
                     .w(px(560.))
                     .max_w(relative(0.9))
-                    .bg(colors.background)
-                    .text_color(colors.foreground)
+                    .bg(panel_bg)
+                    .text_color(pal.text)
                     .rounded(px(12.))
                     .border_1()
-                    .border_color(colors.border)
+                    .border_color(pal.border)
                     .p_4()
                     .flex()
                     .flex_col()
@@ -1123,7 +1405,7 @@ impl Root {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(colors.muted_foreground)
+                                    .text_color(pal.muted)
                                     .child("Тема оформления"),
                             )
                             .child(
@@ -1149,7 +1431,7 @@ impl Root {
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(colors.muted_foreground)
+                                            .text_color(pal.muted)
                                             .child(format!(
                                                 "сейчас: {}",
                                                 if dark { "тёмная" } else { "светлая" }
@@ -1165,7 +1447,7 @@ impl Root {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(colors.muted_foreground)
+                                    .text_color(pal.muted)
                                     .child("Папка скачивания по умолчанию"),
                             )
                             .child(
@@ -1200,7 +1482,7 @@ impl Root {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(colors.muted_foreground)
+                                    .text_color(pal.muted)
                                     .child(format!("Сейчас: {}", self.default_dir.display())),
                             ),
                     )
@@ -1212,14 +1494,14 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = Theme::global(cx).colors;
+        let pal = palette(Theme::global(cx).mode.is_dark());
         let mut root = div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(colors.background)
-            .text_color(colors.foreground)
+            .bg(pal.window)
+            .text_color(pal.text)
             .text_sm()
             .child(self.render_header(cx))
             .child(self.render_add_bar(cx));
@@ -1291,6 +1573,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            apply_theme(cx, false);
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Yadirust".into()),
