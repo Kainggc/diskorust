@@ -511,53 +511,53 @@ struct UiSnapshot {
     flags: HashMap<String, TaskFlags>,
 }
 
+/// Размер окна файлов, которое GUI запрашивает у детали задачи (первая
+/// порция). Больше — по кнопке «Показать ещё» (+400, не больше 4000).
+const DETAIL_WINDOW: u32 = 400;
+const DETAIL_WINDOW_MAX: u32 = 4000;
+
 /// Фоновый поток снимков: раз в 250 мс (или по будильнику) читает redb/движок —
-/// список задач, файлы выбранной задачи, флаги для меню — и кладёт готовый
-/// снимок в слот. UI-поток только забирает снимок; диск в UI-потоке не читается.
+/// список задач и ОКНО файлов выбранной задачи (а не весь список) — и кладёт
+/// готовый снимок в слот. UI-поток только забирает снимок; диск не читает.
 fn snapshot_loop(
     svc: Arc<AppService>,
     selected_shared: Arc<Mutex<Option<String>>>,
+    window_shared: Arc<Mutex<u32>>,
     slot: Arc<Mutex<Option<UiSnapshot>>>,
     rx: std::sync::mpsc::Receiver<()>,
 ) {
-    // Флаги завершённых задач кэшируются, пока не изменились счётчики файлов.
-    let mut cache: HashMap<String, ((u64, u64), TaskFlags)> = HashMap::new();
     loop {
         let _ = rx.recv_timeout(Duration::from_millis(250));
         let selected = selected_shared
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let window = *window_shared.lock().unwrap_or_else(|e| e.into_inner());
         let tasks = svc.list_tasks().unwrap_or_default();
+        // Только окно `0..window`: для 100-тысячной задачи читается и
+        // разбирается 400 записей, а не весь список.
         let detail = selected
             .as_ref()
-            .and_then(|id| svc.task_detail(id, false).ok());
+            .and_then(|id| svc.task_detail_page(id, false, 0, window).ok());
+        // Флаги для ПКМ-меню — O(1) по счётчикам задачи (пропущенные не
+        // входят ни в total_files, ни в done_files):
+        //   has_done   — есть готовые файлы;
+        //   can_resume — у завершённой задачи есть неготовые (после возврата
+        //                файла из «не скачивать» done_files < total_files).
         let mut flags = HashMap::new();
-        let mut next_cache = HashMap::new();
         for t in &tasks {
-            if t.kind == TaskKind::Upload || t.status != TaskStatus::Completed {
+            if t.kind == TaskKind::Upload {
                 continue;
             }
-            let key = (t.done_files, t.total_files);
-            let f = match cache.get(&t.id) {
-                Some((k, f)) if *k == key => *f,
-                _ => match svc.task_detail(&t.id, false) {
-                    Ok(d) => TaskFlags {
-                        has_done: d.files.iter().any(|x| x.status == FileStatus::Done),
-                        can_resume: d.files.iter().any(|x| {
-                            matches!(
-                                x.status,
-                                FileStatus::Pending | FileStatus::Paused | FileStatus::Failed
-                            )
-                        }),
-                    },
-                    Err(_) => TaskFlags::default(),
+            flags.insert(
+                t.id.clone(),
+                TaskFlags {
+                    has_done: t.done_files > 0,
+                    can_resume: t.status == TaskStatus::Completed
+                        && t.done_files < t.total_files,
                 },
-            };
-            next_cache.insert(t.id.clone(), (key, f));
-            flags.insert(t.id.clone(), f);
+            );
         }
-        cache = next_cache;
         *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(UiSnapshot {
             tasks,
             selected,
@@ -693,6 +693,12 @@ struct Root {
     snap_tx: std::sync::mpsc::Sender<()>,
     /// Флаги задач для ПКМ-меню (из снимка).
     task_flags: HashMap<String, TaskFlags>,
+    /// Сколько файлов выбранной задачи запрашивать у детали (окно).
+    detail_window: u32,
+    /// Окно детали, которое использует фоновый поток снимков.
+    window_shared: Arc<Mutex<u32>>,
+    /// Задачи, для которых уже запускалась разовая починка счётчиков пропущенных.
+    skip_checked: HashSet<String>,
 }
 
 impl Root {
@@ -755,6 +761,7 @@ impl Root {
         oauth_secret_input.update(cx, |st, cx| st.set_value(oauth_secret_val, window, cx));
         let resizable_state = cx.new(|_| ResizableState::default());
         let selected_shared: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let window_shared: Arc<Mutex<u32>> = Arc::new(Mutex::new(DETAIL_WINDOW));
         let snap_slot: Arc<Mutex<Option<UiSnapshot>>> = Arc::new(Mutex::new(None));
         let (snap_tx, snap_rx) = std::sync::mpsc::channel::<()>();
 
@@ -830,14 +837,18 @@ impl Root {
             snap_slot,
             snap_tx,
             task_flags: HashMap::new(),
+            detail_window: DETAIL_WINDOW,
+            window_shared,
+            skip_checked: HashSet::new(),
         };
         // Фоновый поток снимков: redb (задачи, файлы выбранной задачи) читается
         // вне UI-потока; UI раз в тик забирает готовый снимок.
         {
             let svc_w = root.svc.clone();
             let sel_w = root.selected_shared.clone();
+            let win_w = root.window_shared.clone();
             let slot_w = root.snap_slot.clone();
-            std::thread::spawn(move || snapshot_loop(svc_w, sel_w, slot_w, snap_rx));
+            std::thread::spawn(move || snapshot_loop(svc_w, sel_w, win_w, slot_w, snap_rx));
         }
         let _ = root.snap_tx.send(());
         root.refresh();
@@ -997,6 +1008,25 @@ impl Root {
                 // Задачу удалили — снимаем выбор.
                 self.selected = None;
                 self.sync_selected_and_wake();
+            }
+        }
+        // Разовая починка счётчиков пропущенных у задач, сохранённых до их
+        // появления (в фоне, не в UI-потоке): обновлённую задачу подхватит снимок.
+        for t in &self.tasks {
+            if t.kind == TaskKind::Upload
+                || t.status.is_active()
+                || matches!(t.status, TaskStatus::Queued | TaskStatus::Scanning)
+            {
+                continue;
+            }
+            if self.skip_checked.insert(t.id.clone()) {
+                let svc = self.svc.clone();
+                let tid = t.id.clone();
+                let tx = self.snap_tx.clone();
+                self.rt.spawn_blocking(move || {
+                    let _ = svc.repair_skipped_counters(&tid);
+                    let _ = tx.send(());
+                });
             }
         }
         self.update_speed();
@@ -1293,6 +1323,12 @@ impl Root {
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = Some(id);
         self.detail = None;
+        // Новая задача — снова показываем первое окно файлов.
+        self.detail_window = DETAIL_WINDOW;
+        *self
+            .window_shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = DETAIL_WINDOW;
         self.sync_selected_and_wake();
         // Применить снимок выбранной задачи, не дожидаясь тика 250 мс.
         cx.spawn(async move |this, cx| {
@@ -1497,6 +1533,35 @@ impl Root {
                 ));
             }
         });
+        cx.notify();
+    }
+
+    /// Показать больше файлов выбранной задачи: окно детали +400 (до 4000).
+    fn more_files(&mut self, cx: &mut Context<Self>) {
+        let n = (self.detail_window + DETAIL_WINDOW).min(DETAIL_WINDOW_MAX);
+        self.detail_window = n;
+        *self
+            .window_shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = n;
+        let _ = self.snap_tx.send(());
+        cx.notify();
+    }
+
+    /// Кнопка «Все» в панели «Скачивать: …» — вернуть к скачиванию все
+    /// пропущенные файлы задачи (индексы ищет движок, не окно детали).
+    fn unskip_all(&mut self, id: String, cx: &mut Context<Self>) {
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = svc.unskip_all_files(&id) {
+                pending
+                    .lock()
+                    .unwrap()
+                    .push(format!("Ошибка: не удалось вернуть файлы: {e}"));
+            }
+        });
+        let _ = self.snap_tx.send(());
         cx.notify();
     }
 
@@ -3061,58 +3126,47 @@ impl Root {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
-        let shown = detail.files.len().min(400);
+        // Окно файлов (до `DETAIL_WINDOW`, дальше — «Показать ещё»): в detail.files
+        // уже только окно, а не весь список задачи.
+        let shown = detail.files.len();
         let root = common_root(&detail.files, shown);
-        // Пропущенные файлы: показываем строку «Скачивать: …» и кнопку «Все».
-        if !is_upload && !detail.files.is_empty() {
-            let live = detail
-                .files
-                .iter()
-                .filter(|f| f.status != FileStatus::Skipped)
-                .count();
-            let live_bytes: u64 = detail
-                .files
-                .iter()
-                .filter(|f| f.status != FileStatus::Skipped)
-                .map(|f| f.size)
-                .sum();
-            let to_unskip: Vec<u32> = detail
-                .files
-                .iter()
-                .filter(|f| f.status == FileStatus::Skipped)
-                .map(|f| f.idx)
-                .collect();
-            if !to_unskip.is_empty() {
-                let tid_all = t.id.clone();
-                col = col.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .mb_2()
-                        .text_xs()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.text)
-                                .child(format!(
-                                    "Скачивать: {} из {} файлов · {}",
-                                    live,
-                                    detail.files.len(),
-                                    ff.format_size(live_bytes)
-                                )),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            Button::new("files-all")
-                                .label("Все")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                    this.set_files_skipped(tid_all.clone(), to_unskip.clone(), false, cx);
-                                })),
-                        ),
-                );
-            }
+        // Пропущенные файлы: панель «Скачивать: …» с кнопкой «Все». Счётчики —
+        // из задачи (пропущенные не входят в total_files/total_bytes), поэтому
+        // панель верна и при окне файлов; «Все» возвращает ВСЕ пропущенные
+        // файлы задачи (индексы ищет движок, а не окно детали).
+        if !is_upload && t.skipped_files > 0 {
+            let live = t.total_files;
+            let all_files = t.total_files + t.skipped_files;
+            let live_bytes = t.total_bytes;
+            let tid_all = t.id.clone();
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .mb_2()
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child(format!(
+                                "Скачивать: {} из {} файлов · {}",
+                                live,
+                                all_files,
+                                ff.format_size(live_bytes)
+                            )),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("files-all")
+                            .label("Все")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                this.unskip_all(tid_all.clone(), cx);
+                            })),
+                    ),
+            );
         }
         if !detail.files.is_empty() {
             // Шапка таблицы.
@@ -3594,17 +3648,33 @@ impl Root {
                 );
             }
         }
-        if detail.files.len() > shown {
+        // Показано окно, но файлов больше — «Показать ещё» (+400, до 4000).
+        if (detail.total as usize) > shown {
+            let remaining = detail.total as usize - shown;
             rows = rows.child(
                 div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
                     .px_3()
                     .py_2()
                     .text_xs()
                     .text_color(pal.muted)
                     .child(format!(
-                        "…и ещё {} файлов (показаны первые {shown})",
-                        detail.files.len() - shown
-                    )),
+                        "…и ещё {remaining} файлов (показаны {shown} из {})",
+                        detail.total
+                    ))
+                    .child(if self.detail_window < DETAIL_WINDOW_MAX {
+                        Button::new("files-more")
+                            .label("Показать ещё")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.more_files(cx);
+                            }))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }),
             );
         }
         col.child(

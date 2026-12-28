@@ -133,7 +133,18 @@ pub struct StatusResponse {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskDetail {
     pub task: Task,
+    /// Файлы задачи: всё окно `offset..offset+limit` (для `only_failed` — из
+    /// отфильтрованного списка). Без параметров `offset`/`limit` — весь список.
     pub files: Vec<yd_core::FileEntry>,
+    /// Сколько всего файлов подходит под фильтр (для окна — «показаны X из total»).
+    #[serde(default)]
+    pub total: u32,
+    /// Смещение окна (0 — с начала).
+    #[serde(default)]
+    pub offset: u32,
+    /// Размер окна (0 — не ограничено/весь список).
+    #[serde(default)]
+    pub limit: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

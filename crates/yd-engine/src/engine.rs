@@ -266,6 +266,9 @@ pub struct TaskRuntime {
     pub(crate) done_files: AtomicU64,
     pub(crate) total_bytes: AtomicU64,
     pub(crate) done_bytes: AtomicU64,
+    /// Пропущенные файлы скачивания («не скачивать»): число и объём.
+    pub(crate) skipped_files: AtomicU64,
+    pub(crate) skipped_bytes: AtomicU64,
     pub(crate) error: Mutex<Option<String>>,
     /// Название задачи (переименование без пересоздания рантайма).
     title: Mutex<Option<String>>,
@@ -287,6 +290,8 @@ impl TaskRuntime {
             done_files: AtomicU64::new(task.done_files),
             total_bytes: AtomicU64::new(task.total_bytes),
             done_bytes: AtomicU64::new(task.done_bytes),
+            skipped_files: AtomicU64::new(task.skipped_files),
+            skipped_bytes: AtomicU64::new(task.skipped_bytes),
             error: Mutex::new(task.error.clone()),
             title: Mutex::new(task.title.clone()),
             removed: AtomicBool::new(false),
@@ -327,6 +332,8 @@ impl TaskRuntime {
         t.done_files = self.done_files.load(Ordering::Relaxed);
         t.total_bytes = self.total_bytes.load(Ordering::Relaxed);
         t.done_bytes = self.done_bytes.load(Ordering::Relaxed);
+        t.skipped_files = self.skipped_files.load(Ordering::Relaxed);
+        t.skipped_bytes = self.skipped_bytes.load(Ordering::Relaxed);
         t.error = self
             .error
             .lock()
@@ -552,6 +559,94 @@ impl Engine {
         self.store.list_files(id)
     }
 
+    /// Число файлов задачи (без чтения самих записей: активная — из слотов,
+    /// иначе — подсчёт ключей диапазона в Store).
+    pub fn files_total(&self, id: &str) -> CoreResult<u32> {
+        if let Some(rt) = self.runtime(id) {
+            if let Some(slots) = rt.slots.get() {
+                return Ok(slots.len() as u32);
+            }
+        }
+        self.store.files_count(id)
+    }
+
+    /// Окно файлов задачи `offset..offset+limit` и общее число файлов.
+    /// Для 100-тысячных списков читает и разбирает только окно.
+    pub fn files_page(&self, id: &str, offset: u32, limit: u32) -> CoreResult<(Vec<FileEntry>, u32)> {
+        if let Some(rt) = self.runtime(id) {
+            if let Some(slots) = rt.slots.get() {
+                let total = slots.len() as u32;
+                let files = slots
+                    .iter()
+                    .skip(offset as usize)
+                    .take(limit as usize)
+                    .map(|s| s.to_entry(id))
+                    .collect();
+                return Ok((files, total));
+            }
+        }
+        let total = self.store.files_count(id)?;
+        let files = self.store.files_page(id, offset, limit)?;
+        Ok((files, total))
+    }
+
+    /// Разовый пересчёт счётчиков пропущенных файлов (`skipped_files`/
+    /// `skipped_bytes`) для задач, сохранённых до появления этих полей.
+    /// Возвращает `true`, если задача обновлена.
+    pub fn repair_skipped_counters(&self, task_id: &str) -> CoreResult<bool> {
+        let Some(task) = self.store.get_task(task_id)? else {
+            return Ok(false);
+        };
+        if task.kind != TaskKind::Download || self.runtime(task_id).is_some() {
+            return Ok(false);
+        }
+        let files = self.store.list_files(task_id)?;
+        let sf = files
+            .iter()
+            .filter(|f| f.status == FileStatus::Skipped)
+            .count() as u64;
+        let sb: u64 = files
+            .iter()
+            .filter(|f| f.status == FileStatus::Skipped)
+            .map(|f| f.size)
+            .sum();
+        let live: Vec<&FileEntry> = files
+            .iter()
+            .filter(|f| f.status != FileStatus::Skipped)
+            .collect();
+        let tf = live.len() as u64;
+        let tb: u64 = live.iter().map(|f| f.size).sum();
+        if sf == task.skipped_files
+            && sb == task.skipped_bytes
+            && tf == task.total_files
+            && tb == task.total_bytes
+        {
+            return Ok(false);
+        }
+        let mut t = task;
+        t.skipped_files = sf;
+        t.skipped_bytes = sb;
+        t.total_files = tf;
+        t.total_bytes = tb;
+        t.updated_at = now_ms();
+        self.store.upsert_task(&t)?;
+        Ok(true)
+    }
+
+    /// Вернуть к скачиванию все пропущенные файлы задачи («Все»).
+    pub fn unskip_all_files(&self, task_id: &str) -> CoreResult<()> {
+        let indices: Vec<u32> = self
+            .snapshot_files(task_id)?
+            .into_iter()
+            .filter(|f| f.status == FileStatus::Skipped)
+            .map(|f| f.idx)
+            .collect();
+        if indices.is_empty() {
+            return Ok(());
+        }
+        self.set_files_skipped(task_id, &indices, false)
+    }
+
     // ---------- Создание задачи ----------
 
     /// Создать задачу загрузки по публичной ссылке (без запуска).
@@ -585,6 +680,8 @@ impl Engine {
             done_files: 0,
             total_bytes: 0,
             done_bytes: 0,
+            skipped_files: 0,
+            skipped_bytes: 0,
             error: None,
             created_at: now,
             updated_at: now,
@@ -657,6 +754,8 @@ impl Engine {
             done_files: 0,
             total_bytes: 0,
             done_bytes: 0,
+            skipped_files: 0,
+            skipped_bytes: 0,
             error: None,
             created_at: now,
             updated_at: now,
@@ -753,6 +852,19 @@ impl Engine {
                     .sum(),
                 Ordering::Relaxed,
             );
+            rt.skipped_files.store(
+                s.iter()
+                    .filter(|f| f.status() == FileStatus::Skipped)
+                    .count() as u64,
+                Ordering::Relaxed,
+            );
+            rt.skipped_bytes.store(
+                s.iter()
+                    .filter(|f| f.status() == FileStatus::Skipped)
+                    .map(|f| f.size)
+                    .sum(),
+                Ordering::Relaxed,
+            );
             rt.done_files.store(
                 s.iter()
                     .filter(|f| f.status() == FileStatus::Done)
@@ -827,6 +939,8 @@ impl Engine {
                         }
                         rt.total_files.fetch_sub(1, Ordering::Relaxed);
                         rt.total_bytes.fetch_sub(slot.size, Ordering::Relaxed);
+                        rt.skipped_files.fetch_add(1, Ordering::Relaxed);
+                        rt.skipped_bytes.fetch_add(slot.size, Ordering::Relaxed);
                         slot.set_error(None);
                         slot.set_status(FileStatus::Skipped);
                         let target = dest.join(&slot.local_rel);
@@ -839,6 +953,8 @@ impl Engine {
                         slot.set_status(FileStatus::Pending);
                         rt.total_files.fetch_add(1, Ordering::Relaxed);
                         rt.total_bytes.fetch_add(slot.size, Ordering::Relaxed);
+                        rt.skipped_files.fetch_sub(1, Ordering::Relaxed);
+                        rt.skipped_bytes.fetch_sub(slot.size, Ordering::Relaxed);
                         rt.touch(idx);
                     }
                     (false, _) => {}
@@ -885,6 +1001,15 @@ impl Engine {
             t.total_bytes = live.iter().map(|f| f.size).sum();
             t.done_files = live.iter().filter(|f| f.status == FileStatus::Done).count() as u64;
             t.done_bytes = live.iter().map(|f| f.bytes_done).sum();
+            t.skipped_files = files
+                .iter()
+                .filter(|f| f.status == FileStatus::Skipped)
+                .count() as u64;
+            t.skipped_bytes = files
+                .iter()
+                .filter(|f| f.status == FileStatus::Skipped)
+                .map(|f| f.size)
+                .sum();
             t.updated_at = now_ms();
             self.store.upsert_task(&t)?;
         }
@@ -1279,6 +1404,8 @@ impl Engine {
                 .store(slots.iter().map(|f| f.size).sum(), Ordering::Relaxed);
             rt.done_files.store(0, Ordering::Relaxed);
             rt.done_bytes.store(0, Ordering::Relaxed);
+            rt.skipped_files.store(0, Ordering::Relaxed);
+            rt.skipped_bytes.store(0, Ordering::Relaxed);
             let _ = rt.slots.set(Arc::new(slots));
             if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
                 tracing::warn!("не удалось сохранить задачу после сканирования: {e}");

@@ -196,7 +196,10 @@ mod tests {
         let srv = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/repos/redgitor/yadirust/releases/latest"))
-            .and(header("user-agent", "Yadirust/0.1.0"))
+            .and(header(
+                "user-agent",
+                format!("Yadirust/{}", env!("CARGO_PKG_VERSION")).as_str(),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "tag_name": "v0.2.0",
                 "html_url": "https://github.com/redgitor/yadirust/releases/tag/v0.2.0",

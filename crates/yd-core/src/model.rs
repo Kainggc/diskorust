@@ -115,6 +115,13 @@ pub struct Task {
     pub total_bytes: u64,
     /// Скачано/отправлено байт (сумма по файлам, включая `.part`).
     pub done_bytes: u64,
+    /// Сколько файлов скачивания пропущено («не скачивать»); в `total_files`
+    /// и `total_bytes` они не входят.
+    #[serde(default)]
+    pub skipped_files: u64,
+    /// Объём пропущенных файлов, байт.
+    #[serde(default)]
+    pub skipped_bytes: u64,
     pub error: Option<String>,
     /// Unix ms.
     pub created_at: i64,
@@ -221,6 +228,8 @@ mod tests {
             done_files: 5,
             total_bytes: 1000,
             done_bytes: 250,
+            skipped_files: 0,
+            skipped_bytes: 0,
             error: None,
             created_at: 0,
             updated_at: 0,

@@ -32,6 +32,12 @@ enum Cmd {
         /// Только проблемные файлы (ошибки/пропущенные).
         #[arg(long)]
         failed: bool,
+        /// Показать окно файлов: смещение (по умолчанию 0).
+        #[arg(long)]
+        offset: Option<u32>,
+        /// Показать окно файлов: сколько файлов (по умолчанию весь список).
+        #[arg(long)]
+        limit: Option<u32>,
     },
     /// Скачать публичную ссылку.
     Download {
@@ -214,8 +220,25 @@ async fn main() -> Result<()> {
                 );
             }
         }
-        Cmd::Task { task_id, failed } => {
-            let d = client.get_task(&task_id).await?;
+        Cmd::Task {
+            task_id,
+            failed,
+            offset,
+            limit,
+        } => {
+            // С --offset/--limit запрашивается только окно файлов (для больших задач).
+            let d = if offset.is_some() || limit.is_some() {
+                client
+                    .get_task_page(
+                        &task_id,
+                        failed,
+                        offset.unwrap_or(0),
+                        limit.unwrap_or(100),
+                    )
+                    .await?
+            } else {
+                client.get_task(&task_id).await?
+            };
             let t = &d.task;
             println!("Задача {}  [{}]  {}/{} файлов, {} / {}",
                 t.id, human_status(t.status, t.kind == yd_core::TaskKind::Upload), t.done_files, t.total_files,
@@ -239,6 +262,16 @@ async fn main() -> Result<()> {
             }
             if n == 0 && failed {
                 println!("Проблемных файлов нет.");
+            }
+            if d.limit > 0 && d.total as usize > d.files.len() + d.offset as usize {
+                println!(
+                    "Показаны файлы {}–{} из {} (--offset {} --limit {})",
+                    d.offset + 1,
+                    d.offset + d.files.len() as u32,
+                    d.total,
+                    d.offset + d.files.len() as u32,
+                    d.limit
+                );
             }
         }
         Cmd::Download { url, dest, concurrency, no_verify } => {

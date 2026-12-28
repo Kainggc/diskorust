@@ -67,10 +67,34 @@ impl ControlClient {
     }
 
     pub async fn get_task(&self, task_id: &str) -> Result<TaskDetail, ControlError> {
-        let resp = self
-            .req(reqwest::Method::GET, &format!("/api/v1/tasks/{task_id}"))
-            .send()
-            .await?;
+        self.get_task_page(task_id, false, 0, 0).await
+    }
+
+    /// Деталь задачи окном: `limit == 0` — весь список; `only_failed` — только
+    /// проблемные файлы (ошибки/пропущенные).
+    pub async fn get_task_page(
+        &self,
+        task_id: &str,
+        only_failed: bool,
+        offset: u32,
+        limit: u32,
+    ) -> Result<TaskDetail, ControlError> {
+        let mut url = format!("/api/v1/tasks/{task_id}");
+        let mut q: Vec<String> = Vec::new();
+        if only_failed {
+            q.push("only_failed=true".to_string());
+        }
+        if offset > 0 {
+            q.push(format!("offset={offset}"));
+        }
+        if limit > 0 {
+            q.push(format!("limit={limit}"));
+        }
+        if !q.is_empty() {
+            url.push('?');
+            url.push_str(&q.join("&"));
+        }
+        let resp = self.req(reqwest::Method::GET, &url).send().await?;
         Self::parse(resp).await
     }
 

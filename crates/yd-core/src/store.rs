@@ -217,6 +217,42 @@ impl Store {
         Ok(())
     }
 
+    /// Число файлов задачи (только ключи диапазона, без разбора JSON).
+    pub fn files_count(&self, task_id: &str) -> CoreResult<u32> {
+        let (lo, hi) = task_file_bounds(task_id);
+        let read_txn = self.db.begin_read()?;
+        let table = read_txn.open_table(FILES)?;
+        let mut n: u32 = 0;
+        for item in table.range(lo.as_str()..hi.as_str())? {
+            let _ = item?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// Окно файлов задачи в порядке `idx`: пропустить `offset` ключей и
+    /// прочитать `limit` записей (JSON разбирается только для окна).
+    pub fn files_page(&self, task_id: &str, offset: u32, limit: u32) -> CoreResult<Vec<FileEntry>> {
+        let (lo, hi) = task_file_bounds(task_id);
+        let read_txn = self.db.begin_read()?;
+        let table = read_txn.open_table(FILES)?;
+        let mut files = Vec::new();
+        if limit == 0 {
+            return Ok(files);
+        }
+        for (i, item) in table.range(lo.as_str()..hi.as_str())?.enumerate() {
+            let (_k, v) = item?;
+            if (i as u32) < offset {
+                continue;
+            }
+            if files.len() as u32 >= limit {
+                break;
+            }
+            files.push(serde_json::from_slice::<FileEntry>(v.value())?);
+        }
+        Ok(files)
+    }
+
     /// Удалить все файлы задачи (перед повторной записью списка при сканировании).
     pub fn clear_files(&self, task_id: &str) -> CoreResult<()> {
         let (lo, hi) = task_file_bounds(task_id);
@@ -276,6 +312,8 @@ mod tests {
             done_files: 0,
             total_bytes: 0,
             done_bytes: 0,
+            skipped_files: 0,
+            skipped_bytes: 0,
             error: None,
             created_at,
             updated_at: created_at,
@@ -347,6 +385,34 @@ mod tests {
         store.delete_task("t10").unwrap();
         assert!(store.list_files("t10").unwrap().is_empty());
         assert_eq!(store.list_files("t1x").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn files_page_and_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("state.db")).unwrap();
+        let files: Vec<FileEntry> = (0..5).map(|i| sample_file("p1", i)).collect();
+        store.replace_files("p1", &files).unwrap();
+        store.replace_files("p2", &[sample_file("p2", 0)]).unwrap();
+        assert_eq!(store.files_count("p1").unwrap(), 5);
+        let idx: Vec<u32> = store
+            .files_page("p1", 1, 2)
+            .unwrap()
+            .iter()
+            .map(|f| f.idx)
+            .collect();
+        assert_eq!(idx, vec![1, 2]);
+        let idx: Vec<u32> = store
+            .files_page("p1", 4, 10)
+            .unwrap()
+            .iter()
+            .map(|f| f.idx)
+            .collect();
+        assert_eq!(idx, vec![4]);
+        assert!(store.files_page("p1", 10, 5).unwrap().is_empty());
+        assert!(store.files_page("p1", 0, 0).unwrap().is_empty());
+        assert_eq!(store.files_page("p1", 0, 10).unwrap().len(), 5);
+        assert_eq!(store.files_count("p2").unwrap(), 1);
     }
 
     #[test]

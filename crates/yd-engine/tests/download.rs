@@ -873,6 +873,8 @@ async fn recover_on_startup_marks_active_paused_and_resumes_from_part() {
             done_files: 0,
             total_bytes: full.len() as u64,
             done_bytes: 100_000,
+            skipped_files: 0,
+            skipped_bytes: 0,
             error: None,
             created_at: now,
             updated_at: now,
@@ -1102,6 +1104,9 @@ async fn skip_file_then_enable_back_after_completion() {
     assert_eq!(task.done_files, 2);
     assert_eq!(task.total_bytes, a.len() as u64 + c.len() as u64);
     assert_eq!(task.done_bytes, task.total_bytes);
+    // Счётчики пропущенного (для панели «Скачивать: …» в GUI и флагов меню).
+    assert_eq!(task.skipped_files, 1);
+    assert_eq!(task.skipped_bytes, b.len() as u64);
 
     // Возвращаем файл (задача завершена) и докачиваем.
     engine.set_files_skipped(&id, &[idx_b], false).unwrap();
@@ -1111,6 +1116,8 @@ async fn skip_file_then_enable_back_after_completion() {
     let task = engine.snapshot_task(&id).unwrap().unwrap();
     assert_eq!(task.total_files, 3);
     assert_eq!(task.total_bytes, (a.len() + b.len() + c.len()) as u64);
+    assert_eq!(task.skipped_files, 0);
+    assert_eq!(task.skipped_bytes, 0);
 
     mock.set_slow("/a.bin", false);
     engine.handle(Command::Resume(id.clone())).await.unwrap();

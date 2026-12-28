@@ -300,16 +300,67 @@ impl AppService {
         self.task_detail(id, false)
     }
 
+    /// Деталь задачи: весь список файлов (совместимость; для больших задач
+    /// лучше `task_detail_page`).
     pub fn task_detail(&self, id: &str, only_failed: bool) -> CoreResult<TaskDetail> {
+        self.task_detail_page(id, only_failed, 0, 0)
+    }
+
+    /// Деталь задачи с окном файлов: `limit == 0` — без ограничения (весь
+    /// список), иначе отдаётся окно `offset..offset+limit`; `total` — сколько
+    /// всего файлов подходит под фильтр. Для 100-тысячных задач читается и
+    /// разбирается только окно (Store::files_page).
+    pub fn task_detail_page(
+        &self,
+        id: &str,
+        only_failed: bool,
+        offset: u32,
+        limit: u32,
+    ) -> CoreResult<TaskDetail> {
         let task = self
             .engine
             .snapshot_task(id)?
             .ok_or_else(|| CoreError::NotFound(format!("задача {id}")))?;
-        let mut files = self.engine.snapshot_files(id)?;
-        if only_failed {
-            files.retain(|f| matches!(f.status, FileStatus::Failed | FileStatus::Skipped));
-        }
-        Ok(TaskDetail { task, files })
+        let (files, total) = if only_failed {
+            // Проблемных файлов обычно мало; фильтруем полный список.
+            let all = self.engine.snapshot_files(id)?;
+            let failed: Vec<yd_core::FileEntry> = all
+                .into_iter()
+                .filter(|f| matches!(f.status, FileStatus::Failed | FileStatus::Skipped))
+                .collect();
+            let total = failed.len() as u32;
+            let page = failed.into_iter().skip(offset as usize);
+            let files = if limit == 0 {
+                page.collect()
+            } else {
+                page.take(limit as usize).collect()
+            };
+            (files, total)
+        } else if limit == 0 && offset == 0 {
+            let files = self.engine.snapshot_files(id)?;
+            let total = files.len() as u32;
+            (files, total)
+        } else {
+            self.engine.files_page(id, offset, limit)?
+        };
+        Ok(TaskDetail {
+            task,
+            files,
+            total,
+            offset,
+            limit,
+        })
+    }
+
+    /// Вернуть к скачиванию все пропущенные файлы задачи («Все»).
+    pub fn unskip_all_files(&self, id: &str) -> CoreResult<()> {
+        self.engine.unskip_all_files(id)
+    }
+
+    /// Разовый пересчёт счётчиков пропущенных файлов у старых задач
+    /// (сохранённых до появления `skipped_files`/`skipped_bytes`).
+    pub fn repair_skipped_counters(&self, id: &str) -> CoreResult<bool> {
+        self.engine.repair_skipped_counters(id)
     }
 
     pub fn status(&self) -> CoreResult<StatusResponse> {
@@ -761,5 +812,62 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, CoreError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn task_detail_page_returns_window_and_total() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::new(paths).unwrap();
+        let task = Task {
+            id: "pg1".into(),
+            kind: yd_core::TaskKind::Download,
+            status: yd_core::TaskStatus::Paused,
+            source: yd_core::TaskSource::PublicLink {
+                url: "https://disk.yandex.ru/d/pg".into(),
+                public_key: "pg".into(),
+            },
+            title: None,
+            dest_dir: std::path::PathBuf::from("C:/tmp"),
+            total_files: 5,
+            done_files: 0,
+            total_bytes: 500,
+            done_bytes: 0,
+            skipped_files: 0,
+            skipped_bytes: 0,
+            error: None,
+            created_at: 1,
+            updated_at: 1,
+            options: yd_core::TaskOptions::default(),
+        };
+        svc.store().upsert_task(&task).unwrap();
+        let files: Vec<yd_core::FileEntry> = (0..5)
+            .map(|i| yd_core::FileEntry {
+                task_id: "pg1".into(),
+                idx: i,
+                remote_path: format!("/f{i}.bin"),
+                local_rel: std::path::PathBuf::from(format!("f{i}.bin")),
+                size: 100,
+                md5: None,
+                sha256: None,
+                mrcloud_hash: None,
+                status: yd_core::FileStatus::Pending,
+                bytes_done: 0,
+                error: None,
+            })
+            .collect();
+        svc.store().replace_files("pg1", &files).unwrap();
+
+        let d = svc.task_detail_page("pg1", false, 0, 2).unwrap();
+        assert_eq!((d.total, d.offset, d.limit), (5, 0, 2));
+        assert_eq!(d.files.iter().map(|f| f.idx).collect::<Vec<_>>(), vec![0, 1]);
+        let d = svc.task_detail_page("pg1", false, 2, 2).unwrap();
+        assert_eq!(d.files.iter().map(|f| f.idx).collect::<Vec<_>>(), vec![2, 3]);
+        // Без окна — весь список (совместимость).
+        let d = svc.task_detail("pg1", false).unwrap();
+        assert_eq!(d.files.len(), 5);
+        assert_eq!(d.total, 5);
+        // «Все» на задаче без пропущенных — без ошибок.
+        svc.unskip_all_files("pg1").unwrap();
     }
 }
