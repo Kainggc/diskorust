@@ -295,22 +295,10 @@ impl Root {
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = Theme::global(cx).colors;
         let dark = Theme::global(cx).mode.is_dark();
-        let (conn_text, conn_color): (String, Hsla) = match self.conn.lock().unwrap().as_ref() {
-            None => ("Проверка подключения…".to_string(), colors.muted_foreground),
-            Some(Ok(c)) => {
-                // Если Яндекс видит другой IP (раздельная маршрутизация VPN) —
-                // подсвечиваем жёлтым.
-                let color = if c.yandex_differs() {
-                    rgb(0xd99a1c).into()
-                } else {
-                    colors.muted_foreground
-                };
-                (c.summary_ru(), color)
-            }
-            Some(Err(_)) => (
-                "Подключение: не удалось определить".to_string(),
-                colors.muted_foreground,
-            ),
+        let conn_text = match self.conn.lock().unwrap().as_ref() {
+            None => "Яндекс видит: проверка…".to_string(),
+            Some(Ok(c)) => format!("Яндекс видит: {}", c.summary_ru()),
+            Some(Err(_)) => "Яндекс видит: не удалось определить".to_string(),
         };
         div()
             .flex()
@@ -345,7 +333,7 @@ impl Root {
                     .id("conn")
                     .cursor_pointer()
                     .text_xs()
-                    .text_color(conn_color)
+                    .text_color(colors.muted_foreground)
                     .max_w(px(640.))
                     .truncate()
                     .child(conn_text)

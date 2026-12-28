@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — подключение: только «глазами Яндекса» (сессия 7, доп. 2)
+- Просьба автора: оставить только информацию по Яндексу, общий интернет не показывать.
+- `yd-api::netcheck` переделан: `connection_info()` = `yandex_client_ip()` (эндпоинт Яндекса, Origin/Referer) + `geo_of_ip()` (`ipwho.is/<ip>`) только для этого IP; поля `yandex_*` и `yandex_differs()` убраны, `ConnectionInfo` теперь описывает вид Яндекса; `summary_ru()` → «Страна (Код) — город · IP · провайдер» (при недоступном гео — только IP).
+- GUI: шапка — «Яндекс видит: Russian Federation (RU) — Moscow · 203.0.113.10 · PJSC Rostelecom» (без жёлтой подсветки — она была для сравнения маршрутов). CLI: `yd status` → «Яндекс видит: …», `yd connection` → сводка + IP/страна/город/провайдер. MCP-описания обновлены. Тесты netcheck обновлены (17 юнит + 2 wiremock в yd-api).
+- Живая проверка (новый GUI PID 52304): «Яндекс видит: Russian Federation (RU) — Moscow · 203.0.113.10 · PJSC Rostelecom».
+
 ## 28.12.2026 — определение раздельной маршрутизации VPN («Яндекс напрямую») (сессия 7, доп.)
 - Вопрос автора: увидит ли программа, если в VPN-клиенте Яндекс пущен напрямую, а остальное — через VPN. Раньше — нет (показывался только выход ipwho.is). Найден и проверен эндпоинт Яндекса: `https://ipv4-internet.yandex.net/api/v0/ip` — отдаёт IP клиента в JSON-строке; без заголовков Origin/Referer отвечает `"127.0.0.1"`, с `Origin: https://yandex.ru` + `Referer: https://yandex.ru/internet/` — реальный IP.
 - `yd-api::netcheck`: `DiskClient::yandex_client_ip()`, `geo_of_ip(ip)`; `ConnectionInfo` дополнен полями `yandex_ip/yandex_country/yandex_country_code/yandex_city/yandex_org` (serde default), методами `yandex_differs()` и `summary_ru()` (при разных IP: «Яндекс напрямую: Russian Federation (RU) · 203.0.113.10 · PJSC Rostelecom | интернет (VPN): Germany (DE) — Frankfurt am Main · 198.51.100.7 · NetCrafters OU»); `connection_info()` теперь делает вторую проверку и гео для яндекс-IP.

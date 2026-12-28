@@ -227,7 +227,7 @@ impl AppService {
 
     /// Из какой страны/через какой IP приложение ходит в интернет.
     pub async fn connection_info(&self) -> Result<ConnectionInfo, yd_api::ApiError> {
-        self.engine.api().connection_info(None).await
+        self.engine.api().connection_info().await
     }
 
     // ---------- Контрольный сервер ----------

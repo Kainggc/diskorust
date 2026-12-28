@@ -120,8 +120,8 @@ async fn main() -> Result<()> {
             println!("PID: {}   одновременных загрузок: {}   активных задач: {}",
                 st.pid, st.concurrency, st.active_tasks);
             match client.connection_info().await {
-                Ok(c) => println!("Подключение: {}", c.summary_ru()),
-                Err(e) => println!("Подключение: не удалось определить ({e})"),
+                Ok(c) => println!("Яндекс видит: {}", c.summary_ru()),
+                Err(e) => println!("Яндекс видит: не удалось определить ({e})"),
             }
         }
         Cmd::List => {
@@ -223,25 +223,12 @@ async fn main() -> Result<()> {
             match client.connection_info().await {
                 Ok(c) => {
                     println!("{}", c.summary_ru());
-                    println!("Интернет видит IP: {}", c.ip);
-                    println!("  страна: {} ({})", c.country, c.country_code);
-                    if let Some(city) = &c.city { println!("  город: {city}"); }
-                    if let Some(org) = &c.org { println!("  провайдер: {org}"); }
-                    match &c.yandex_ip {
-                        Some(yip) => {
-                            println!("Яндекс видит IP: {yip}");
-                            if let Some(yc) = &c.yandex_country {
-                                println!("  страна: {yc} ({})", c.yandex_country_code.as_deref().unwrap_or(""));
-                            }
-                            if let Some(org) = &c.yandex_org { println!("  провайдер: {org}"); }
-                            if c.yandex_differs() {
-                                println!("Вывод: трафик к Яндексу идёт другим маршрутом, чем остальной интернет (раздельная маршрутизация VPN).");
-                            } else {
-                                println!("Вывод: Яндекс и остальной интернет идут одним маршрутом.");
-                            }
-                        }
-                        None => println!("Яндекс видит IP: не удалось проверить"),
+                    println!("IP (глазами Яндекса): {}", c.ip);
+                    if !c.country.is_empty() {
+                        println!("Страна: {} ({})", c.country, c.country_code);
                     }
+                    if let Some(city) = &c.city { println!("Город: {city}"); }
+                    if let Some(org) = &c.org { println!("Провайдер: {org}"); }
                 }
                 Err(e) => println!("Не удалось определить подключение: {e}"),
             }
