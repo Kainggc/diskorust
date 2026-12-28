@@ -28,6 +28,10 @@ const DISPATCHER_EMAIL: &str = "example@mail.ru";
 pub struct MailRuClient {
     http: reqwest::Client,
     base: String,
+    /// Базовый адрес самого клиента — https (боевой режим): ссылку файла из
+    /// ответа API принудительно поднимаем до https. У http-базы (локальные
+    /// моки в тестах) ссылки не переписываем.
+    enforce_https: bool,
 }
 
 impl Default for MailRuClient {
@@ -46,13 +50,17 @@ impl MailRuClient {
         let http = reqwest::Client::builder()
             .user_agent(concat!("Yadirust/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
+            .read_timeout(crate::client::DEFAULT_READ_TIMEOUT)
             .pool_max_idle_per_host(64)
             .pool_idle_timeout(Duration::from_secs(90))
             .build()
             .expect("не удалось создать HTTP-клиент Mail.ru");
+        let base = base.into().trim_end_matches('/').to_string();
+        let enforce_https = base.starts_with("https://");
         Self {
             http,
-            base: base.into().trim_end_matches('/').to_string(),
+            base,
+            enforce_https,
         }
     }
 
@@ -154,7 +162,26 @@ impl MailRuClient {
     /// Ссылка на скачивание файла по его weblink: `<weblink_get>/<weblink>`.
     pub async fn file_url(&self, weblink: &str) -> ApiResult<String> {
         let base = self.weblink_get_base().await?;
-        Ok(format!("{base}/{}", encode_path(weblink)))
+        // Ссылка файла — только https: если ответ API отдал http:// (или без
+        // схемы), повышаем до https, чтобы файл не пошёл по открытому каналу.
+        let base = if self.enforce_https {
+            force_https(&base)
+        } else {
+            base
+        };
+        Ok(format!("{}/{}", base, encode_path(weblink)))
+    }
+}
+
+/// Привести базовый URL файла к https (см. `MailRuClient::file_url`).
+fn force_https(url: &str) -> String {
+    let u = url.trim().trim_end_matches('/');
+    if let Some(rest) = u.strip_prefix("http://") {
+        format!("https://{rest}")
+    } else if u.starts_with("https://") {
+        u.to_string()
+    } else {
+        format!("https://{}", u.trim_start_matches('/'))
     }
 }
 
@@ -294,6 +321,13 @@ fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn file_url_base_is_upgraded_to_https() {
+        assert_eq!(super::force_https("http://cloclo1.cloud.mail.ru"), "https://cloclo1.cloud.mail.ru");
+        assert_eq!(super::force_https("https://cloclo1.cloud.mail.ru/"), "https://cloclo1.cloud.mail.ru");
+        assert_eq!(super::force_https("cloclo1.cloud.mail.ru"), "https://cloclo1.cloud.mail.ru");
+    }
+
     use super::*;
 
     #[test]

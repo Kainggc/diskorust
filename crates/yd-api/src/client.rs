@@ -7,6 +7,11 @@ use std::sync::{Arc, RwLock};
 /// Базовый адрес REST API Яндекс.Диска.
 pub const DEFAULT_API_BASE: &str = "https://cloud-api.yandex.net";
 
+/// Таймаут молчания соединения (чтения ответа/потока файла): если данных
+/// нет дольше — запрос обрывается ошибкой и движок делает ретрай, вместо
+/// бесконечного зависания слота.
+pub const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Клиент API Яндекс.Диска.
 ///
 /// Потокобезопасен, клонируется дёшево (внутри `reqwest::Client`).
@@ -37,9 +42,18 @@ impl DiskClient {
 
     /// Клиент с произвольным базовым URL (для тестов/wiremock).
     pub fn with_base(api_base: impl Into<String>, token: Option<String>) -> Self {
+        Self::with_base_and_timeout(api_base, token, DEFAULT_READ_TIMEOUT)
+    }
+
+    fn with_base_and_timeout(
+        api_base: impl Into<String>,
+        token: Option<String>,
+        read_timeout: std::time::Duration,
+    ) -> Self {
         let http = reqwest::Client::builder()
             .user_agent(concat!("Yadirust/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(read_timeout)
             .pool_max_idle_per_host(64)
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .build()
@@ -482,5 +496,45 @@ mod tests {
         let err = client.public_download_href("abc", None).await.unwrap_err();
         assert!(err.is_retryable());
         assert_eq!(err.status(), Some(429));
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::time::Duration;
+
+    /// Сервер отдаёт заголовки и первый кусок тела, потом молчит: чтение
+    /// обязано оборваться ошибкой по read_timeout, а не висеть вечно.
+    #[tokio::test]
+    async fn stalled_response_body_times_out() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\nfirst");
+                let _ = s.flush();
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        });
+        let client = DiskClient::with_base_and_timeout(
+            format!("http://{addr}"),
+            None,
+            Duration::from_millis(300),
+        );
+        let mut resp = client
+            .download_start(&format!("http://{addr}/file"), 0)
+            .await
+            .unwrap();
+        let first = resp.chunk().await.unwrap();
+        assert_eq!(first.as_deref(), Some(&b"first"[..]));
+        let next = tokio::time::timeout(Duration::from_secs(2), resp.chunk()).await;
+        match next {
+            Ok(Err(_)) => {}
+            other => panic!("ожидалась ошибка чтения по таймауту, получено {other:?}"),
+        }
     }
 }
