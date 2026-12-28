@@ -7,8 +7,8 @@ use crate::control::API_VERSION;
 use crate::dto::*;
 use crate::server::ControlServer;
 use std::sync::{Arc, RwLock};
-use yd_api::DiskClient;
 use yd_api::netcheck::ConnectionInfo;
+use yd_api::{ApiError, DiskClient, DiskInfo, MailRuClient, PublicMeta};
 use yd_core::{
     AppPaths, AppSettings, CoreError, CoreResult, FileStatus, Store, Task, TaskId, TaskOptions,
 };
@@ -22,19 +22,28 @@ pub struct AppService {
     paths: AppPaths,
     store: Arc<Store>,
     engine: Arc<Engine>,
+    /// Тот же клиент, что в движке (общий токен через Arc<RwLock>).
+    api: DiskClient,
     settings: RwLock<AppSettings>,
+    /// Сохранять ли токен в диспетчер учётных данных (в тестах — нет).
+    persist_token: bool,
 }
 
 impl AppService {
     /// Открыть хранилище, загрузить настройки, поднять движок и починить
     /// прерванные задачи (Running/Scanning → Paused, докачка из `.part`).
     pub fn new(paths: AppPaths) -> CoreResult<Arc<Self>> {
-        Self::with_options(paths, None)
+        Self::with_options(paths, None, true)
     }
 
     /// То же, но с переопределённым базовым адресом API Диска
-    /// (`None` — настоящий `https://cloud-api.yandex.net`; для тестов).
-    pub fn with_options(paths: AppPaths, api_base: Option<String>) -> CoreResult<Arc<Self>> {
+    /// (`None` — настоящий `https://cloud-api.yandex.net`) и флагом
+    /// `persist_token` (false — не трогать диспетчер учётных данных; тесты).
+    pub fn with_options(
+        paths: AppPaths,
+        api_base: Option<String>,
+        persist_token: bool,
+    ) -> CoreResult<Arc<Self>> {
         paths.ensure_dirs()?;
         let store = Arc::new(Store::open(paths.db_path())?);
         let settings: AppSettings = store
@@ -45,9 +54,15 @@ impl AppService {
             Some(b) => DiskClient::with_base(b, None),
             None => DiskClient::new(),
         };
-        let engine = Arc::new(Engine::new(
+        if persist_token {
+            if let Some(t) = crate::account::load_token() {
+                api.set_token(Some(t));
+            }
+        }
+        let engine = Arc::new(Engine::with_clients(
             store.clone(),
-            api,
+            api.clone(),
+            MailRuClient::new(),
             EngineConfig::from(&settings),
         ));
         let recovered = engine.recover_on_startup()?;
@@ -58,7 +73,9 @@ impl AppService {
             paths,
             store,
             engine,
+            api,
             settings: RwLock::new(settings),
+            persist_token,
         }))
     }
 
@@ -221,6 +238,79 @@ impl AppService {
             concurrency: self.settings().concurrency,
             active_tasks: tasks.iter().filter(|t| t.status.is_active()).count(),
         })
+    }
+
+    // ---------- Аккаунт Яндекс.Диска (OAuth) ----------
+
+    fn no_token_error() -> ApiError {
+        ApiError::Api {
+            status: 401,
+            code: "NoToken".into(),
+            message: "аккаунт Яндекс.Диска не подключён: введите OAuth-токен".into(),
+        }
+    }
+
+    /// Информация об аккаунте (нужен токен). Нет токена → ошибка с кодом 401/NoToken.
+    pub async fn account_info(&self) -> Result<DiskInfo, ApiError> {
+        if !self.api.has_token() {
+            return Err(Self::no_token_error());
+        }
+        self.api.disk_info().await
+    }
+
+    /// Подключить аккаунт по OAuth-токену: проверить запросом `GET /v1/disk`
+    /// и сохранить в диспетчер учётных данных. Неверный токен отклоняется.
+    pub async fn set_token(&self, token: &str) -> Result<DiskInfo, ApiError> {
+        let token = token
+            .trim()
+            .trim_start_matches("OAuth ")
+            .trim()
+            .to_string();
+        if token.is_empty() {
+            return Err(ApiError::Api {
+                status: 400,
+                code: "EmptyToken".into(),
+                message: "пустой токен".into(),
+            });
+        }
+        let prev = self.api.token();
+        self.api.set_token(Some(token.clone()));
+        match self.api.disk_info().await {
+            Ok(info) => {
+                if self.persist_token {
+                    if let Err(e) = crate::account::save_token(&token) {
+                        tracing::warn!("не удалось сохранить токен в диспетчер учётных данных: {e}");
+                    }
+                }
+                Ok(info)
+            }
+            Err(e) => {
+                self.api.set_token(prev);
+                Err(ApiError::Api {
+                    status: 400,
+                    code: "BadToken".into(),
+                    message: format!("Яндекс не принял токен: {e}"),
+                })
+            }
+        }
+    }
+
+    /// Отключить аккаунт: убрать токен из памяти и из диспетчера учётных данных.
+    pub fn logout(&self) {
+        self.api.set_token(None);
+        if self.persist_token {
+            crate::account::delete_token();
+        }
+    }
+
+    /// Список папки на своём Диске.
+    pub async fn list_remote(&self, path: &str, limit: u32, offset: u32) -> Result<PublicMeta, ApiError> {
+        if !self.api.has_token() {
+            return Err(Self::no_token_error());
+        }
+        self.api
+            .list_folder(path, limit.clamp(1, 1000), offset)
+            .await
     }
 
     // ---------- Подключение ----------

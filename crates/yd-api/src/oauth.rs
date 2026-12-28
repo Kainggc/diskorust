@@ -83,6 +83,6 @@ mod tests {
         let url = req.url();
         assert!(url.starts_with(AUTHORIZE_URL));
         assert!(url.contains("client_id=abc"));
-        assert!(url.contains("device_name=YaDisk%20Rust"));
+        assert!(url.contains("device_name=Yadirust"));
     }
 }

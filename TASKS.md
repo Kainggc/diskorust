@@ -47,13 +47,14 @@
 - [ ] Управление (пауза/продолжить/отмена/удалить/проверить) — готово когда каждая кнопка работает на реальной задаче.
 
 ## 9–10. Аккаунт и загрузка на Диск
-- [ ] Ручной ввод токена (первым делом, пока нет приложения OAuth) — готово когда `/v1/disk` возвращает имя и лимиты.
+- [x] Ручной ввод токена (в «Настройках» GUI / `yd login <токен>`; проверка `GET /v1/disk`, хранение в диспетчере учётных данных Windows через `keyring 4.2`) — готово (тест `account_token_flow_and_remote_listing`: верный/неверный токен, лимиты, logout; с реальным токеном — за автором).
+- [x] Инфо об аккаунте и список своего диска: контрольный API `/api/v1/account`, `/account/token`, `/remote`; CLI `yd account/login/logout/remote`; MCP `yd_get_account`/`yd_list_remote` — готово.
 - [ ] Device flow (после регистрации приложения OAuth) — готово когда вход по 7-значному коду выдаёт токен.
 - [ ] Загрузка файла и папки на свой диск — готово когда файл виден в веб-интерфейсе Диска.
 - [ ] Публичная ссылка после выгрузки: `PUT /v1/disk/resources/publish?path=` → `Link` → `GET href` → `public_url`/`public_key`; отмена — `PUT /v1/disk/resources/unpublish?path=` — готово когда после загрузки из GUI можно скопировать ссылку и она открывается в браузере.
 
 ## 11. MCP
-- [~] `yadisk-mcp` stdio со всеми инструментами v1 — сервер реализован (rmcp 3.17: `#[tool_router]`/`#[tool_handler]`, 14 инструментов: status/tasks/task/add_download/add_upload/pause/resume/cancel/verify/remove/get_account/list_remote/get_settings/get_connection; стdio-рукопожатие 2025-06-18, `tools/list` и ответ «приложение не запущено» проверены вручную по stdio). End-to-end (`yd_add_download` → `yd_get_task` до Done) — после появления GUI, тогда отметить [x].
+- [~] `yadirust-mcp` stdio со всеми инструментами v1 — сервер реализован (rmcp 3.17: 14 инструментов; `yd_get_account`/`yd_list_remote` теперь рабочие через аккаунт; `yd_add_upload` отвечает «этап 10, не реализовано»). Рукопожатие, `tools/list`, `yd_get_status`/`yd_list_tasks`/`yd_get_connection` проверены по stdio на запущенном GUI; end-to-end `yd_add_download`→`yd_get_task` через сам MCP — проверить при подключении к Hermes.
 
 ## 12. Финал
 - [x] (опц.) тонкий `yd-cli` — готово: `yd` (clap) через `ControlClient`: status/list/task/download/pause/resume/cancel/verify/remove/settings/connection; `yd --help` и понятная ошибка при закрытом приложении проверены.

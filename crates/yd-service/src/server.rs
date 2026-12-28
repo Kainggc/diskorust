@@ -195,6 +195,57 @@ async fn h_patch_settings(
     Ok(Json(st.svc.update_settings(&patch)?))
 }
 
+async fn h_account(State(st): State<ApiState>) -> Result<Json<AccountResponse>, ApiErr> {
+    match st.svc.account_info().await {
+        Ok(info) => Ok(Json(AccountResponse {
+            connected: true,
+            account: Some(info),
+        })),
+        Err(e) if e.status() == Some(401) => Ok(Json(AccountResponse {
+            connected: false,
+            account: None,
+        })),
+        Err(e) => Err(ApiErr::new(StatusCode::BAD_GATEWAY, "yandex_api", e.to_string())),
+    }
+}
+
+async fn h_set_token(
+    State(st): State<ApiState>,
+    Json(req): Json<SetTokenRequest>,
+) -> Result<Json<AccountResponse>, ApiErr> {
+    match st.svc.set_token(&req.token).await {
+        Ok(info) => Ok(Json(AccountResponse {
+            connected: true,
+            account: Some(info),
+        })),
+        Err(e) => Err(ApiErr::new(StatusCode::BAD_REQUEST, "bad_token", e.to_string())),
+    }
+}
+
+async fn h_logout(State(st): State<ApiState>) -> Result<Json<AccountResponse>, ApiErr> {
+    st.svc.logout();
+    Ok(Json(AccountResponse {
+        connected: false,
+        account: None,
+    }))
+}
+
+async fn h_remote(
+    State(st): State<ApiState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<yd_api::PublicMeta>, ApiErr> {
+    let path = q.get("path").cloned().unwrap_or_else(|| "/".to_string());
+    let limit: u32 = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(100);
+    let offset: u32 = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
+    match st.svc.list_remote(&path, limit, offset).await {
+        Ok(meta) => Ok(Json(meta)),
+        Err(e) if e.status() == Some(401) => {
+            Err(ApiErr::new(StatusCode::BAD_REQUEST, "no_token", e.to_string()))
+        }
+        Err(e) => Err(ApiErr::new(StatusCode::BAD_GATEWAY, "yandex_api", e.to_string())),
+    }
+}
+
 async fn h_connection(State(st): State<ApiState>) -> Result<Json<ConnectionResponse>, ApiErr> {
     match st.svc.connection_info().await {
         Ok(info) => Ok(Json(info)),
@@ -220,6 +271,9 @@ fn router(st: ApiState) -> Router {
         .route("/api/v1/uploads", post(h_create_upload))
         .route("/api/v1/settings", get(h_get_settings).patch(h_patch_settings))
         .route("/api/v1/connection", get(h_connection))
+        .route("/api/v1/account", get(h_account).delete(h_logout))
+        .route("/api/v1/account/token", post(h_set_token))
+        .route("/api/v1/remote", get(h_remote))
         .with_state(st)
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
 }

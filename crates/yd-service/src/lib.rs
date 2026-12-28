@@ -4,6 +4,7 @@
 //! GUI-процесс — единственный владелец состояния. `yd-mcp` и `yd-cli` работают
 //! только через `ControlClient`.
 
+pub mod account;
 pub mod client;
 pub mod control;
 pub mod dto;

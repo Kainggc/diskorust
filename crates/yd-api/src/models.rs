@@ -1,8 +1,8 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Ресурс Яндекс.Диска (публичный или свой). Поля по спецификации API
 /// `GET /v1/disk/public/resources` и `GET /v1/disk/resources`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublicMeta {
     #[serde(default)]
     pub name: Option<String>,
@@ -41,7 +41,7 @@ impl PublicMeta {
 }
 
 /// `_embedded` папки: элементы + пагинация.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceList {
     #[serde(default)]
     pub items: Vec<PublicMeta>,
@@ -56,7 +56,7 @@ pub struct ResourceList {
 }
 
 /// Ссылка (на скачивание/загрузку) из ответа API.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Link {
     pub href: String,
     #[serde(default)]
@@ -68,7 +68,7 @@ pub struct Link {
 }
 
 /// Ответ `GET /v1/disk`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskInfo {
     #[serde(default)]
     pub total_space: u64,
@@ -80,7 +80,7 @@ pub struct DiskInfo {
     pub user: Option<User>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     #[serde(default)]
     pub login: Option<String>,

@@ -65,6 +65,22 @@ enum Cmd {
     },
     /// Подключение к Яндекс.Диску: из какой страны и через какой IP виден трафик (VPN или напрямую).
     Connection,
+    /// Аккаунт Яндекс.Диска: подключён ли, логин, занято/всего.
+    Account,
+    /// Подключить аккаунт по OAuth-токену (хранится в диспетчере учётных данных Windows).
+    Login { token: String },
+    /// Отключить аккаунт (удалить сохранённый токен).
+    Logout,
+    /// Содержимое папки на своём Диске.
+    Remote {
+        /// Путь на своём Диске (по умолчанию «/»).
+        #[arg(default_value = "/")]
+        path: String,
+        #[arg(long, default_value_t = 100)]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+    },
     /// Выгрузить локальные пути на свой Диск (пока не реализовано).
     Upload {
         #[arg(required = true)]
@@ -231,6 +247,66 @@ async fn main() -> Result<()> {
                     if let Some(org) = &c.org { println!("Провайдер: {org}"); }
                 }
                 Err(e) => println!("Не удалось определить подключение: {e}"),
+            }
+        }
+        Cmd::Account => {
+            let acc = client.account().await?;
+            if acc.connected {
+                if let Some(info) = acc.account {
+                    let login = info
+                        .user
+                        .as_ref()
+                        .and_then(|u| u.login.clone().or_else(|| u.display_name.clone()))
+                        .unwrap_or_else(|| "аккаунт".into());
+                    let free = info.total_space.saturating_sub(info.used_space);
+                    println!("Аккаунт: {login}");
+                    println!(
+                        "Занято: {} из {} (свободно {})",
+                        human_bytes(info.used_space),
+                        human_bytes(info.total_space),
+                        human_bytes(free)
+                    );
+                } else {
+                    println!("Аккаунт подключён.");
+                }
+            } else {
+                println!("Аккаунт не подключён. Подключить: yd login <OAuth-токен>");
+            }
+        }
+        Cmd::Login { token } => match client.set_token(&token).await {
+            Ok(acc) => {
+                let login = acc
+                    .account
+                    .as_ref()
+                    .and_then(|i| i.user.as_ref())
+                    .and_then(|u| u.login.clone().or_else(|| u.display_name.clone()))
+                    .unwrap_or_else(|| "аккаунт".into());
+                println!("Аккаунт подключён: {login}");
+            }
+            Err(e) => {
+                eprintln!("Токен не принят: {e}");
+                std::process::exit(1);
+            }
+        },
+        Cmd::Logout => {
+            client.logout().await?;
+            println!("Аккаунт отключён.");
+        }
+        Cmd::Remote { path, limit, offset } => {
+            let meta = client.list_remote(&path, limit, offset).await?;
+            match &meta.embedded {
+                Some(list) => {
+                    if list.items.is_empty() {
+                        println!("Папка пуста.");
+                    }
+                    for it in &list.items {
+                        let kind = if it.is_dir() { "папка" } else { "файл" };
+                        let size = it.size.map(human_bytes).unwrap_or_default();
+                        println!("{kind}  {:>10}  {}", size, it.name.clone().unwrap_or_default());
+                    }
+                    println!("Всего: {} (показано {} со смещения {offset})", list.total, list.items.len());
+                }
+                None => println!("Путь: {path} (не папка)"),
             }
         }
         Cmd::Upload { .. } => {

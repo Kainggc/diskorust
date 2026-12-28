@@ -93,6 +93,23 @@ pub struct SettingsResponse {
 /// приложение видит интернет (понятно, включён ли VPN).
 pub type ConnectionResponse = ConnectionInfo;
 
+
+/// Ответ `GET/POST/DELETE /api/v1/account`: подключён ли аккаунт Яндекс.Диска.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccountResponse {
+    pub connected: bool,
+    /// Данные аккаунта (`GET /v1/disk`), если подключён.
+    #[serde(default)]
+    pub account: Option<yd_api::DiskInfo>,
+}
+
+/// Тело `POST /api/v1/account/token`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetTokenRequest {
+    /// OAuth-токен Яндекс.Диска (право «Доступ к Диску»).
+    pub token: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ErrorEnvelope {
     pub error: ErrorDetail,

@@ -1,5 +1,16 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — этап 9: аккаунт Яндекс.Диска (токен, инфо, список своего диска) (сессия 8)
+- `yd-api`: токен в `DiskClient` теперь в `Arc<RwLock<Option<String>>>` (клоны клиента — движок и сервис — видят смену токена); `set_token(&self)`, `token()`. `DiskInfo/User/PublicMeta/ResourceList/Link` получили `Serialize`.
+- `yd-service`: `account.rs` — хранение токена в диспетчере учётных данных Windows (`keyring 4.2`, service `yadirust`, user `yandex-disk-oauth-token`); `AppService::with_options(paths, api_base, persist_token)` (в тестах false — Credential Manager не трогается), при старте подхватывает токен из keyring. Методы `account_info()` (401/NoToken если токена нет), `set_token()` (проверка `GET /v1/disk`, при ошибке откат, при успехе сохранение в keyring), `logout()` (сброс токена и записи), `list_remote(path, limit, offset)`.
+- Контрольный API: `GET/DELETE /api/v1/account`, `POST /api/v1/account/token` (`SetTokenRequest {token}` → 400 bad_token на неверный), `GET /api/v1/remote?path=&limit=&offset=`; `ControlClient`: `account()`, `set_token()`, `logout()`, `list_remote()`.
+- CLI: `yd account`, `yd login <токен>`, `yd logout`, `yd remote [path] [--limit N] [--offset N]`.
+- MCP: `yd_get_account` и `yd_list_remote` больше не заглушки (реальные данные через контрольный API; у list_remote параметры path/limit/offset).
+- GUI «Настройки» → секция «Аккаунт Яндекс.Диска»: не подключён — маскированный ввод токена + «Сохранить токен» (проверка идёт через сервис; ошибка — баннером), подключён — «логин · занято X из Y» + «Выйти». Аккаунт запрашивается в фоне при старте и после действий.
+- Тесты: `cargo test -p yd-service` — 3 юнит + 3 интеграционных (новый `account_token_flow_and_remote_listing`: нет токена → 400 no_token; плохой токен → 400 bad_token; хороший → connected, login tester, лимиты; list_remote отдаёт `file.txt`; logout → отключён). Правка теста oauth под новое имя устройства (`Yadirust`). Все тесты workspace зелёные.
+- Проверено вживую: GUI запущен (PID 8772), `yd account` → «Аккаунт не подключён. Подключить: yd login <OAuth-токен>», новые команды в `yd --help`. С реальным токеном Яндекса не проверялось (токен вводит Автор в «Настройках»).
+- Дальше по плану: этап 10 — выгрузка на свой Диск + публичная ссылка (`publish` → `public_url`), затем device flow (нужен client_id).
+
 ## 28.12.2026 — папка по умолчанию «yadirust», кнопка «Выбрать папку…» + подсказка (сессия 7, доп. 8)
 - `AppSettings::default_download_dir()`: папка по умолчанию теперь `Загрузки\yadirust` (было `YaDiskRust`); тест yd-core обновлён; доки (PLAN/REQUIREMENTS/TASKS) поправлены. Каталог данных `%APPDATA%\YaDiskRust` не менялся.
 - GUI: кнопка в строке добавления переименована в «Выбрать папку…», подсказка под строкой: «Куда скачивать: по умолчанию — <путь> (сменить — в «Настройках»). Кнопка «Выбрать папку…» — скачать эту загрузку в другую папку (не по умолчанию).»

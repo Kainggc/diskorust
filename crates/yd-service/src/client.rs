@@ -136,6 +136,49 @@ impl ControlClient {
         Self::parse(resp).await
     }
 
+    /// Аккаунт Яндекс.Диска: подключён ли и его данные.
+    pub async fn account(&self) -> Result<AccountResponse, ControlError> {
+        let resp = self.req(reqwest::Method::GET, "/api/v1/account").send().await?;
+        Self::parse(resp).await
+    }
+
+    /// Подключить аккаунт по OAuth-токену (проверяется на стороне приложения).
+    pub async fn set_token(&self, token: &str) -> Result<AccountResponse, ControlError> {
+        let resp = self
+            .req(reqwest::Method::POST, "/api/v1/account/token")
+            .json(&SetTokenRequest {
+                token: token.to_string(),
+            })
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Отключить аккаунт (удалить токен).
+    pub async fn logout(&self) -> Result<AccountResponse, ControlError> {
+        let resp = self.req(reqwest::Method::DELETE, "/api/v1/account").send().await?;
+        Self::parse(resp).await
+    }
+
+    /// Содержимое папки на своём Диске.
+    pub async fn list_remote(
+        &self,
+        path: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<yd_api::PublicMeta, ControlError> {
+        let resp = self
+            .req(reqwest::Method::GET, "/api/v1/remote")
+            .query(&[
+                ("path", path.to_string()),
+                ("limit", limit.to_string()),
+                ("offset", offset.to_string()),
+            ])
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
     /// Из какой страны/через какой IP видно подключение (VPN или напрямую).
     pub async fn connection_info(&self) -> Result<ConnectionInfo, ControlError> {
         let resp = self.req(reqwest::Method::GET, "/api/v1/connection").send().await?;

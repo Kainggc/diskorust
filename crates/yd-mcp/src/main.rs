@@ -113,6 +113,19 @@ struct AddUploadParams {
     concurrency: Option<usize>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct ListRemoteParams {
+    /// Путь на своём Диске (по умолчанию "/").
+    #[serde(default)]
+    path: Option<String>,
+    /// Сколько элементов вернуть (по умолчанию 100, максимум 1000).
+    #[serde(default)]
+    limit: Option<u32>,
+    /// Смещение для постраничного чтения.
+    #[serde(default)]
+    offset: Option<u32>,
+}
+
 #[tool_router]
 impl YadiskMcp {
     /// Состояние приложения: версия, активные задачи, число одновременных загрузок и сведения о подключении — какой IP и страна видит Яндекс (включён ли VPN для трафика к Яндексу или он идёт напрямую).
@@ -247,20 +260,27 @@ impl YadiskMcp {
         Ok(format!("Задача {task_id} удалена из списка."))
     }
 
-    /// Аккаунт Яндекс.Диска: имя, занято/лимит. Пока не реализовано (этап 9, OAuth).
+    /// Аккаунт Яндекс.Диска: подключён ли, логин, занято/всего места. Нужен OAuth-токен (вводится в «Настройках» GUI или `yd login`).
     #[tool(name = "yd_get_account")]
     async fn yd_get_account(&self) -> Result<String, rmcp::ErrorData> {
-        Err(mcp_err(
-            "аккаунт: вход в Яндекс.Диск (OAuth) — этап 9, пока не реализовано",
-        ))
+        let c = self.client()?;
+        let acc = c.account().await.map_err(mcp_err)?;
+        to_json(&acc)
     }
 
-    /// Листинг папки своего Диска. Пока не реализовано (этап 9, OAuth).
+    /// Список папки на своём Яндекс.Диске (нужен подключённый аккаунт): имя, тип, размер, md5.
     #[tool(name = "yd_list_remote")]
-    async fn yd_list_remote(&self) -> Result<String, rmcp::ErrorData> {
-        Err(mcp_err(
-            "листинг своего Диска: вход в Яндекс.Диск (OAuth) — этап 9, пока не реализовано",
-        ))
+    async fn yd_list_remote(
+        &self,
+        Parameters(p): Parameters<ListRemoteParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        let path = p.path.unwrap_or_else(|| "/".to_string());
+        let meta = c
+            .list_remote(&path, p.limit.unwrap_or(100), p.offset.unwrap_or(0))
+            .await
+            .map_err(mcp_err)?;
+        to_json(&meta)
     }
 
     /// Настройки приложения: число одновременных загрузок, папка скачивания по умолчанию и др.

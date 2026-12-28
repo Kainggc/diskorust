@@ -2,6 +2,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::models::{DiskInfo, Link, PublicMeta};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use std::sync::{Arc, RwLock};
 
 /// Базовый адрес REST API Яндекс.Диска.
 pub const DEFAULT_API_BASE: &str = "https://cloud-api.yandex.net";
@@ -13,7 +14,8 @@ pub const DEFAULT_API_BASE: &str = "https://cloud-api.yandex.net";
 pub struct DiskClient {
     http: reqwest::Client,
     api_base: String,
-    token: Option<String>,
+    /// Токен внутри `Arc<RwLock>`: клоны клиента (движок, сервис) видят его смену.
+    token: Arc<RwLock<Option<String>>>,
 }
 
 impl Default for DiskClient {
@@ -45,16 +47,21 @@ impl DiskClient {
         Self {
             http,
             api_base: api_base.into().trim_end_matches('/').to_string(),
-            token,
+            token: Arc::new(RwLock::new(token)),
         }
     }
 
-    pub fn set_token(&mut self, token: Option<String>) {
-        self.token = token;
+    /// Задать/сбросить OAuth-токен (виден всем клонам клиента).
+    pub fn set_token(&self, token: Option<String>) {
+        *self.token.write().unwrap_or_else(|e| e.into_inner()) = token;
+    }
+
+    pub fn token(&self) -> Option<String> {
+        self.token.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn has_token(&self) -> bool {
-        self.token.is_some()
+        self.token().is_some()
     }
 
     /// Внутренний HTTP-клиент (для гео-проверки подключения в `netcheck`).
@@ -67,7 +74,7 @@ impl DiskClient {
     }
 
     fn auth(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match self.token.as_deref() {
+        match self.token() {
             Some(t) => rb.header(reqwest::header::AUTHORIZATION, format!("OAuth {t}")),
             None => rb,
         }

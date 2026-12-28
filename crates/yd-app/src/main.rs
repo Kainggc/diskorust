@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use yd_api::ConnectionInfo;
+use yd_api::{ConnectionInfo, DiskInfo};
 use yd_core::{AppPaths, FileStatus, Task, TaskStatus};
 use yd_service::{AppService, ControlServer, CreateDownloadRequest, SettingsPatch, TaskDetail};
 
@@ -42,6 +42,13 @@ fn human_bytes(n: u64) -> String {
     } else {
         format!("{v:.1} {}", UNITS[i])
     }
+}
+
+fn account_login(info: &DiskInfo) -> String {
+    info.user
+        .as_ref()
+        .and_then(|u| u.login.clone().or_else(|| u.display_name.clone()))
+        .unwrap_or_else(|| "аккаунт".to_string())
 }
 
 fn task_status_text(s: TaskStatus) -> &'static str {
@@ -124,6 +131,13 @@ struct Root {
     resizable_state: Entity<ResizableState>,
     /// Результат выбора папки в системном диалоге (заполняется из фонового потока).
     browsed: Arc<Mutex<Option<(PickKind, PathBuf)>>>,
+    /// Поле ввода OAuth-токена Яндекс.Диска в «Настройках».
+    token_input: Entity<InputState>,
+    /// Результат фонового запроса об аккаунте: Ok(Some) — подключён, Ok(None) — нет токена.
+    account_slot: Arc<Mutex<Option<Result<Option<DiskInfo>, String>>>>,
+    account_connected: bool,
+    account_info: Option<DiskInfo>,
+    account_err: Option<String>,
 }
 
 impl Root {
@@ -143,6 +157,11 @@ impl Root {
         });
         let settings_dir_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
+        });
+        let token_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("OAuth-токен Яндекс.Диска (право «Доступ к Диску»)")
         });
         let resizable_state = cx.new(|_| ResizableState::default());
 
@@ -164,9 +183,15 @@ impl Root {
             settings_dir_input,
             resizable_state,
             browsed: Arc::new(Mutex::new(None)),
+            token_input,
+            account_slot: Arc::new(Mutex::new(None)),
+            account_connected: false,
+            account_info: None,
+            account_err: None,
         };
         root.refresh();
         root.request_connection();
+        root.request_account();
 
         // Тикер: 4 раза в секунду обновляет снимки задач из движка
         // и подставляет путь, выбранный в диалоге «Выбор папки».
@@ -198,6 +223,16 @@ impl Root {
         }
         if let Some(m) = self.pending_msg.lock().unwrap().take() {
             self.msg = Some(m);
+        }
+        if let Some(res) = self.account_slot.lock().unwrap().take() {
+            match res {
+                Ok(opt) => {
+                    self.account_connected = opt.is_some();
+                    self.account_info = opt;
+                    self.account_err = None;
+                }
+                Err(e) => self.account_err = Some(e),
+            }
         }
         self.default_dir = self.svc.settings().default_download_dir();
         if self.selected.is_none() {
@@ -258,6 +293,54 @@ impl Root {
             let res = svc.connection_info().await.map_err(|e| e.to_string());
             *slot.lock().unwrap() = Some(res);
         });
+    }
+
+    /// Фоновая загрузка данных аккаунта (при старте и после изменений).
+    fn request_account(&self) {
+        let svc = self.svc.clone();
+        let slot = self.account_slot.clone();
+        self.rt.spawn(async move {
+            let res = match svc.account_info().await {
+                Ok(info) => Ok(Some(info)),
+                Err(e) if e.status() == Some(401) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            };
+            *slot.lock().unwrap() = Some(res);
+        });
+    }
+
+    fn on_save_token(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let token = self.token_input.read(cx).value().trim().to_string();
+        if token.is_empty() {
+            self.msg = Some("Вставьте OAuth-токен Яндекс.Диска.".into());
+            cx.notify();
+            return;
+        }
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        let account_slot = self.account_slot.clone();
+        self.rt.spawn(async move {
+            match svc.set_token(&token).await {
+                Ok(info) => {
+                    *pending.lock().unwrap() = Some(format!("Аккаунт подключён: {}", account_login(&info)));
+                    *account_slot.lock().unwrap() = Some(Ok(Some(info)));
+                }
+                Err(e) => {
+                    *pending.lock().unwrap() = Some(format!("Токен не принят: {e}"));
+                }
+            }
+        });
+        self.token_input.update(cx, |st, cx| st.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn on_logout(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.svc.logout();
+        self.account_connected = false;
+        self.account_info = None;
+        self.account_err = None;
+        self.msg = Some("Аккаунт Яндекс.Диска отключён.".into());
+        cx.notify();
     }
 
     /// Выполнить асинхронное действие над сервисом; ошибку показать в баннере.
@@ -874,6 +957,92 @@ impl Root {
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = Theme::global(cx).colors;
         let dark = Theme::global(cx).mode.is_dark();
+        // Секция «Аккаунт Яндекс.Диска».
+        let account_section = if self.account_connected {
+            let login = self
+                .account_info
+                .as_ref()
+                .map(account_login)
+                .unwrap_or_else(|| "аккаунт".into());
+            let usage = self
+                .account_info
+                .as_ref()
+                .map(|i| {
+                    format!(
+                        "занято {} из {}",
+                        human_bytes(i.used_space),
+                        human_bytes(i.total_space)
+                    )
+                })
+                .unwrap_or_default();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(colors.muted_foreground)
+                        .child("Аккаунт Яндекс.Диска"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("{login} · {usage}")),
+                        )
+                        .child(
+                            Button::new("account-logout")
+                                .label("Выйти")
+                                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                    this.on_logout(ev, window, cx)
+                                })),
+                        ),
+                )
+        } else {
+            let mut col = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(colors.muted_foreground)
+                        .child("Аккаунт Яндекс.Диска"),
+                );
+            if let Some(e) = &self.account_err {
+                col = col.child(div().text_xs().text_color(rgb(0xe5484d)).child(e.clone()));
+            }
+            col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.token_input)))
+                    .child(
+                        Button::new("account-save")
+                            .primary()
+                            .label("Сохранить токен")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_save_token(ev, window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(colors.muted_foreground)
+                    .child("Не подключено. Нужен OAuth-токен с правом «Доступ к Диску» (oauth.yandex.ru); хранится в диспетчере учётных данных Windows."),
+            )
+        };
         div()
             .id("settings-backdrop")
             .absolute()
@@ -1005,7 +1174,8 @@ impl Root {
                                     .text_color(colors.muted_foreground)
                                     .child(format!("Сейчас: {}", self.default_dir.display())),
                             ),
-                    ),
+                    )
+                    .child(account_section),
             )
             .into_any_element()
     }

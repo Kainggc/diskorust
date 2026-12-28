@@ -45,6 +45,7 @@ hex = "0.4"
 sanitize-filename = "0.6"
 axum = "0.8"
 rfd = { version = "0.18", default-features = false }
+keyring = "4.2"
 tempfile = "3"
 wiremock = "0.6"
 

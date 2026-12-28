@@ -2,7 +2,7 @@
 //! ControlClient, папка по умолчанию и выбор другой папки, настройки.
 
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
@@ -41,6 +41,8 @@ async fn start_mock(data: Vec<u8>) -> String {
         .route("/v1/disk/public/resources", get(m_resources))
         .route("/v1/disk/public/resources/download", get(m_href))
         .route("/file", get(m_file))
+        .route("/v1/disk", get(m_disk))
+        .route("/v1/disk/resources", get(m_remote))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -64,6 +66,55 @@ async fn m_resources(State(st): State<MockState>) -> Response {
                   "md5": st.md5, "mime_type": "text/plain" }
             ],
             "limit": 1000, "offset": 0, "total": 1, "path": "/"
+        }
+    }))
+    .into_response()
+}
+
+fn authed(headers: &HeaderMap) -> bool {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v == "OAuth goodtoken")
+        .unwrap_or(false)
+}
+
+async fn m_disk(State(_st): State<MockState>, headers: HeaderMap) -> Response {
+    if !authed(&headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(serde_json::json!({
+                "error": "UnauthorizedError",
+                "description": "Неверный OAuth-токен"
+            })),
+        )
+            .into_response();
+    }
+    axum::Json(serde_json::json!({
+        "total_space": 10_737_418_240u64,
+        "used_space": 1_073_741_824u64,
+        "trashed_size": 0,
+        "user": {"login": "tester", "display_name": "Тестер"}
+    }))
+    .into_response()
+}
+
+async fn m_remote(
+    State(_st): State<MockState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !authed(&headers) {
+        return (StatusCode::UNAUTHORIZED, "no").into_response();
+    }
+    let path = q.get("path").cloned().unwrap_or_else(|| "/".to_string());
+    axum::Json(serde_json::json!({
+        "name": "disk", "type": "dir", "path": path,
+        "_embedded": {
+            "items": [
+                {"name": "file.txt", "type": "file", "path": "disk:/file.txt", "size": 123, "md5": "abc"}
+            ],
+            "limit": 100, "offset": 0, "total": 1, "path": path
         }
     }))
     .into_response()
@@ -139,7 +190,7 @@ async fn client_download_default_folder_and_settings() {
     let mock_base = start_mock(data.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths::with_data_dir(dir.path().join("data"));
-    let svc = AppService::with_options(paths.clone(), Some(mock_base)).unwrap();
+    let svc = AppService::with_options(paths.clone(), Some(mock_base), false).unwrap();
     let server = svc.start_control().await.unwrap();
     let client = ControlClient::discover(&paths.control_json()).unwrap();
 
@@ -290,4 +341,61 @@ async fn wait_done(client: &ControlClient, id: &str) -> yd_service::TaskDetail {
         d.task.error
     );
     d
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn account_token_flow_and_remote_listing() {
+    let mock_base = start_mock(gen_data(1000, 1)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_data_dir(dir.path().join("data"));
+    let svc = AppService::with_options(paths.clone(), Some(mock_base), false).unwrap();
+    let server = svc.start_control().await.unwrap();
+    let client = ControlClient::discover(&paths.control_json()).unwrap();
+
+    // Пока токена нет — аккаунт не подключён, список своего диска недоступен.
+    let acc = client.account().await.unwrap();
+    assert!(!acc.connected);
+    assert!(acc.account.is_none());
+    match client.list_remote("/", 100, 0).await.unwrap_err() {
+        ControlError::Api { status, body } => {
+            assert_eq!(status, 400);
+            assert!(body.contains("no_token"), "{body}");
+        }
+        other => panic!("ожидали 400 no_token, получили {other:?}"),
+    }
+
+    // Неверный токен отклоняется, аккаунт не подключается.
+    match client.set_token("bad-token").await.unwrap_err() {
+        ControlError::Api { status, body } => {
+            assert_eq!(status, 400);
+            assert!(body.contains("bad_token"), "{body}");
+        }
+        other => panic!("ожидали 400 bad_token, получили {other:?}"),
+    }
+    assert!(!client.account().await.unwrap().connected);
+
+    // Верный токен подключает аккаунт.
+    let acc = client.set_token("  goodtoken  ").await.unwrap();
+    assert!(acc.connected);
+    let info = acc.account.expect("данные аккаунта");
+    assert_eq!(info.user.as_ref().and_then(|u| u.login.as_deref()), Some("tester"));
+    assert_eq!(info.total_space, 10_737_418_240);
+    assert_eq!(info.used_space, 1_073_741_824);
+
+    // account() теперь тоже подключён, list_remote отдаёт содержимое папки.
+    let acc = client.account().await.unwrap();
+    assert!(acc.connected);
+    let meta = client.list_remote("/", 100, 0).await.unwrap();
+    assert!(meta.is_dir());
+    let items = meta.embedded.expect("_embedded").items;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name.as_deref(), Some("file.txt"));
+    assert_eq!(items[0].size, Some(123));
+
+    // Выход — токен убран, аккаунт отключён.
+    let out = client.logout().await.unwrap();
+    assert!(!out.connected);
+    assert!(!client.account().await.unwrap().connected);
+
+    server.stop().await;
 }
