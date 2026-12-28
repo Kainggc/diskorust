@@ -1892,6 +1892,8 @@ impl Root {
         id: &str,
         name: &str,
         has_done: bool,
+        is_upload: bool,
+        has_pub_links: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = matches!(
@@ -1951,6 +1953,27 @@ impl Root {
                         cx.notify();
                     })),
             );
+        }
+        // Публичная ссылка у завершённой выгрузки — в том же ряду, перед «Удалить».
+        if is_upload && status == TaskStatus::Completed {
+            let pid = id.to_string();
+            row = row.child(
+                Button::new("publish-task")
+                    .label("Получить ссылку")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.request_publish(pid.clone(), cx);
+                    })),
+            );
+            if has_pub_links {
+                let uid = id.to_string();
+                row = row.child(
+                    Button::new("unpublish-task")
+                        .label("Снять с публикации")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.request_unpublish(uid.clone(), cx);
+                        })),
+                );
+            }
         }
         let id = id.to_string();
         row = row.child(
@@ -2222,33 +2245,19 @@ impl Root {
         }
         let has_done = !is_upload
             && detail.files.iter().any(|f| f.status == FileStatus::Done);
-        col = col.child(self.render_actions(status, &t.id, &title_text, has_done, cx));
+        col = col.child(self.render_actions(
+            status,
+            &t.id,
+            &title_text,
+            has_done,
+            is_upload,
+            self.public_links.contains_key(&t.id),
+            cx,
+        ));
         // Публичная ссылка для завершённой выгрузки: «Получить ссылку» (в буфер) /
         // «Снять с публикации»; ссылки кликабельны, ПКМ — скопировать.
         if is_upload && status == TaskStatus::Completed {
             let mut pblock = div().flex().flex_col().gap_1();
-            let mut row = div().flex().flex_row().items_center().gap_2();
-            row = row.child(
-                Button::new("publish-task")
-                    .label("Получить ссылку")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                        if let Some(id) = this.selected.clone() {
-                            this.request_publish(id, cx);
-                        }
-                    })),
-            );
-            if self.public_links.contains_key(&t.id) {
-                row = row.child(
-                    Button::new("unpublish-task")
-                        .label("Снять с публикации")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                            if let Some(id) = this.selected.clone() {
-                                this.request_unpublish(id, cx);
-                            }
-                        })),
-                );
-            }
-            pblock = pblock.child(row);
             if let Some(links) = self.public_links.get(&t.id) {
                 for (i, l) in links.iter().enumerate() {
                     let url = l.url.clone();
