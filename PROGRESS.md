@@ -1,5 +1,12 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — аудит, п.4: видимые ошибки запуска в release, один экземпляр, crash.log (сессия 8, доп. 85)
+- Новый модуль `crates/yd-app/src/startup.rs`: `acquire_instance` — именованный мьютекс `Local\YadirustData_<fnv64>` (FNV-1a 64 от абсолютного пути папки данных в нижнем регистре), `InstanceGuard` держит `HANDLE` до конца процесса, `Drop` → `CloseHandle`; `InstanceError::{AlreadyRunning, Os}`. `MessageBoxW` (окна ошибки/информации, `MB_OK|MB_SETFOREGROUND|MB_ICONERROR/INFORMATION`), `YADIRUST_NO_DIALOG=1` подавляет окна для автотестов. `fail_startup` — окно + запись в `logs\startup.log`; `already_running` — окно «Yadirust уже запущен» + запись; `install_panic_hook` — `logs\crash.log` (время, поток, `файл:строка:колонка`, текст паники), затем прежний хук.
+- `crates/yd-app/src/main.rs`: `mod startup`; в начале `main` ставится хук паники и захватывается мьютекс до `AppService::new` (второй экземпляр выходит без касания `state.db`/`control.json`); ошибки `AppService::new`, `CreateMutexW` и сборки tokio-рантайма → окно «Ошибка запуска Yadirust» с подсказкой + `startup.log` вместо беззвучного `eprintln!`; ошибка контрольного API пишется в `startup.log` + stderr (GUI продолжает работу). `logs_dir` сохраняется до передачи `paths` в `AppService::new`.
+- `crates/yd-app/Cargo.toml`: `windows-sys 0.61` (cfg windows) с фичами `Win32_Foundation`, `Win32_System_Threading`, `Win32_UI_WindowsAndMessaging`; `Cargo.lock` обновлён.
+- Тесты (`crates/yd-app/src/startup.rs`): `single_instance_mutex_is_exclusive_per_data_dir` (второй захват → `AlreadyRunning`, после Drop — снова свободен), `mutex_name_ignores_windows_case`, `startup_and_panic_logs_are_written` (startup.log и crash.log). `cargo test -p yd-app` — 4 passed (включая старый util-тест); `cargo check --workspace --all-targets` чистый.
+- Спеки: `specs/nfr.md` (N-18 дополнено мьютексом/окном, новая N-21). Версия остаётся 0.9.3; release-архив не пересобирался.
+
 ## 29.12.2026 — версия 0.9.3 (сессия 8, доп. 84)
 - Версия воркспейса поднята 0.9.2 → **0.9.3** (по просьбе автора после аудит-фикса п.3); `Cargo.lock` обновлён.
 - `CHANGELOG.md`: в конец добавлен раздел «0.9.3 — Надёжная выгрузка больших файлов» (чанки с докачкой, проверка размера/md5 на Диске с ожиданием 202, сверка размера/mtime локального файла).

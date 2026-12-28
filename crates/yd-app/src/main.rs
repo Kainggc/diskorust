@@ -11,6 +11,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod snapshot;
+mod startup;
 mod theme;
 mod ui_chrome;
 mod ui_detail;
@@ -1167,10 +1168,37 @@ pub(crate) fn icon_image() -> Arc<Image> {
 
 fn main() {
     let paths = AppPaths::resolve();
+    startup::install_panic_hook(paths.logs_dir());
+
+    // Один экземпляр на папку данных: второй не должен открывать state.db и
+    // перезаписывать control.json работающего окна.
+    let _instance = match startup::acquire_instance(&paths) {
+        Ok(guard) => guard,
+        Err(startup::InstanceError::AlreadyRunning) => {
+            startup::already_running(&paths.logs_dir());
+            return;
+        }
+        Err(startup::InstanceError::Os(e)) => {
+            startup::fail_startup(
+                &paths.logs_dir(),
+                "Ошибка запуска Yadirust",
+                &format!("Не удалось проверить, запущен ли Yadirust:\n{e}"),
+            );
+            return;
+        }
+    };
+
+    let logs_dir = paths.logs_dir();
     let svc = match AppService::new(paths) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("Yadirust: не удалось запустить сервис: {e}");
+            startup::fail_startup(
+                &logs_dir,
+                "Ошибка запуска Yadirust",
+                &format!(
+                    "Не удалось запустить сервис.\n\n{e}\n\nЧто делать: если Yadirust уже открыт — закройте его; проверьте права на папку с программой и свободное место на диске. Подробности — в logs\\startup.log рядом с программой."
+                ),
+            );
             return;
         }
     };
@@ -1183,11 +1211,21 @@ fn main() {
         .map(|n| n.get())
         .unwrap_or(4)
         .clamp(4, 8);
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .enable_all()
         .build()
-        .expect("tokio runtime");
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            startup::fail_startup(
+                &logs_dir,
+                "Ошибка запуска Yadirust",
+                &format!("Не удалось запустить фоновые потоки: {e}"),
+            );
+            return;
+        }
+    };
     let rt_handle = rt.handle().clone();
 
     // Контрольный loopback-API для MCP/CLI: поднимается в фоне и живёт, пока
@@ -1195,12 +1233,14 @@ fn main() {
     let svc_ctrl = svc.clone();
     let ctrl: Arc<Mutex<Option<ControlServer>>> = Arc::new(Mutex::new(None));
     let ctrl_slot = ctrl.clone();
+    let logs_dir_ctrl = logs_dir.clone();
     rt.spawn(async move {
         match svc_ctrl.start_control().await {
             Ok(server) => {
                 *ctrl_slot.lock().unwrap() = Some(server);
             }
             Err(e) => {
+                startup::log_startup(&logs_dir_ctrl, &format!("контрольный API не поднялся: {e}"));
                 eprintln!("контрольный API не поднялся: {e}");
             }
         }
