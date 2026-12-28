@@ -2958,7 +2958,7 @@ impl Root {
                     depth,
                     files: dpos,
                 } => {
-                    let d_key = format!("{}-{}", t.id, path);
+                    let d_key = format!("{}|{}", t.id, path);
                     let is_col = self.collapsed_dirs.contains(&d_key);
                     let d_files: Vec<&yd_core::FileEntry> =
                         dpos.iter().map(|p| &detail.files[*p]).collect();
@@ -3077,7 +3077,8 @@ impl Root {
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .px_3()
+                        .pl(px(12. + 22. * (*depth as f32)))
+                        .pr(px(12.))
                         .py_2()
                         .border_b_1()
                         .border_color(pal.border_soft)
@@ -3090,7 +3091,6 @@ impl Root {
                                 .flex_row()
                                 .items_center()
                                 .gap_1()
-                                .pl(px((*depth as f32) * 14.))
                                 .child(arrow_el)
                                 .child(
                                     div()
@@ -3250,7 +3250,8 @@ impl Root {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .px_3()
+                .pl(px(12. + 22. * (depth as f32)))
+                .pr(px(12.))
                 .py_2()
                 .border_b_1()
                 .border_color(pal.border_soft);
@@ -3300,7 +3301,6 @@ impl Root {
                             .truncate()
                             .font_family("Consolas")
                             .text_xs()
-                            .pl(px((depth as f32) * 14.))
                             .text_color(if skipped_file { pal.muted } else { pal.text })
                             .child(disp),
                     )
