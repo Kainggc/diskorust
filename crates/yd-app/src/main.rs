@@ -2959,11 +2959,11 @@ impl Root {
                 } else {
                     let tid = t.id.clone();
                     let idx = f.idx;
-                    let want = skipped_file;
+                    let target = !skipped_file;
                     cell.id(SharedString::from(format!("file-chk-{}", f.idx)))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                            this.set_files_skipped(tid.clone(), vec![idx], want, cx);
+                            this.set_files_skipped(tid.clone(), vec![idx], target, cx);
                         }))
                         .into_any_element()
                 };
@@ -3033,15 +3033,16 @@ impl Root {
                 let menu_ent = cx.entity();
                 let mid = t.id.clone();
                 let idx = f.idx;
-                let want = skipped_file;
+                let target = !skipped_file;
+                let is_skipped = skipped_file;
                 rows = rows.child(row_el.context_menu(move |mut menu, _, _| {
-                    let label = if want { "Скачать" } else { "Не скачивать" };
+                    let label = if is_skipped { "Скачать" } else { "Не скачивать" };
                     let (e1, id1) = (menu_ent.clone(), mid.clone());
                     menu = menu.item(PopupMenuItem::new(label).on_click(
                         move |_, _w, cx: &mut App| {
                             let (e1, id1) = (e1.clone(), id1.clone());
                             e1.update(cx, |this, cx| {
-                                this.set_files_skipped(id1, vec![idx], want, cx);
+                                this.set_files_skipped(id1, vec![idx], target, cx);
                             });
                         },
                     ));
