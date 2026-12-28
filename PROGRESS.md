@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — версия 0.9.6 (сессия 8, доп. 90)
+- Версия воркспейса поднята 0.9.5 → **0.9.6** (по просьбе автора после аудит-фикса п.6); `Cargo.lock` обновлён.
+- `CHANGELOG.md`: в конец добавлен раздел «0.9.6 — Длинные пути и длинные имена».
+- Release-сборка успешна; `yadirust-cli --version` и `yadirust-mcp --version` → 0.9.6. Архив `dist/yadirust-0.9.6-win64.zip` (7 файлов, `testzip` ок); старый `yadirust-0.9.5-win64.zip` удалён; `TASKS.md`/`REQUIREMENTS.md` — имя архива обновлено.
+- Git: коммит «Версия 0.9.6: длинные пути и длинные имена» и тег `v0.9.6` (фича — `1e9d7fa`).
+
 ## 29.12.2026 — аудит, п.6: длинные пути (verbatim), лимит имён под .part, коллизии без учёта регистра (сессия 8, доп. 89)
 - Новый модуль `crates/yd-core/src/paths.rs` (экспорт из `yd_core`): `fs_path` — на Windows абсолютный verbatim `\\?\C:\…` / `\\?\UNC\server\share\…` с лексической нормализацией `.`/`..` (уже verbatim возвращается как есть; относительный — через `std::path::absolute`), на других ОС — без изменений; `path_key` — на Windows lower-case и `\` (ключ сравнения путей без учёта регистра); `MAX_LOCAL_NAME_UNITS = 250`, `utf16_units`, `truncate_utf16`, `truncate_name_utf16` (обрезка по единицам UTF-16 с сохранением расширения, хвостовые точки/пробелы убираются). Тесты: `fs_path_adds_verbatim_prefix`, `path_key_is_case_insensitive_on_windows`, `truncate_keeps_extension_and_utf16_limit`, `truncate_without_extension_and_trailing_dots`, `long_path_create_write_rename_roundtrip` (реальное дерево >600 UTF-16 с `create_dir_all`/write `.part`/rename/metadata/remove).
 - `yd-core`: `settings.rs` (ensure_dirs, миграция legacy) и `store.rs::open` используют `fs_path`. `yd-service`: `control.rs` (create/write/read/remove) и `file_acl::restrict_to_owner` (перед SDDL). `yd-app`: `startup.rs` (логи, ротация, архив), `main.rs::open_folder` (проверка), `ui_upload.rs` (проверка `is_dir` при превью).

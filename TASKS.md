@@ -59,7 +59,7 @@
 
 ## 12. Финал
 - [x] (опц.) тонкий `yd-cli` — готово: `yadirust-cli` (clap) через `ControlClient`: status/list/task/download/upload/pause/resume/verify/skip/unskip/remove/rename/settings/connection/account/remote/login/logout/publish/unpublish/update-check; `yadirust-cli --help` и понятная ошибка при закрытом приложении проверены.
-- [x] Release-сборка `yadirust.exe` + `yadirust-mcp.exe` + `yadirust-cli.exe`, иконка, пользовательский README — готово: `dist/yadirust-0.9.5-win64.zip` (release GUI без консоли, проверено запуском вне каталога сборки).
+- [x] Release-сборка `yadirust.exe` + `yadirust-mcp.exe` + `yadirust-cli.exe`, иконка, пользовательский README — готово: `dist/yadirust-0.9.6-win64.zip` (release GUI без консоли, проверено запуском вне каталога сборки).
 - [ ] Публикация релиза на GitHub (тег `vX.Y.Z`, архив, описание) — готово когда релиз виден в `releases` репозитория `redgitor/yadirust`.
 
 ## Облако Mail.ru — только скачивание (решение автора, 28.12.2026)
