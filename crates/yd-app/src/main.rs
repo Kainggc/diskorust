@@ -84,7 +84,21 @@ struct Pal {
     err: Hsla,
     warn: Hsla,
     run: Hsla,
-    input_bg: Hsla,
+    /// Фон окна для `colors.background` в тёмной теме (в светлой фон полей
+    /// белый: gpui-component красит поле ввода в `colors.background`).
+    field_bg_light: Hsla,
+    /// `colors.input`: рамка полей ввода и обычных кнопок (в тёмной теме из
+    /// него же делается фон поля с прозрачностью 0.7).
+    field_border: Hsla,
+    /// Обычная кнопка (Default): фон / наведение / нажатие.
+    button_bg: Hsla,
+    button_hover: Hsla,
+    button_active: Hsla,
+    /// Кнопка danger (мягкая красная).
+    danger_bg: Hsla,
+    danger_hover: Hsla,
+    danger_active: Hsla,
+    danger_fg: Hsla,
 }
 
 fn hx(v: u32) -> Hsla {
@@ -109,7 +123,15 @@ fn palette(dark: bool) -> Pal {
             err: hx(0xe5484d),
             warn: hx(0xe0b23c),
             run: hx(0xffdb4d),
-            input_bg: hx(0x1d2025),
+            field_bg_light: hx(0x141518),
+            field_border: hx(0x3a4150),
+            button_bg: hx(0x262b34),
+            button_hover: hx(0x2f3542),
+            button_active: hx(0x3a4150),
+            danger_bg: hx(0x3a2224),
+            danger_hover: hx(0x472a2d),
+            danger_active: hx(0x543135),
+            danger_fg: hx(0xff8a80),
         }
     } else {
         Pal {
@@ -128,7 +150,15 @@ fn palette(dark: bool) -> Pal {
             err: hx(0xd6453a),
             warn: hx(0xc79a2b),
             run: hx(0x5b5ce6),
-            input_bg: hx(0xffffff),
+            field_bg_light: hx(0xffffff),
+            field_border: hx(0xc3c9d6),
+            button_bg: hx(0xffffff),
+            button_hover: hx(0xf1f3f8),
+            button_active: hx(0xe8ebf2),
+            danger_bg: hx(0xfdeceb),
+            danger_hover: hx(0xfbe0de),
+            danger_active: hx(0xf8d3d0),
+            danger_fg: hx(0xb93a30),
         }
     }
 }
@@ -139,7 +169,9 @@ fn override_palette(cx: &mut App, dark: bool) {
     let p = palette(dark);
     let t = Theme::global_mut(cx);
     let c = &mut t.colors;
-    c.background = p.window;
+    // В светлой теме gpui-component красит поля ввода в colors.background —
+    // поэтому там белый (поле выделяется на сером окне), в тёмной — фон окна.
+    c.background = if dark { p.window } else { p.field_bg_light };
     c.foreground = p.text;
     c.border = p.border;
     c.muted = p.card;
@@ -151,20 +183,24 @@ fn override_palette(cx: &mut App, dark: bool) {
     c.primary_hover = p.accent;
     c.primary_active = p.accent;
     c.ring = p.accent;
-    c.input = p.input_bg;
+    c.input = p.field_border;
     c.title_bar = p.panel;
     c.sidebar = p.panel;
     c.sidebar_border = p.border;
     c.progress_bar = p.accent;
     c.danger = p.err;
-    c.button = p.card;
-    c.button_hover = p.card;
-    c.button_active = p.card;
+    c.button = p.button_bg;
+    c.button_hover = p.button_hover;
+    c.button_active = p.button_active;
     c.button_foreground = p.text;
     c.button_primary = p.accent;
     c.button_primary_hover = p.accent;
     c.button_primary_active = p.accent;
     c.button_primary_foreground = p.accent_fg;
+    c.button_danger = p.danger_bg;
+    c.button_danger_hover = p.danger_hover;
+    c.button_danger_active = p.danger_active;
+    c.button_danger_foreground = p.danger_fg;
     c.list_hover = p.card;
     c.list_even = p.panel;
 }

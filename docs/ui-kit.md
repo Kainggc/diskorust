@@ -1,0 +1,230 @@
+# UI-кит Yadirust
+
+Справочник по интерфейсу `yd-app` (`crates/yd-app/src/main.rs`, GPUI + gpui-kit 1.1 /
+gpui-component 1.1): палитра, токены темы, готовые приёмы вёрстки. Читать перед любой правкой GUI.
+
+Утверждённые макеты (визуальный эталон): `sketches/index.html` (вариант C — раскладка и цвета),
+`sketches/inputs.html` (поля ввода и кнопки — вариант 1, «рамка + приподнятое поле»).
+
+Главное правило: **все цвета берём только из `Pal`** (`palette(dark)`), никаких «магических» `rgb(...)`
+в разметке. У `gpui-component` цвета настраиваются один раз в `override_palette()`.
+
+---
+
+## 1. Палитра `Pal` и тема gpui-component
+
+`Pal` — 20+ полей (структура `Pal` в `main.rs`), значения в `palette(dark: bool)`:
+
+| Поле | Светлая | Тёмная | Где используется |
+|---|---|---|---|
+| `window` | `#eef0f5` | `#141518` | фон окна (root), фон строки добавления |
+| `panel` | `#f7f8fb` | `#181a1e` | шапка, список задач, шапка журнала |
+| `detail` | `#ffffff` | `#141518` | панель детали, выбранная задача, фон полей настроек (светлая) |
+| `card` | `#f7f8fb` | `#1b1d22` | карточки статистики, баннер-карточка, инструкция, инлайн-фон (журнал/токен) |
+| `card_border` | `#e6e9f0` | `#282b32` | рамка карточек, контейнера файлов |
+| `border` | `#e1e5ec` | `#26282e` | рамки панелей/модалок, дорожка инлайн-полосы прогресса |
+| `border_soft` | `#eef0f5` | `#23262c` | разделители строк внутри карточек |
+| `text` | `#1a1c20` | `#e6e7ea` | основной текст |
+| `muted` | `#737987` | `#868c98` | подписи, заголовки секций, второстепенный текст |
+| `accent` | `#5b5ce6` | `#ffdb4d` | primary-кнопки, логотип, прогресс «идёт», ссылки (hover) |
+| `accent_fg` | `#ffffff` | `#16171a` | текст на акценте (primary, логотип) |
+| `ok` | `#1a9b54` | `#37b26c` | «готово», проверка хэша |
+| `err` | `#d6453a` | `#e5484d` | ошибки, ошибки в журнале |
+| `warn` | `#c79a2b` | `#e0b23c` | пауза, предупреждения («токен сохранён, но…») |
+| `run` | `#5b5ce6` | `#ffdb4d` | активные статусы (прогресс, «качается») |
+| `field_bg_light` | `#ffffff` | `#141518` | `colors.background` gpui-component (в светлой теме = фон полей ввода) |
+| `field_border` | `#c3c9d6` | `#3a4150` | `colors.input` — рамка полей и обычных кнопок; в тёмной из него же фон полей (0.7 прозрачности) |
+| `button_bg/hover/active` | `#ffffff` / `#f1f3f8` / `#e8ebf2` | `#262b34` / `#2f3542` / `#3a4150` | обычная кнопка (Default) |
+| `danger_bg/hover/active`, `danger_fg` | `#fdeceb` / `#fbe0de` / `#f8d3d0`, `#b93a30` | `#3a2224` / `#472a2d` / `#543135`, `#ff8a80` | кнопка `.danger()` (мягкая красная) |
+
+`override_palette(cx, dark)` переносит палитру в токены gpui-component (обязательно **после каждого**
+`Theme::change`, т.к. `Theme::change` сбрасывает цвета к встроенной теме):
+
+```rust
+c.background = if dark { p.window } else { p.field_bg_light }; // в light из background красится фон Input!
+c.foreground = p.text;  c.border = p.border;
+c.muted = p.card;       c.muted_foreground = p.muted;
+c.secondary = p.card;   c.secondary_foreground = p.text;
+c.primary = p.accent;   c.primary_foreground = p.accent_fg;
+c.primary_hover = p.accent; c.primary_active = p.accent;
+c.ring = p.accent;      // рамка фокуса Input
+c.input = p.field_border; // рамка Input и Default-кнопок (+ фон Input в dark: mix с transparent 0.3)
+c.title_bar = p.panel;  c.sidebar = p.panel;  c.sidebar_border = p.border;
+c.progress_bar = p.accent;
+c.danger = p.err;
+c.button = p.button_bg; c.button_hover = p.button_hover; c.button_active = p.button_active;
+c.button_foreground = p.text;
+c.button_primary = p.accent; c.button_primary_hover = p.accent;
+c.button_primary_active = p.accent; c.button_primary_foreground = p.accent_fg;
+c.button_danger = p.danger_bg; c.button_danger_hover = p.danger_hover;
+c.button_danger_active = p.danger_active; c.button_danger_foreground = p.danger_fg;
+c.list_hover = p.card;  c.list_even = p.panel;
+```
+
+### Квирки gpui-component (почему так настроено)
+- **Input**: фон поля = `colors.input` (в тёмной теме `input.mix(transparent, 0.3)`) и в светлой теме —
+  `colors.background`; рамка = `colors.input`; рамка фокуса = `colors.ring`. Один токен `input` на рамку
+  поля и рамку Default-кнопки. Поэтому светлый фон полей = `colors.background`, а не `p.input_bg`.
+- **Default-кнопка**: фон = `colors.button`, рамка = `colors.input`, текст = `colors.button_foreground`.
+  Если `button == фон панели`, кнопка «сливается» (было в тёмной теме: панель `#1b1d22` = `card`).
+- **Danger-кнопка**: фон и рамка = `colors.button_danger`, текст = `colors.button_danger_foreground`.
+- **Ghost-кнопка**: прозрачный фон (шапка — «Настройки», «Скрыть» и т.п.).
+- **Активный переключатель** (тема, ГБ/МБ): `.primary()` на выбранном, обычная кнопка на остальных.
+- `Theme::change(mode, window, cx)` перезагружает встроенную тему → **всегда** звать `override_palette(cx, dark)` следом.
+- `palette(dark)` вычисляется в каждом render через `Theme::global(cx).mode.is_dark()`.
+
+---
+
+## 2. Типографика, отступы, радиусы
+
+- Шрифты: интерфейс — системный (наследуется), пути/числа/время — `.font_family("Consolas")`.
+- Размеры: заголовок детали/модалки `text_lg` (BOLD); название задачи в списке, значения карточек `text_sm`
+  (SEMIBOLD/обычный); всё второстепенное, подписи, таблица файлов, журнал — `text_xs`; заголовки секций
+  («ЗАДАЧИ · N», «ФАЙЛЫ · N», «ЖУРНАЛ · N») — `text_xs` + `SEMIBOLD` + `muted`.
+- Радиусы: мелкие элементы 8 (`rounded(px(8.))`), строки задач/карточки 9–10, модалки 12–14,
+  полосы прогресса `rounded(px(2.))` (инлайн) — `Progress` компонент скруглён сам.
+- Отступы: панель детали `p_4` + `gap_2`; карточки `px_3 py_2`; строки таблиц `px_3 py_2`; шапка окна `h(px(56.)).px_4()`.
+- Выравнивание чисел вправо: `div().w(px(N)).flex().justify_end()`.
+
+---
+
+## 3. Каркас окна
+
+```
+root (flex col, size_full, bg window, text sm)
+├─ render_header      h=56, bg panel, border_b
+├─ render_add_bar     px_4 py_3 (на фоне окна)
+├─ [баннер убран — сообщения идут в журнал]
+├─ div(flex_1 min_h_0): h_resizable("main-split") + ResizableState
+│    ├─ resizable_panel(size 360, range 240..680) → render_master
+│    └─ resizable_panel → render_detail
+├─ render_log         сворачиваемый журнал внизу (bg panel, border_t)
+├─ [оверлей] render_settings   (absolute поверх всего, если settings_open)
+└─ [оверлей] render_confirm    (модалка подтверждения удаления, если confirm_delete)
+```
+
+Модалки-оверлеи: `div().id("…-backdrop").absolute().top_0().left_0().w_full().h_full().bg(hsla(0.,0.,0.,0.45))
+.flex().items_center().justify_center().on_click(…закрыть…).child(div().id("…-panel")
+.on_click(cx.listener(|_, _, _, cx| cx.stop_propagation())).w(px(560.)).max_w(relative(0.9))
+.bg(panel_bg /* светлая: pal.detail, тёмная: pal.card */).rounded(px(12.)).border_1()
+.border_color(pal.border).p_4().flex().flex_col().gap_3() …)`
+
+---
+
+## 4. Готовые компоненты (рецепты)
+
+### Шапка (`render_header`)
+- Логотип: `div().w(px(28.)).h(px(28.)).rounded(px(8.)).bg(pal.accent).flex().items_center()
+  .justify_center().child("Y" text_sm BOLD accent_fg)`.
+- Плашка подключения: `div().id("conn").cursor_pointer().px_2().py_1().rounded(px(8.)).text_xs()
+  .text_color(pal.muted).max_w(px(640.)).truncate().hover(|s| s.text_color(pal.text))` —
+  `on_click` → перепроверка связи, `.context_menu(… PopupMenuItem …)` → ПКМ «Показать/Скрыть IP».
+- «Настройки» — `Button::new("settings").ghost()`.
+
+### Кнопки
+```rust
+Button::new("id").label("Скачать").primary()           // акцент
+Button::new("id").label("Обзор…")                       // обычная (рамка+белая/приподнятая)
+Button::new("id").label("Удалить").danger()             // мягкая красная
+Button::new("id").label("Настройки").ghost()            // без фона
+Button::new("id").label("ГБ").primary()                 // активный пункт переключателя
+```
+- Любое фоновое действие задачи — через `this.act(ok_msg, move |svc| async move { … })`:
+  `act` пишет в журнал и успех (`ok_msg`), и ошибку.
+- Деструктивное — только через модалку `render_confirm` (кнопка открывает подтверждение, в подтверждении —
+  `act(… svc.remove(&id) …)`).
+
+### Полоса прогресса
+- Задача/файл в списке: `Progress::new(id).value(pct).color(task_status_color(status, pal))`
+  (`task_status_color`: Completed→ok, Failed→err, Paused/Canceled→warn, иначе run).
+- Инлайн-полоса в строке таблицы файлов (без компонента):
+  `div().w(px(100.)).h(px(4.)).rounded(px(2.)).bg(pal.border).overflow_hidden()` + ребёнок
+  `div().h_full().w(relative(frac.clamp(0.0,1.0))).bg(file_status_color(status, pal)).rounded(px(2.))`
+  (`relative(frac)` — доля ширины; при `frac == 0` ребёнка не добавлять).
+
+### Карточки статистики (`render_detail`)
+4 карточки в ряд (`flex().flex_row().gap_2()`), каждая: `flex_1 min_w_0 bg(pal.card) border_1
+border_color(pal.card_border) rounded(px(10.)) px_3 py_2` → значение `text_sm SEMIBOLD text` + подпись `text_xs muted`.
+Порядок: скачано · осталось · файлов · скорость (`Мбит/с`). Единицы — `self.total_fmt.format_counter(...)`
+/ `self.files_fmt.format_size(...)` (`ByteFormat` в `yd-core`).
+
+### Строка «Папка: …» и ссылки
+Кликабельный текст: `div().id("open-dest").cursor_pointer().flex_1().min_w_0().text_xs().text_color(pal.muted)
+.whitespace_normal().hover(|s| s.text_color(pal.accent)).child(текст).on_click(…)`:
+- папка → `this.open_folder(path, cx)` (`explorer.exe <path>`, нет папки → запись в журнал);
+- ссылка → `this.open_url(url, cx)` (только `http/https`; `explorer.exe <url>`);
+- у `.id()` обязателен — hover работает только на интерактивных элементах.
+
+### Список задач (`render_master`)
+- Панель `bg(pal.panel)`, заголовок «ЗАДАЧИ · N» (`px_4 pt_3 pb_2 text_xs SEMIBOLD muted`),
+  прокрутка `id("task-list") flex().flex_col().gap_1().overflow_y_scroll()`.
+- Строка задачи: `id(format!("task-row-{i}")).cursor_pointer().p_2().rounded(px(9.)).flex().flex_col().gap_1()
+  .hover(|s| s.bg(pal.card)).on_click(select)`; выбранная — `bg(pal.detail).border_1().border_color(pal.border)`.
+  Содержимое: строка статуса (цвет `task_status_color`), название (`task_title(t)` — title или «Задача <8>»),
+  справа `{pct}%`; полоса `Progress`; мета `{done}/{total} файлов · {done} / {total}` (в единицах счётчика).
+
+### Таблица файлов (`render_detail`)
+Шапка внутри прокручиваемой карточки (`id("files") overflow_y_scroll()`):
+`px_3 py_1 bg(pal.card) border_b_1 border_color(pal.border_soft) text_xs SEMIBOLD muted`, колонки и ширины:
+`ПУТЬ` (`flex_1 min_w_0`, Consolas), `РАЗМЕР` (`w(px(84.)).flex().justify_end()`),
+`ПРОГРЕСС` (`w(px(150.))`: полоса 100px + `%` в `w(px(36.))`), `СКОРОСТЬ` (`w(px(84.))`), `СТАТУС` (`w(px(92.))`).
+Строка: `px_3 py_2 border_b_1 border_color(pal.border_soft)`; путь — `common_root(...)` + `strip_prefix`
+(общую корневую папку ссылки не показываем); `%` для `Pending` — «—»; скорость только у `Downloading`
+(из `self.file_speed`, иначе «—»); ошибка файла — отдельной строкой `text_xs pal.err`.
+Показывается максимум 400 строк + «…и ещё N файлов».
+
+### Журнал (`render_log`, внизу окна)
+`LogEntry { time, text, error }`, новые сверху, максимум 500. Пишется через `push_log(text)` (или
+`pending_msg: Arc<Mutex<Vec<String>>>` из фоновых потоков — забирается в `refresh()`). Ошибкой считается
+текст с «Ошибка…», «Не удалось…», «Токен не принят…», «…не создана». Сворачивание: `log_open`, клик по
+шапке (`id("log-header") cursor_pointer hover bg(pal.card)`), в шапке «ЖУРНАЛ · N» + «Свернуть/Развернуть»,
+тело — список `id("log-list") h(px(150.)) overflow_y_scroll()`, строка: время `w(px(56.))` Consolas muted +
+текст `flex_1 whitespace_normal` (`pal.err` для ошибок).
+
+### Поля ввода и чекбокс
+```rust
+div().flex_1().min_w_0().child(Input::new(&self.url_input))       // InputState создаётся в Root::new
+Checkbox::new("verify").checked(self.verify_flag).label("Проверять хэш")
+    .on_click(cx.listener(|this, v: &bool, _w, cx| { this.verify_flag = *v; cx.notify(); }));
+```
+Enter в поле = нажать главную кнопку (как «Скачать»):
+```rust
+cx.subscribe_in(&url_input, window, |this, _input, ev: &InputEvent, window, cx| {
+    if matches!(ev, InputEvent::PressEnter { .. }) { this.on_add(window, cx); }
+}).detach();
+```
+Многострочные подсказки/инструкции — `div().flex_1().min_w_0().whitespace_normal().child(...)`,
+для шагов — «номер + flex_1 текст» в `flex().flex_row().items_start().gap_1()`.
+
+### Тикер и живые данные
+- В `Root::new` — `cx.spawn_in(window, async move |this, cx| loop { timer(250ms).await; this.update_in(… refresh(); cx.notify()) })`.
+  4 Гц обновления достаточно для всех счётчиков.
+- `refresh()`: `list_tasks()` → `tasks`; `task_detail(selected, false)` → `detail`; `update_speed()` (скорость задачи,
+  EMA α=0.35 по приращению `done_bytes`), `update_file_speeds()` (скорости файлов, `FileSpeed` по `idx`),
+  разбор `pending_msg`, `default_dir`/`total_fmt`/`files_fmt` из `svc.settings()`.
+- Скорость → Мбит/с: `bps * 8.0 / 1_000_000.0`; формат `{:.1}` (<100) / `{:.0}` (≥100); неактивно — «—».
+
+### Подтверждение и настройки (образцы модалок)
+`render_confirm` — «Удалить задачу?»: пояснение «Скачанные файлы останутся на диске — удаляется только
+задача из списка. Недокачанные .part-файлы этой задачи будут удалены.», кнопки «Отмена» / «Удалить» (danger).
+`render_settings` — оверлей с секциями (Тема · Единицы счётчика · Единицы файлов · Папка по умолчанию ·
+Аккаунт Яндекс.Диска с кнопкой «Как получить токен?» и инструкцией). Сохранение — через `svc.update_settings(&SettingsPatch{…})`
+в `rt.spawn`, итог в `pending_msg`.
+
+### Текст-ссылки и «внешние» действия
+`open_url(url, cx)` — `explorer.exe <url>` (валидация `https://`/`http://`), `open_folder(path, cx)` —
+`explorer.exe <path>` (нет папки — `push_log("Папка ещё не создана: …")`).
+
+---
+
+## 5. Чек-лист для новой фичи в GUI
+1. Цвета — только из `Pal`; если нужен новый смысловой цвет — добавить поле в `Pal`/`palette` и (если это
+   компонент gpui-component) в `override_palette`.
+2. Деструктивное действие — через модалку с пояснением последствий.
+3. Результат/ошибки действия — в журнал (`act(ok_msg, …)` или `push_log`) — баннера больше нет.
+4. Живые данные — в `refresh()` по тику 250 мс; снимки брать из `svc`; асинхронные операции — через `self.rt.spawn`.
+5. Проверить оба вида: светлая и тёмная темы (`palette(dark)`, `override_palette`).
+6. Сверять с макетами `sketches/index.html` (C) и `sketches/inputs.html` (вариант 1); новые макеты —
+   в `sketches/*.html` и открывать в панели предпросмотра до реализации.
+7. Сборка: `cargo build -p yd-app`; не убивать запущенный GUI без проверки `yd status` (активные задачи > 0 —
+   спросить автора); визуально проверяет Автор (скриншоты GUI не снимать).
