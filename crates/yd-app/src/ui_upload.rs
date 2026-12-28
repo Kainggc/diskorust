@@ -619,7 +619,7 @@ impl Root {
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| p.display().to_string());
-                    if p.is_dir() {
+                    if yd_core::fs_path(p).is_dir() {
                         format!("папка «{name}»")
                     } else {
                         format!("файл «{name}»")

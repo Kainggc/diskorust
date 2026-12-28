@@ -4,7 +4,7 @@
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use yd_core::AppPaths;
+use yd_core::{AppPaths, fs_path};
 
 /// Активный файл журнала в `logs\` рядом с программой.
 const LOG_FILE: &str = "yadirust.log";
@@ -97,9 +97,9 @@ fn timestamp() -> String {
 
 /// Дописать строку в файл внутри папки logs (папка создаётся при надобности).
 fn log_line(logs_dir: &Path, file: &str, line: &str) {
-    let _ = std::fs::create_dir_all(logs_dir);
+    let _ = std::fs::create_dir_all(fs_path(logs_dir));
     let path = logs_dir.join(file);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(fs_path(&path)) {
         let _ = writeln!(f, "{line}");
     }
 }
@@ -163,7 +163,7 @@ fn prune_log_archives(dir: &Path, max_archives: usize) {
     if max_archives == 0 {
         return;
     }
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    let Ok(rd) = std::fs::read_dir(fs_path(dir)) else {
         return;
     };
     let mut files: Vec<PathBuf> = rd
@@ -181,7 +181,7 @@ fn prune_log_archives(dir: &Path, max_archives: usize) {
     files.sort();
     let drop_count = files.len() - max_archives;
     for p in files.into_iter().take(drop_count) {
-        let _ = std::fs::remove_file(p);
+        let _ = std::fs::remove_file(fs_path(&p));
     }
 }
 
@@ -190,20 +190,20 @@ fn prune_log_archives(dir: &Path, max_archives: usize) {
 /// записи; после архивации старые архивы подчищаются.
 fn archive_active_log(dir: &Path, day: &str, max_archives: usize) {
     let active = dir.join(LOG_FILE);
-    if active.exists() {
-    let archive = dir.join(format!("{LOG_ARCHIVE_PREFIX}{day}.log"));
-    if archive.exists() {
-        if let Ok(mut src) = std::fs::File::open(&active) {
-            if let Ok(mut dst) = OpenOptions::new().append(true).open(&archive) {
-                let _ = io::copy(&mut src, &mut dst);
-                drop(dst);
-                drop(src);
-                let _ = std::fs::remove_file(&active);
+    if std::fs::metadata(fs_path(&active)).is_ok() {
+        let archive = dir.join(format!("{LOG_ARCHIVE_PREFIX}{day}.log"));
+        if std::fs::metadata(fs_path(&archive)).is_ok() {
+            if let Ok(mut src) = std::fs::File::open(fs_path(&active)) {
+                if let Ok(mut dst) = OpenOptions::new().append(true).open(fs_path(&archive)) {
+                    let _ = io::copy(&mut src, &mut dst);
+                    drop(dst);
+                    drop(src);
+                    let _ = std::fs::remove_file(fs_path(&active));
+                }
             }
+        } else {
+            let _ = std::fs::rename(fs_path(&active), fs_path(&archive));
         }
-    } else {
-        let _ = std::fs::rename(&active, &archive);
-    }
     }
     prune_log_archives(dir, max_archives);
 }
@@ -212,7 +212,7 @@ fn archive_active_log(dir: &Path, day: &str, max_archives: usize) {
 /// чтобы новый запуск начал свежий `yadirust.log`.
 fn rotate_stale_active(dir: &Path, today: &str, max_archives: usize) {
     let active = dir.join(LOG_FILE);
-    let Ok(meta) = std::fs::metadata(&active) else {
+    let Ok(meta) = std::fs::metadata(fs_path(&active)) else {
         return;
     };
     let day = meta
@@ -240,7 +240,7 @@ struct DailyRotatingWriter {
 
 impl DailyRotatingWriter {
     fn new(dir: PathBuf) -> Self {
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::create_dir_all(fs_path(&dir));
         let day = local_day();
         rotate_stale_active(&dir, &day, MAX_LOG_ARCHIVES);
         Self {
@@ -260,9 +260,9 @@ impl DailyRotatingWriter {
             self.day = today;
         }
         if self.file.is_none() {
-            let _ = std::fs::create_dir_all(&self.dir);
+            let _ = std::fs::create_dir_all(fs_path(&self.dir));
             let path = self.dir.join(LOG_FILE);
-            self.file = Some(OpenOptions::new().create(true).append(true).open(path)?);
+            self.file = Some(OpenOptions::new().create(true).append(true).open(fs_path(&path))?);
         }
         Ok(())
     }
@@ -293,7 +293,7 @@ impl Write for DailyRotatingWriter {
 /// до конца `main`: при его сбросе буфер дописывается в файл. Если глобальный
 /// подписчик уже установлен, возвращает `None` (приложение не падает).
 pub(crate) fn init_logging(logs_dir: &Path) -> Option<tracing_appender::non_blocking::WorkerGuard> {
-    let _ = std::fs::create_dir_all(logs_dir);
+    let _ = std::fs::create_dir_all(fs_path(logs_dir));
     let writer = DailyRotatingWriter::new(logs_dir.to_path_buf());
     let (non_blocking, guard) = tracing_appender::non_blocking(writer);
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()

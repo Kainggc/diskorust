@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 use yd_api::{ApiError, MailRuMeta, PublicSource, detect_public_link};
-use yd_core::{FileStatus, HashAlgo, TaskOptions, TaskSource};
+use yd_core::{
+    FileStatus, HashAlgo, MAX_LOCAL_NAME_UNITS, TaskOptions, TaskSource, fs_path, path_key,
+    truncate_name_utf16, truncate_utf16, utf16_units,
+};
 
 /// Число элементов на страницу при обходе публичной папки.
 pub const PAGE_LIMIT: u32 = 1000;
@@ -81,8 +84,8 @@ impl ScanState {
         (self.files.len(), self.files.iter().map(|f| f.size).sum())
     }
 
-    fn seen(&self) -> HashSet<PathBuf> {
-        self.files.iter().map(|f| f.local_rel.clone()).collect()
+    fn seen(&self) -> HashSet<String> {
+        self.files.iter().map(|f| path_key(&f.local_rel)).collect()
     }
 }
 
@@ -100,13 +103,25 @@ pub enum ScanResult {
 /// Имя файла/папки, безопасное для Windows (без `<>:"/\|?*`, `..`, хвостовых
 /// точек/пробелов и зарезервированных имён).
 pub fn sanitize_name(raw: &str) -> String {
-    let s = sanitize_filename::sanitize(raw);
+    // Без встроенной обрезки sanitize-filename: она режет по 255 БАЙТАМ и
+    // отрезает расширение; длину считаем сами в единицах UTF-16 (лимит NTFS).
+    let s = sanitize_filename::sanitize_with_options(
+        raw,
+        sanitize_filename::Options {
+            windows: cfg!(windows),
+            truncate: false,
+            replacement: "",
+        },
+    );
     let s = s.trim().trim_end_matches(['.', ' ']).trim_start();
-    if s.is_empty() || s == "." || s == ".." {
+    let s = if s.is_empty() || s == "." || s == ".." {
         "unnamed".to_string()
     } else {
         s.to_string()
-    }
+    };
+    // Компонент имени не длиннее 250 единиц UTF-16: иначе имя + ".part"
+    // не помещается в лимит NTFS (255) и файл не скачается.
+    truncate_name_utf16(&s, MAX_LOCAL_NAME_UNITS)
 }
 
 /// Параметр `path` для API: для одиночного публичного файла (`/`) не передаём.
@@ -261,7 +276,7 @@ pub async fn scan_public(
         }
     };
 
-    let mut seen: HashSet<PathBuf> = state.seen();
+    let mut seen: HashSet<String> = state.seen();
     let mut last_save = Instant::now();
     while let Some(front) = state.pending.front().cloned() {
         if cancel.is_cancelled() {
@@ -308,27 +323,9 @@ pub async fn scan_public(
             } else if item.is_file() {
                 let remote = item.path.clone().unwrap_or_default();
                 let size = item.size.unwrap_or(0);
-                let mut local_rel = front.prefix.join(&name);
-                // Страховка от коллизий имён после санитизации.
-                let mut n = 1u32;
-                while !seen.insert(local_rel.clone()) {
-                    let stem = local_rel
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("file")
-                        .to_string();
-                    let ext = local_rel
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .map(|e| format!(".{e}"))
-                        .unwrap_or_default();
-                    let parent = local_rel
-                        .parent()
-                        .map(|p| p.to_path_buf())
-                        .unwrap_or_default();
-                    local_rel = parent.join(format!("{stem} ({n}){ext}"));
-                    n += 1;
-                }
+                // Уникальное имя с учётом коллизий после санитизации и
+                // регистронезависимого сравнения (File.mp4 == file.mp4 на NTFS).
+                let local_rel = unique_local(&front.prefix, &name, &mut seen);
                 state.files.push(RemoteFile {
                     remote_path: remote,
                     local_rel,
@@ -361,10 +358,10 @@ pub async fn scan_public(
 
 /// Уникальный локальный путь: если имя уже занято (после санитизации или
 /// совпадения), добавляет « (1)», « (2)»…
-fn unique_local(prefix: &Path, name: &str, seen: &mut HashSet<PathBuf>) -> PathBuf {
+fn unique_local(prefix: &Path, name: &str, seen: &mut HashSet<String>) -> PathBuf {
     let mut local_rel = prefix.join(name);
     let mut n = 1u32;
-    while !seen.insert(local_rel.clone()) {
+    while !seen.insert(path_key(&local_rel)) {
         let stem = local_rel
             .file_stem()
             .and_then(|s| s.to_str())
@@ -375,11 +372,30 @@ fn unique_local(prefix: &Path, name: &str, seen: &mut HashSet<PathBuf>) -> PathB
             .and_then(|s| s.to_str())
             .map(|e| format!(".{e}"))
             .unwrap_or_default();
+        let suffix = format!(" ({n})");
+        let ext_units = utf16_units(&ext);
+        let suffix_units = utf16_units(&suffix);
+        // Суффикс « (n)» и расширение должны помещаться в лимит имени файла.
+        let max_stem = MAX_LOCAL_NAME_UNITS
+            .saturating_sub(ext_units + suffix_units)
+            .max(1);
+        let mut stem_cut = truncate_utf16(&stem, max_stem);
+        let trimmed = stem_cut.trim_end_matches(['.', ' ']).trim_end().len();
+        stem_cut.truncate(trimmed);
+        if stem_cut.is_empty() {
+            stem_cut = truncate_utf16("file", max_stem);
+        }
         let parent = local_rel
             .parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_default();
-        local_rel = parent.join(format!("{stem} ({n}){ext}"));
+        let candidate = format!("{stem_cut}{suffix}{ext}");
+        let candidate = if utf16_units(&candidate) > MAX_LOCAL_NAME_UNITS {
+            truncate_name_utf16(&candidate, MAX_LOCAL_NAME_UNITS)
+        } else {
+            candidate
+        };
+        local_rel = parent.join(candidate);
         n += 1;
     }
     local_rel
@@ -476,7 +492,7 @@ pub async fn scan_mailru(
         }
     };
 
-    let mut seen: HashSet<PathBuf> = state.seen();
+    let mut seen: HashSet<String> = state.seen();
     let mut last_save = Instant::now();
     while let Some(front) = state.pending.front().cloned() {
         if cancel.is_cancelled() {
@@ -651,7 +667,7 @@ pub(crate) async fn sleep_cancel(rt: &TaskRuntime, d: Duration) -> bool {
 async fn prehash_part(part: &Path, offset: u64, algo: HashAlgo) -> std::io::Result<Hasher> {
     let part = part.to_path_buf();
     tokio::task::spawn_blocking(move || -> std::io::Result<Hasher> {
-        let mut f = std::fs::File::open(&part)?;
+        let mut f = std::fs::File::open(fs_path(&part))?;
         let mut h = Hasher::new(algo);
         let mut buf = vec![0u8; 1 << 20];
         let mut left = offset;
@@ -694,7 +710,7 @@ async fn resync_after_error(
     hasher: &mut Option<Hasher>,
     algo: Option<HashAlgo>,
 ) -> Result<(), String> {
-    let real = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
+    let real = tokio::fs::metadata(fs_path(part)).await.map(|m| m.len()).unwrap_or(0);
     let counted = *offset;
     if counted != real {
         if counted > real {
@@ -731,7 +747,7 @@ async fn stream_body(
     } else {
         opts.append(true);
     }
-    let mut file = match opts.open(part).await {
+    let mut file = match opts.open(fs_path(part)).await {
         Ok(f) => f,
         Err(e) => return StreamEnd::Error(format!("не удалось открыть .part: {e}")),
     };
@@ -814,7 +830,7 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
     let target = rt.task.dest_dir.join(&slot.local_rel);
     let part = part_path(&target);
     if let Some(parent) = target.parent() {
-        if let Err(e) = tokio::fs::create_dir_all(parent).await {
+        if let Err(e) = tokio::fs::create_dir_all(fs_path(parent)).await {
             return FileOutcome::Failed(format!(
                 "не удалось создать папку {}: {e}",
                 parent.display()
@@ -836,7 +852,7 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
 
     // Итоговый файл уже на месте и совпадает (например, сбой между rename и чекпоинтом).
     if slot.size > 0 {
-        if let Ok(m) = tokio::fs::metadata(&target).await {
+        if let Ok(m) = tokio::fs::metadata(fs_path(&target)).await {
             if m.len() == slot.size {
                 let ok = match (algo, expected.clone()) {
                     (Some(a), Some(exp)) => {
@@ -850,8 +866,8 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
                     _ => true,
                 };
                 if ok {
-                    if part.exists() {
-                        let _ = tokio::fs::remove_file(&part).await;
+                    if tokio::fs::metadata(fs_path(&part)).await.is_ok() {
+                        let _ = tokio::fs::remove_file(fs_path(&part)).await;
                     }
                     slot.set_error(None);
                     return FileOutcome::Done;
@@ -861,12 +877,12 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
     }
 
     // Смещение докачки = размер .part на диске (а не сохранённое в базе число).
-    let mut offset = match tokio::fs::metadata(&part).await {
+    let mut offset = match tokio::fs::metadata(fs_path(&part)).await {
         Ok(m) => m.len(),
         Err(_) => 0,
     };
     if slot.size > 0 && offset > slot.size {
-        let _ = tokio::fs::remove_file(&part).await;
+        let _ = tokio::fs::remove_file(fs_path(&part)).await;
         offset = 0;
     }
 
@@ -903,7 +919,7 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
             if cur > 0 {
                 crate::engine::add_task_bytes(rt, -(cur as i64));
             }
-            let _ = tokio::fs::remove_file(&part).await;
+            let _ = tokio::fs::remove_file(fs_path(&part)).await;
             return FileOutcome::Skipped;
         }
         if rt.cancel.is_cancelled() {
@@ -963,7 +979,7 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
             if slot.size > 0 && offset == slot.size {
                 finalize = true;
             } else {
-                let _ = tokio::fs::remove_file(&part).await;
+                let _ = tokio::fs::remove_file(fs_path(&part)).await;
                 reset_file_progress(rt, slot, &mut offset, &mut hasher, algo);
                 last_err = "HTTP 416".into();
                 continue 'attempts;
@@ -1009,7 +1025,7 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
                     if cur > 0 {
                         crate::engine::add_task_bytes(rt, -(cur as i64));
                     }
-                    let _ = tokio::fs::remove_file(&part).await;
+                    let _ = tokio::fs::remove_file(fs_path(&part)).await;
                     return FileOutcome::Skipped;
                 }
                 StreamEnd::Error(msg) => {
@@ -1061,7 +1077,7 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
             let actual = h.finalize_hex();
             if !actual.eq_ignore_ascii_case(&exp) {
                 last_err = format!("хэш не совпал: ожидался {exp}, получен {actual}");
-                let _ = tokio::fs::remove_file(&part).await;
+                let _ = tokio::fs::remove_file(fs_path(&part)).await;
                 reset_file_progress(rt, slot, &mut offset, &mut hasher, algo);
                 if attempts < max_attempts {
                     if sleep_cancel(rt, backoff(cfg, attempts)).await {
@@ -1075,7 +1091,7 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
         }
 
         // Готово: .part → итоговое имя.
-        if let Err(e) = tokio::fs::rename(&part, &target).await {
+        if let Err(e) = tokio::fs::rename(fs_path(&part), fs_path(&target)).await {
             return FileOutcome::Failed(format!(
                 "не удалось переименовать {}: {e}",
                 part.display()
@@ -1108,5 +1124,46 @@ mod tests {
         assert_eq!(path_param("/"), None);
         assert_eq!(path_param(""), None);
         assert_eq!(path_param("/dir/f.bin"), Some("/dir/f.bin"));
+    }
+
+    #[test]
+    fn sanitize_truncates_long_name_so_part_fits() {
+        let raw = format!("{}.mp4", "Ф".repeat(300));
+        let name = sanitize_name(&raw);
+        assert!(utf16_units(&name) <= MAX_LOCAL_NAME_UNITS, "единиц: {}", utf16_units(&name));
+        assert!(name.ends_with(".mp4"), "расширение сохранено: {name}");
+        let part = crate::verify::part_path(Path::new(&name));
+        let part_name = part.file_name().unwrap().to_string_lossy().to_string();
+        assert!(utf16_units(&part_name) <= 255, "имя .part: {}", utf16_units(&part_name));
+    }
+
+    #[test]
+    fn unique_local_is_case_insensitive_and_keeps_name_limit() {
+        let mut seen = HashSet::new();
+        let a = unique_local(Path::new("dir"), "File.mp4", &mut seen);
+        let b = unique_local(Path::new("dir"), "file.mp4", &mut seen);
+        if cfg!(windows) {
+            assert_eq!(a, PathBuf::from("dir").join("File.mp4"));
+            assert_eq!(b, PathBuf::from("dir").join("file (1).mp4"));
+        } else {
+            assert_ne!(a, b);
+        }
+        let long = sanitize_name(&format!("{}.mkv", "x".repeat(300)));
+        let mut seen2 = HashSet::new();
+        let first = unique_local(Path::new("d"), &long, &mut seen2);
+        let second = unique_local(Path::new("d"), &long, &mut seen2);
+        assert_ne!(first, second);
+        let fname = second.file_name().unwrap().to_string_lossy().to_string();
+        assert_eq!(utf16_units(&fname), MAX_LOCAL_NAME_UNITS);
+        assert!(fname.ends_with(".mkv"), "{fname}");
+        assert!(fname.contains(" (1)"), "{fname}");
+        let pn = crate::verify::part_path(&second)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(utf16_units(&pn) <= 255);
+        // Имя после санитизации и суффикса не должно повторять уже занятое без учёта регистра.
+        assert_ne!(path_key(&first), path_key(&second));
     }
 }

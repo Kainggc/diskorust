@@ -781,7 +781,7 @@ impl Root {
 
     /// Открыть папку в проводнике Windows (если её ещё нет — сообщить).
     pub(crate) fn open_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if !path.exists() {
+        if !yd_core::fs_path(&path).exists() {
             self.push_log(format!("Папка ещё не создана: {}", path.display()));
             cx.notify();
             return;

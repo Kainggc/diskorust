@@ -1,3 +1,4 @@
+use crate::paths::fs_path;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -64,8 +65,8 @@ impl AppPaths {
 
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
         self.migrate_legacy();
-        std::fs::create_dir_all(&self.data_dir)?;
-        std::fs::create_dir_all(self.logs_dir())?;
+        std::fs::create_dir_all(fs_path(&self.data_dir))?;
+        std::fs::create_dir_all(fs_path(&self.logs_dir()))?;
         Ok(())
     }
 
@@ -75,32 +76,32 @@ impl AppPaths {
     /// запущенного процесса.
     pub fn migrate_legacy(&self) {
         let Some(old) = Self::legacy_dir() else { return };
-        if old == self.data_dir || self.db_path().exists() {
+        if old == self.data_dir || std::fs::metadata(fs_path(&self.db_path())).is_ok() {
             return;
         }
-        let _ = std::fs::create_dir_all(&self.data_dir);
+        let _ = std::fs::create_dir_all(fs_path(&self.data_dir));
         for name in ["state.db"] {
             let src = old.join(name);
-            if src.is_file() {
+            if std::fs::metadata(fs_path(&src)).map(|m| m.is_file()).unwrap_or(false) {
                 let dst = self.data_dir.join(name);
-                if !dst.exists() {
-                    if std::fs::rename(&src, &dst).is_err() {
-                        if std::fs::copy(&src, &dst).is_ok() {
-                            let _ = std::fs::remove_file(&src);
+                if std::fs::metadata(fs_path(&dst)).is_err() {
+                    if std::fs::rename(fs_path(&src), fs_path(&dst)).is_err() {
+                        if std::fs::copy(fs_path(&src), fs_path(&dst)).is_ok() {
+                            let _ = std::fs::remove_file(fs_path(&src));
                         }
                     }
                 }
             }
         }
         let old_logs = old.join("logs");
-        if old_logs.is_dir() {
+        if std::fs::metadata(fs_path(&old_logs)).map(|m| m.is_dir()).unwrap_or(false) {
             let new_logs = self.logs_dir();
-            let _ = std::fs::create_dir_all(&new_logs);
-            if let Ok(rd) = std::fs::read_dir(&old_logs) {
+            let _ = std::fs::create_dir_all(fs_path(&new_logs));
+            if let Ok(rd) = std::fs::read_dir(fs_path(&old_logs)) {
                 for e in rd.flatten() {
                     let dst = new_logs.join(e.file_name());
-                    if !dst.exists() {
-                        let _ = std::fs::rename(e.path(), &dst);
+                    if std::fs::metadata(fs_path(&dst)).is_err() {
+                        let _ = std::fs::rename(e.path(), fs_path(&dst));
                     }
                 }
             }

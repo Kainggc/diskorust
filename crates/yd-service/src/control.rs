@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use uuid::Uuid;
+use yd_core::fs_path;
 
 /// Версия контрольного API.
 pub const API_VERSION: u32 = 1;
@@ -38,23 +39,23 @@ pub fn generate_token() -> String {
 
 pub fn write_control_info(path: &Path, info: &ControlInfo) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(fs_path(parent))?;
     }
     let json = serde_json::to_vec_pretty(info)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(path, json)?;
+    std::fs::write(fs_path(path), json)?;
     // В control.json лежит Bearer-токен локального API — доступ только владельцу.
     crate::file_acl::restrict_to_owner(path);
     Ok(())
 }
 
 pub fn read_control_info(path: &Path) -> Option<ControlInfo> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = std::fs::read(fs_path(path)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
 pub fn remove_control_info(path: &Path) {
-    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(fs_path(path));
 }
 
 #[cfg(test)]

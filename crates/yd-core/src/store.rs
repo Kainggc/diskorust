@@ -44,7 +44,7 @@ pub struct Store {
 impl Store {
     /// Открыть (или создать) базу по пути.
     pub fn open(path: impl AsRef<Path>) -> CoreResult<Self> {
-        let db = Database::create(path.as_ref())?;
+        let db = Database::create(crate::paths::fs_path(path.as_ref()))?;
         let store = Self { db };
         store.init()?;
         store.check_schema()?;

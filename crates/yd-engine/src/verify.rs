@@ -9,7 +9,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use yd_core::{FileStatus, HashAlgo};
+use yd_core::{FileStatus, HashAlgo, fs_path};
 
 use crate::engine::{Engine, FileSlot, TaskRuntime};
 
@@ -96,7 +96,7 @@ impl Hasher {
 
 /// Потоковый хэш файла (SHA-256 или MD5), hex в нижнем регистре.
 pub fn hash_file(path: &Path, algo: HashAlgo) -> io::Result<String> {
-    let mut f = File::open(path)?;
+    let mut f = File::open(fs_path(path))?;
     let mut h = Hasher::new(algo);
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
@@ -137,7 +137,7 @@ pub fn verify_entry(
 /// (либо хэша в метаданных нет), `Err(причина)` — проблема.
 pub async fn verify_one(rt: &Arc<TaskRuntime>, slot: &FileSlot) -> Result<(), String> {
     let target = rt.task.dest_dir.join(&slot.local_rel);
-    if !target.exists() {
+    if std::fs::metadata(fs_path(&target)).is_err() {
         return Err("файл отсутствует".to_string());
     }
     let Some((algo, expected)) = slot.best_hash() else {

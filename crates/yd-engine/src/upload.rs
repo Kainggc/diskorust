@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
 use yd_api::ApiError;
-use yd_core::{FileStatus, HashAlgo};
+use yd_core::{FileStatus, HashAlgo, fs_path};
 
 /// Размер чанка чтения файла при выгрузке.
 const CHUNK_BYTES: usize = 256 * 1024;
@@ -110,7 +110,8 @@ pub fn scan_local(
         if cancel.is_cancelled() {
             break;
         }
-        let meta = std::fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let meta =
+            std::fs::metadata(fs_path(p)).map_err(|e| format!("{}: {e}", p.display()))?;
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -137,7 +138,8 @@ fn walk_dir(
     scan: &mut UploadScan,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
-    let rd = std::fs::read_dir(local).map_err(|e| format!("{}: {e}", local.display()))?;
+    let rd =
+        std::fs::read_dir(fs_path(local)).map_err(|e| format!("{}: {e}", local.display()))?;
     let mut entries = Vec::new();
     for e in rd {
         if cancel.is_cancelled() {
@@ -150,20 +152,23 @@ fn walk_dir(
         if cancel.is_cancelled() {
             return Ok(());
         }
+        // Обычный путь (без verbatim-префикса) для базы/UI; к файловой
+        // системе обращаемся через fs_path.
+        let entry_path = local.join(e.file_name());
         let ft = e
             .file_type()
-            .map_err(|err| format!("{}: {err}", e.path().display()))?;
+            .map_err(|err| format!("{}: {err}", entry_path.display()))?;
         let name = e.file_name().to_string_lossy().to_string();
         if ft.is_dir() {
             let r = join_remote(remote, &name);
             scan.dirs.push(r.clone());
-            walk_dir(&e.path(), &r, scan, cancel)?;
+            walk_dir(&entry_path, &r, scan, cancel)?;
         } else if ft.is_file() {
             let meta = e
                 .metadata()
-                .map_err(|err| format!("{}: {err}", e.path().display()))?;
+                .map_err(|err| format!("{}: {err}", entry_path.display()))?;
             scan.files.push(LocalFile {
-                local_abs: e.path(),
+                local_abs: entry_path,
                 remote_path: join_remote(remote, &name),
                 size: meta.len(),
                 mtime_ms: meta_mtime_ms(&meta),
@@ -246,7 +251,7 @@ async fn check_local(
     slot: &FileSlot,
     baseline_mtime: &mut Option<u64>,
 ) -> Result<(), String> {
-    let meta = tokio::fs::metadata(path)
+    let meta = tokio::fs::metadata(fs_path(path))
         .await
         .map_err(|e| format!("файл {}: {e}", path.display()))?;
     if meta.len() != slot.size {
@@ -623,7 +628,7 @@ async fn upload_one(
             // Тело и запрос создаются в отдельной задаче-ветке select, чтобы
             // пауза/отмена сразу обрывала передачу.
             async move {
-                let mut file = match tokio::fs::File::open(&path).await {
+                let mut file = match tokio::fs::File::open(fs_path(&path)).await {
                     Ok(f) => f,
                     Err(e) => {
                         return ChunkSend::Error(ApiError::Decode(format!(

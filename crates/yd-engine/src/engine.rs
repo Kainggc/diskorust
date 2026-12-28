@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 use yd_api::{DiskClient, MailRuClient, PublicSource, detect_public_link};
 use yd_core::{
     CoreError, CoreResult, FileEntry, FileStatus, HashAlgo, Store, Task, TaskId, TaskKind,
-    TaskOptions, TaskSource, TaskStatus,
+    TaskOptions, TaskSource, TaskStatus, fs_path,
 };
 
 /// Размер канала событий (при переполнении подписчик получает `Lagged`).
@@ -799,7 +799,7 @@ impl Engine {
         let mut abs_paths: Vec<std::path::PathBuf> = Vec::with_capacity(paths.len());
         for p in paths {
             let abs = if p.is_absolute() { p.clone() } else { cwd.join(&p) };
-            if !abs.exists() {
+            if std::fs::metadata(fs_path(&abs)).is_err() {
                 return Err(CoreError::InvalidInput(format!(
                     "путь не найден: {}",
                     abs.display()
@@ -1021,7 +1021,7 @@ impl Engine {
                         slot.set_error(None);
                         slot.set_status(FileStatus::Skipped);
                         let target = dest.join(&slot.local_rel);
-                        let _ = std::fs::remove_file(verify::part_path(&target));
+                        let _ = std::fs::remove_file(fs_path(&verify::part_path(&target)));
                         rt.touch(idx);
                     }
                     (false, FileStatus::Skipped) => {
@@ -1054,7 +1054,7 @@ impl Engine {
                         e.bytes_done = 0;
                         e.error = None;
                         let target = dest.join(&e.local_rel);
-                        let _ = std::fs::remove_file(verify::part_path(&target));
+                        let _ = std::fs::remove_file(fs_path(&verify::part_path(&target)));
                         changed.push(e.clone());
                     }
                     (false, FileStatus::Skipped) => {
@@ -1233,7 +1233,7 @@ impl Engine {
                 let target = dest_dir.join(&e.local_rel);
                 e.status == FileStatus::Done
                     || (e.status == FileStatus::Failed
-                        && !crate::verify::part_path(&target).exists())
+                        && std::fs::metadata(fs_path(&crate::verify::part_path(&target))).is_err())
             })
             .collect();
         let checked = include.iter().filter(|&&b| b).count();
@@ -1315,7 +1315,7 @@ impl Engine {
                     for f in files {
                         if f.status != FileStatus::Done {
                             let p = verify::part_path(&t.dest_dir.join(&f.local_rel));
-                            let _ = std::fs::remove_file(p);
+                            let _ = std::fs::remove_file(fs_path(&p));
                         }
                     }
                 }
@@ -1343,7 +1343,7 @@ impl Engine {
             for f in files {
                 if f.status != FileStatus::Done {
                     let target = t.dest_dir.join(&f.local_rel);
-                    let _ = std::fs::remove_file(verify::part_path(&target));
+                    let _ = std::fs::remove_file(fs_path(&verify::part_path(&target)));
                 }
             }
         }
@@ -1985,7 +1985,7 @@ impl Engine {
                 for s in slots.iter() {
                     if s.status() != FileStatus::Done {
                         let target = rt.task_base().dest_dir.join(&s.local_rel);
-                        let _ = tokio::fs::remove_file(verify::part_path(&target)).await;
+                        let _ = tokio::fs::remove_file(fs_path(&verify::part_path(&target))).await;
                     }
                 }
             }
@@ -2014,7 +2014,7 @@ fn common_local_root(paths: &[std::path::PathBuf]) -> std::path::PathBuf {
     let dirs: Vec<Vec<std::path::Component<'_>>> = paths
         .iter()
         .map(|p| {
-            let d = if p.is_dir() {
+            let d = if std::fs::metadata(fs_path(p)).map(|m| m.is_dir()).unwrap_or(false) {
                 p.as_path()
             } else {
                 p.parent().unwrap_or(p.as_path())

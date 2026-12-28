@@ -6,7 +6,8 @@
 pub fn restrict_to_owner(path: &std::path::Path) {
     #[cfg(windows)]
     {
-        let _ = imp::restrict(path);
+        let p = yd_core::fs_path(path);
+        let _ = imp::restrict(&p);
     }
     #[cfg(not(windows))]
     {
