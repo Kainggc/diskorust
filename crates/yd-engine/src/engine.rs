@@ -138,6 +138,7 @@ fn file_status_to_u8(s: FileStatus) -> u8 {
         FileStatus::Done => 5,
         FileStatus::Failed => 6,
         FileStatus::Skipped => 7,
+        FileStatus::AlreadyExists => 8,
     }
 }
 
@@ -150,6 +151,7 @@ fn u8_to_file_status(v: u8) -> FileStatus {
         5 => FileStatus::Done,
         6 => FileStatus::Failed,
         7 => FileStatus::Skipped,
+        8 => FileStatus::AlreadyExists,
         _ => FileStatus::Pending,
     }
 }
@@ -1058,7 +1060,7 @@ impl Engine {
         }
 
         // Если список файлов уже есть (пауза/ошибка/повтор) — продолжаем с ним
-        // (Done/Skipped остаются, остальные — заново); иначе обходим пути.
+        // (Done/AlreadyExists остаются, остальные — заново); иначе обходим пути.
         let stored_files = self.store.list_files(task_id)?;
         let slots: Option<Arc<Vec<FileSlot>>> = if stored_files.is_empty() {
             None
@@ -1068,11 +1070,11 @@ impl Engine {
                     .iter()
                     .map(|e| {
                         let force = match e.status {
-                            FileStatus::Done | FileStatus::Skipped => e.status,
+                            FileStatus::Done | FileStatus::AlreadyExists => e.status,
                             _ => FileStatus::Pending,
                         };
                         let slot = FileSlot::from_entry(e, Some(force));
-                        if !matches!(force, FileStatus::Done | FileStatus::Skipped) {
+                        if !matches!(force, FileStatus::Done | FileStatus::AlreadyExists) {
                             slot.bytes_done.store(0, Ordering::Relaxed);
                         }
                         slot
@@ -1090,7 +1092,8 @@ impl Engine {
         rt.status
             .store(task_status_to_u8(initial_status), Ordering::Relaxed);
         if let Some(s) = slots {
-            let finished = |st: FileStatus| matches!(st, FileStatus::Done | FileStatus::Skipped);
+            let finished =
+                |st: FileStatus| matches!(st, FileStatus::Done | FileStatus::AlreadyExists);
             rt.total_files.store(s.len() as u64, Ordering::Relaxed);
             rt.total_bytes
                 .store(s.iter().map(|f| f.size).sum(), Ordering::Relaxed);
@@ -1284,6 +1287,25 @@ impl Engine {
     /// Возвращает число затронутых задач.
     pub fn recover_on_startup(&self) -> CoreResult<usize> {
         let tasks = self.store.list_tasks()?;
+        // Миграция: раньше у выгрузки конфликт 409 (файл уже на Диске) писался
+        // как `Skipped` (теперь это только «не скачивать» у скачивания).
+        for t in &tasks {
+            if t.kind != TaskKind::Upload {
+                continue;
+            }
+            let files = self.store.list_files(&t.id)?;
+            let changed: Vec<FileEntry> = files
+                .into_iter()
+                .filter(|f| f.status == FileStatus::Skipped)
+                .map(|mut f| {
+                    f.status = FileStatus::AlreadyExists;
+                    f
+                })
+                .collect();
+            if !changed.is_empty() {
+                self.store.upsert_files(&changed)?;
+            }
+        }
         let mut n = 0usize;
         for mut t in tasks {
             if !t.status.is_active() {
@@ -1617,7 +1639,7 @@ impl Engine {
 
         let mut indices: Vec<u32> = slots
             .iter()
-            .filter(|s| !matches!(s.status(), FileStatus::Done | FileStatus::Skipped))
+            .filter(|s| !matches!(s.status(), FileStatus::Done | FileStatus::AlreadyExists))
             .map(|s| s.idx)
             .collect();
         indices.sort_by(|a, b| {
@@ -1665,7 +1687,7 @@ impl Engine {
 
         let not_done = slots
             .iter()
-            .filter(|s| !matches!(s.status(), FileStatus::Done | FileStatus::Skipped))
+            .filter(|s| !matches!(s.status(), FileStatus::Done | FileStatus::AlreadyExists))
             .count();
         if not_done == 0 {
             RunOutcome::Completed

@@ -155,6 +155,7 @@ pub(crate) fn build_file_rows(
         }
         return out;
     }
+    // Прямые файлы по папкам (папка → позиции в исходном порядке).
     let mut dirs: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
     for pos in 0..shown {
         let rel = match root {
@@ -180,21 +181,44 @@ pub(crate) fn build_file_rows(
             });
         }
     }
-    let mut all_dirs: Vec<String> = Vec::new();
+    // Все папки, включая промежуточные (BTreeSet — без линейного contains).
+    let mut all_set: std::collections::BTreeSet<String> = Default::default();
     for k in dirs.keys() {
-        let mut cur = k.clone();
-        while !cur.is_empty() {
-            if !all_dirs.contains(&cur) {
-                all_dirs.push(cur.clone());
-            }
+        let mut cur = k.as_str();
+        while !cur.is_empty() && all_set.insert(cur.to_string()) {
             cur = match cur.rsplit_once('\\') {
-                Some((p, _)) => p.to_string(),
-                None => String::new(),
+                Some((p, _)) => p,
+                None => "",
             };
         }
     }
     // Дети сразу после родителя: '\\' считаем меньше любого символа.
+    let mut all_dirs: Vec<String> = all_set.into_iter().collect();
     all_dirs.sort_by_key(|s| s.replace('\\', "\u{0}"));
+    // Прямые дочерние папки (в порядке all_dirs) — сборка поддеревьев за O(D+F).
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    for d in &all_dirs {
+        let parent = match d.rsplit_once('\\') {
+            Some((p, _)) => p,
+            None => "",
+        };
+        if !parent.is_empty() {
+            children.entry(parent.to_string()).or_default().push(d.clone());
+        }
+    }
+    // Поддеревья снизу вверх: subtree[d] = прямые файлы d + поддеревья детей.
+    let mut subtree: HashMap<String, Vec<usize>> = HashMap::with_capacity(all_dirs.len());
+    for d in all_dirs.iter().rev() {
+        let mut v: Vec<usize> = dirs.get(d).cloned().unwrap_or_default();
+        if let Some(ch) = children.get(d) {
+            for c in ch {
+                if let Some(sub) = subtree.get(c) {
+                    v.extend(sub.iter().copied());
+                }
+            }
+        }
+        subtree.insert(d.clone(), v);
+    }
     let is_collapsed = |path: &str| collapsed.contains(&format!("{task_id}|{path}"));
     for d in all_dirs {
         let mut hidden = false;
@@ -209,24 +233,18 @@ pub(crate) fn build_file_rows(
         if hidden {
             continue;
         }
-        let prefix = format!("{d}\\");
-        let mut subtree: Vec<usize> = Vec::new();
-        for (k, v) in dirs.iter() {
-            if k == &d || k.starts_with(&prefix) {
-                subtree.extend(v.iter().copied());
-            }
-        }
         let depth = d.matches('\\').count();
         let name = d
             .rsplit_once('\\')
             .map(|(_, n)| n.to_string())
             .unwrap_or_else(|| d.clone());
         let collapsed_now = is_collapsed(&d);
+        let files_in_tree = subtree.remove(&d).unwrap_or_default();
         out.push(FileListRow::Dir {
             path: d.clone(),
             name,
             depth,
-            files: subtree,
+            files: files_in_tree,
         });
         if !collapsed_now {
             if let Some(positions) = dirs.get(&d) {
@@ -283,4 +301,81 @@ pub(crate) struct LogEntry {
     pub(crate) time: String,
     pub(crate) text: String,
     pub(crate) error: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileListRow, build_file_rows};
+    use crate::prelude::FileStatus;
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    fn entry(idx: u32, rel: &str) -> yd_core::FileEntry {
+        yd_core::FileEntry {
+            task_id: "t".into(),
+            idx,
+            remote_path: format!("/{rel}"),
+            local_rel: PathBuf::from(rel),
+            size: 10,
+            md5: None,
+            sha256: None,
+            mrcloud_hash: None,
+            status: FileStatus::Pending,
+            bytes_done: 0,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn file_rows_tree_order_depth_and_collapse() {
+        let files = vec![
+            entry(0, "r.txt"),
+            entry(1, "a\\one.bin"),
+            entry(2, "a\\b\\two.bin"),
+            entry(3, "a\\b\\c\\three.bin"),
+            entry(4, "z\\four.bin"),
+        ];
+        let none = HashSet::new();
+        let rows = build_file_rows(&files, files.len(), false, None, &none, "t");
+        // Порядок: корневой файл, затем папки (родитель раньше детей), их файлы.
+        let descr: Vec<String> = rows
+            .iter()
+            .map(|r| match r {
+                FileListRow::Dir { path, depth, files, .. } => {
+                    format!("D:{path}:{depth}:{}", files.len())
+                }
+                FileListRow::File { pos, depth } => format!("F:{pos}:{depth}"),
+            })
+            .collect();
+        assert_eq!(
+            descr,
+            vec![
+                "F:0:0",
+                "D:a:0:3",
+                "F:1:1",
+                "D:a\\b:1:2",
+                "F:2:2",
+                "D:a\\b\\c:2:1",
+                "F:3:3",
+                "D:z:0:1",
+                "F:4:1",
+            ]
+        );
+        // Свёрнутая папка a — её файлы и вложенные папки не показываются.
+        let mut col = HashSet::new();
+        col.insert("t|a".to_string());
+        let rows = build_file_rows(&files, files.len(), false, None, &col, "t");
+        let names: Vec<String> = rows
+            .iter()
+            .map(|r| match r {
+                FileListRow::Dir { path, .. } => format!("D:{path}"),
+                FileListRow::File { pos, .. } => format!("F:{pos}"),
+            })
+            .collect();
+        assert_eq!(names, vec!["F:0", "D:a", "D:z", "F:4"]);
+        // У выгрузки — плоско.
+        let up = build_file_rows(&files, 2, true, None, &none, "t");
+        assert_eq!(up.len(), 2);
+        assert!(matches!(up[0], FileListRow::File { pos: 0, depth: 0 }));
+    }
 }

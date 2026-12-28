@@ -169,6 +169,7 @@ pub(crate) fn file_status_text(s: FileStatus) -> &'static str {
         FileStatus::Done => "готово",
         FileStatus::Failed => "ошибка",
         FileStatus::Skipped => "пропущен",
+        FileStatus::AlreadyExists => "уже на Диске",
         FileStatus::Paused => "пауза",
         FileStatus::Uploading => "выгрузка",
     }
@@ -178,7 +179,9 @@ pub(crate) fn file_status_color(s: FileStatus, p: Pal) -> Hsla {
     match s {
         FileStatus::Done => p.ok,
         FileStatus::Failed => p.err,
-        FileStatus::Paused | FileStatus::Pending | FileStatus::Skipped => p.muted,
+        FileStatus::Paused | FileStatus::Pending | FileStatus::Skipped | FileStatus::AlreadyExists => {
+            p.muted
+        }
         _ => p.run,
     }
 }

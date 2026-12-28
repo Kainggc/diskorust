@@ -221,11 +221,11 @@ pub async fn worker_loop(
                 rt.end_file(idx);
             }
             UploadOutcome::Skipped => {
-                // Файл уже есть на Диске: считаем готовым (прогресс 100 %).
+                // Файл уже есть на Диске (409): считаем готовым (прогресс 100 %).
                 let sent = slot.bytes_done.swap(slot.size, Ordering::Relaxed);
                 add_task_bytes(&rt, slot.size as i64 - sent as i64);
                 slot.set_error(None);
-                slot.set_status(FileStatus::Skipped);
+                slot.set_status(FileStatus::AlreadyExists);
                 rt.done_files.fetch_add(1, Ordering::Relaxed);
                 rt.end_file(idx);
             }

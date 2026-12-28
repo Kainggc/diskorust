@@ -872,7 +872,7 @@ impl Root {
                         .rounded(px(2.)),
                 );
             }
-            let skipped_file = f.status == FileStatus::Skipped;
+            let skipped_file = matches!(f.status, FileStatus::Skipped | FileStatus::AlreadyExists);
             let mut row_el = div()
                 .flex()
                 .flex_row()

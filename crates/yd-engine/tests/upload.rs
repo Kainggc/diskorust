@@ -239,7 +239,7 @@ async fn overwrite_false_skips_existing_files() {
         .files
         .insert("/old.bin".into(), b"old".to_vec());
 
-    // Без перезаписи: файл на Диске уже есть → Skipped, содержимое не тронуто.
+    // Без перезаписи: файл на Диске уже есть → AlreadyExists, содержимое не тронуто.
     let engine = engine_for(dir.path(), &base, Some("tok"));
     let opts = TaskOptions {
         overwrite_uploads: false,
@@ -262,7 +262,7 @@ async fn overwrite_false_skips_existing_files() {
         TaskStatus::Completed
     );
     let files = engine.snapshot_files(&id).unwrap();
-    assert_eq!(files[0].status, FileStatus::Skipped);
+    assert_eq!(files[0].status, FileStatus::AlreadyExists);
     assert_eq!(mock.lock().unwrap().files.get("/x.bin").unwrap(), b"old");
 
     // С перезаписью — файл заменён.
