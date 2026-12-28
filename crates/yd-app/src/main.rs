@@ -2166,7 +2166,8 @@ impl Root {
         name: &str,
         has_done: bool,
         is_upload: bool,
-        has_pub_links: bool,
+        open_dir: PathBuf,
+        pub_url: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = matches!(
@@ -2175,6 +2176,7 @@ impl Root {
         );
         // Проверять хэши есть смысл только когда уже есть готовые файлы.
         let can_verify = !active && has_done;
+        let has_pub_links = pub_url.is_some();
         let mut row = div().flex().flex_row().items_center().gap_2();
         let name = name.to_string();
 
@@ -2211,6 +2213,17 @@ impl Root {
                     })),
             );
         }
+        // «Открыть папку» — справа от «Продолжить», для скачанных (файлы уже на диске).
+        if !active && !is_upload && !matches!(status, TaskStatus::Queued | TaskStatus::Scanning) {
+            let dir = open_dir.clone();
+            row = row.child(
+                Button::new("act-open-folder")
+                    .label("Открыть папку")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.open_folder(dir.clone(), cx)
+                    })),
+            );
+        }
         if can_verify {
             let id = id.to_string();
             let name = name.clone();
@@ -2237,6 +2250,24 @@ impl Root {
                         this.request_publish(pid.clone(), cx);
                     })),
             );
+            let dir_up = open_dir.clone();
+            row = row.child(
+                Button::new("act-open-folder-upload")
+                    .label("Открыть папку")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.open_folder(dir_up.clone(), cx)
+                    })),
+            );
+            if let Some(url) = &pub_url {
+                let u = url.clone();
+                row = row.child(
+                    Button::new("act-open-link")
+                        .label("Открыть ссылку")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.open_url(u.clone(), cx)
+                        })),
+                );
+            }
             if has_pub_links {
                 let uid = id.to_string();
                 row = row.child(
@@ -2499,18 +2530,12 @@ impl Root {
                     )
                     .child(
                         div()
-                            .id("open-dest")
-                            .cursor_pointer()
                             .flex_1()
                             .min_w_0()
                             .text_xs()
                             .text_color(pal.text)
                             .whitespace_normal()
-                            .hover(|s| s.text_color(pal.accent))
-                            .child(dest.display().to_string())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                this.open_folder(dest.clone(), cx)
-                            })),
+                            .child(dest.display().to_string()),
                     ),
             );
         if let Some(e) = &t.error {
@@ -2524,7 +2549,11 @@ impl Root {
             &title_text,
             has_done,
             is_upload,
-            self.public_links.contains_key(&t.id),
+            dest.clone(),
+            self.public_links
+                .get(&t.id)
+                .and_then(|v| v.first())
+                .map(|l| l.url.clone()),
             cx,
         ));
         // Публичная ссылка для завершённой выгрузки: «Получить ссылку» (в буфер) /
