@@ -5,6 +5,13 @@ use url::Url;
 ///
 /// Понимает `https://disk.yandex.ru/d/<key>`, `https://yadi.sk/d/<key>`,
 /// `https://disk.yandex.com/i/<key>` и т.п., а также «голый» ключ.
+///
+/// **Важно (проверено на живом API, 28.12.2026):** короткий ключ сам по себе
+/// (`AbCdEfGhIjKlMn`) API больше не принимает — 404 `DiskNotFoundError`.
+/// Работает полная публичная ссылка (`public_key=https://disk.yandex.ru/d/…`)
+/// или «непрозрачный» ключ из ответа API (`…==`). Поэтому из ссылки
+/// возвращается нормализованный URL (без query/fragment), а «голый» короткий
+/// ключ превращается в `https://disk.yandex.ru/d/<ключ>`.
 pub fn extract_public_key(input: &str) -> Result<String, ApiError> {
     let s = input.trim();
     if s.is_empty() {
@@ -31,16 +38,24 @@ pub fn extract_public_key(input: &str) -> Result<String, ApiError> {
             if let Some(pos) = segs.iter().position(|x| *x == "d" || *x == "i") {
                 if let Some(key) = segs.get(pos + 1) {
                     if !key.is_empty() {
-                        return Ok((*key).to_string());
+                        let mut normalized = url.clone();
+                        normalized.set_query(None);
+                        normalized.set_fragment(None);
+                        return Ok(normalized.to_string());
                     }
                 }
             }
             Err(ApiError::BadLink(s.to_string()))
         }
         Err(_) => {
-            // Не URL: принимаем как готовый ключ (base64-подобная строка).
+            // Не URL: «непрозрачный» ключ из ответа API (…==) — как есть;
+            // короткий ключ — превращаем в полную ссылку.
             if !s.contains('/') && !s.contains(char::is_whitespace) && s.len() >= 6 {
-                Ok(s.to_string())
+                if s.contains('=') {
+                    Ok(s.to_string())
+                } else {
+                    Ok(format!("https://disk.yandex.ru/d/{s}"))
+                }
             } else {
                 Err(ApiError::BadLink(s.to_string()))
             }
@@ -133,28 +148,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_common_links() {
+    fn parses_common_links_to_normalized_url() {
+        // Short key alone now 404s on the API; the full public URL is passed as public_key.
         assert_eq!(
             extract_public_key("https://disk.yandex.ru/d/AbC123_xY").unwrap(),
-            "AbC123_xY"
+            "https://disk.yandex.ru/d/AbC123_xY"
         );
         assert_eq!(
             extract_public_key("  https://yadi.sk/d/AbC123_xY  ").unwrap(),
-            "AbC123_xY"
+            "https://yadi.sk/d/AbC123_xY"
         );
         assert_eq!(
             extract_public_key("https://disk.yandex.com/d/AbC123_xY").unwrap(),
-            "AbC123_xY"
+            "https://disk.yandex.com/d/AbC123_xY"
         );
+        // query/fragment отбрасываются
         assert_eq!(
-            extract_public_key("https://disk.yandex.ru/i/AbC123_xY?utm=1").unwrap(),
-            "AbC123_xY"
+            extract_public_key("https://disk.yandex.ru/i/AbC123_xY?utm=1#x").unwrap(),
+            "https://disk.yandex.ru/i/AbC123_xY"
         );
     }
 
     #[test]
-    fn accepts_bare_key() {
+    fn accepts_bare_keys() {
+        // «Непрозрачный» ключ из ответа API — как есть.
         assert_eq!(extract_public_key("AbC123_xYz9=").unwrap(), "AbC123_xYz9=");
+        // Короткий ключ → полная ссылка (иначе API отвечает 404).
+        assert_eq!(
+            extract_public_key("AbCdEfGhIjKlMn").unwrap(),
+            "https://disk.yandex.ru/d/AbCdEfGhIjKlMn"
+        );
     }
 
     #[test]
@@ -191,11 +214,11 @@ mod tests {
     fn detects_yandex_links() {
         assert_eq!(
             detect_public_link("https://disk.yandex.ru/d/AbC123_xY").unwrap(),
-            PublicSource::Yandex { key: "AbC123_xY".into() }
+            PublicSource::Yandex { key: "https://disk.yandex.ru/d/AbC123_xY".into() }
         );
         assert_eq!(
             detect_public_link("https://yadi.sk/i/AbC123_xY").unwrap(),
-            PublicSource::Yandex { key: "AbC123_xY".into() }
+            PublicSource::Yandex { key: "https://yadi.sk/i/AbC123_xY".into() }
         );
         assert_eq!(
             detect_public_link("AbC123_xYz9=").unwrap(),
