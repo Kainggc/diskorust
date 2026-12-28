@@ -64,8 +64,9 @@ impl std::fmt::Display for TaskStatus {
 pub enum TaskSource {
     /// Публичная ссылка Яндекс.Диска.
     PublicLink { url: String, public_key: String },
-    /// Локальные пути (для выгрузки на Диск).
-    LocalPaths { paths: Vec<PathBuf> },
+    /// Локальные пути (для выгрузки на свой Диск): `dest_dir` — папка на
+    /// Диске, куда выгружаем (например `/backups` или `/`).
+    LocalPaths { paths: Vec<PathBuf>, dest_dir: String },
     /// Пути на своём Диске (для листинга/скачивания).
     AccountPaths { paths: Vec<String> },
 }
