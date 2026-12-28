@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — README очищен от разработческой части (сессия 8, доп. 76)
+- Из `README.md` убран раздел «Документация для разработки» (IDEA/REQUIREMENTS/PLAN/TASKS/PROGRESS) — пользовательский README только про программу. Для разработки отдельный файл `DEVELOPMENT.md`: документы проекта, сборка/архив, таблица крейтов, бинари. Архив `dist/yadirust-0.9.0-win64.zip` пересобран с чистым README (DEVELOPMENT.md в архив не кладётся).
+
+## 28.12.2026 — окно GUI в release без консоли (сессия 8, доп. 75)
+- `crates/yd-app/src/main.rs`: `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` — release-`yadirust.exe` теперь PE-подсистема GUI (2), консольное окно рядом с приложением больше не открывается; в debug консоль оставлена для логов. Проверено заголовком PE: release=2, debug=3; release пересобран, архив `dist/yadirust-0.9.0-win64.zip` обновлён.
+
 ## 28.12.2026 — настройка «Одновременные загрузки» в GUI с подсказкой (сессия 8, доп. 74)
 - `yd-app`: в «Настройках» новая секция «Одновременные загрузки» (перед «Целостность файлов»): поле `conc_input` (96 px, Enter = «Сохранить»), кнопка «Сохранить», подпись «сейчас: N (допустимо 1–128)»; при наведении на строку (`id("conc-row")`, `conc_hover`) — всплывающая подсказка (560 px, `bottom(36)`): 16 оптимально для быстрого интернета и SSD/NVMe; 4–8 — для HDD или таймаутов/429; больше 16 смысла нет; действует на новые и возобновлённые задачи. `Root`: поля `conc_input`, `concurrency_setting`, `conc_hover`, `apply_concurrency` (валидация 1..=128 → `SettingsPatch{concurrency}` в фоне, итог в журнал), значение обновляется в `refresh`.
 - Движок/сервис: `Engine.default_concurrency: AtomicUsize` (`Engine::concurrency()/set_concurrency(n)`; три места `unwrap_or(self.config.concurrency)` → `self.concurrency()`), `AppService::update_settings` вызывает `engine.set_concurrency(cur.concurrency)` после сохранения — меняется на лету (новые/возобновлённые задачи), тест в `settings_persist_and_default_dir_applies` (`svc.engine().concurrency() == 4`).

@@ -60,10 +60,3 @@ GUI, `yadirust-cli.exe` и `yadirust-mcp.exe` работают вместе: п�
 
 - Windows 10 / 11, 64 бит.
 - Интернет — для работы с Яндекс.Диском и Облаком Mail.ru.
-
-## Документация для разработки
-
-- Идея и фичи: [IDEA.md](IDEA.md)
-- Требования: [REQUIREMENTS.md](REQUIREMENTS.md)
-- Архитектура и план: [PLAN.md](PLAN.md)
-- Задачи: [TASKS.md](TASKS.md) · Журнал: [PROGRESS.md](PROGRESS.md) · Изменения: [CHANGELOG.md](CHANGELOG.md)

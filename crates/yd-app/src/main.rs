@@ -7,6 +7,9 @@
 //! при старте поднимается loopback-сервер и пишется `control.json`, чтобы
 //! `yadirust-mcp` и `yadirust-cli` (CLI) могли подключаться к запущенному приложению.
 
+// В release-сборке окно без консольного окна (в debug консоль остаётся для логов).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod snapshot;
 mod theme;
 mod ui_chrome;
