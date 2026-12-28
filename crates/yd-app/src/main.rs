@@ -400,7 +400,7 @@ impl Root {
 
         let url_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Публичная ссылка: disk.yandex.ru/d/… или cloud.mail.ru/public/…")
+                .placeholder("Публичная ссылка: disk.yandex.ru/d/… или cloud.mail.ru/…")
         });
         // Enter в поле ссылки = нажать «Скачать».
         cx.subscribe_in(
@@ -964,13 +964,17 @@ impl Root {
         } else {
             "Показать IP"
         };
-        div()
+        // Вся шапка — одна панель: логотип и название, поле ссылки с кнопками,
+        // затем подключение и «Настройки».
+        let mut header = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_3()
+            .gap_2()
             .px_4()
             .h(px(56.))
+            .w_full()
+            .min_w_0()
             .bg(pal.panel)
             .border_b_1()
             .border_color(pal.border)
@@ -999,22 +1003,67 @@ impl Root {
                     )
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(pal.text)
-                                    .child("Yadirust"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .child("публичные ссылки: Яндекс.Диск и Облако Mail.ru"),
-                            ),
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(pal.text)
+                            .whitespace_nowrap()
+                            .child("Yadirust"),
                     ),
+            )
+            .child(
+                div()
+                    .id("url-wrap")
+                    .w(px(390.))
+                    .min_w_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                    )
+                    .child(Input::new(&self.url_input)),
+            )
+            .child(
+                Button::new("dest-browse")
+                    .label("Выбрать папку…")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                        this.pick_folder(PickKind::TaskDest);
+                        cx.notify();
+                    })),
+            );
+        if let Some(d) = &self.dest_choice {
+            header = header.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .max_w(px(220.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .child(format!("→ {}", d.display())),
+                    )
+                    .child(
+                        Button::new("dest-reset")
+                            .ghost()
+                            .label("×")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.dest_choice = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        header
+            .child(
+                Button::new("add")
+                    .primary()
+                    .label("Скачать")
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
+                        this.on_add(window, cx)
+                    })),
             )
             .child(div().flex_1())
             .child(
@@ -1026,7 +1075,7 @@ impl Root {
                     .rounded(px(8.))
                     .text_xs()
                     .text_color(pal.muted)
-                    .max_w(px(640.))
+                    .max_w(px(360.))
                     .truncate()
                     .hover(|s| s.text_color(pal.text))
                     .child(conn_text)
@@ -1050,88 +1099,6 @@ impl Root {
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.open_settings(window, cx)
                     })),
-            )
-            .into_any_element()
-    }
-
-    fn render_add_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let pal = palette(Theme::global(cx).mode.is_dark());
-        let mut row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .id("url-wrap")
-                    .flex_1()
-                    .min_w_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
-                    )
-                    .child(Input::new(&self.url_input)),
-            )
-            .child(
-                Button::new("dest-browse")
-                    .label("Выбрать папку…")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                        this.pick_folder(PickKind::TaskDest);
-                        cx.notify();
-                    })),
-            );
-        if let Some(d) = &self.dest_choice {
-            row = row.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .max_w(px(280.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(pal.muted)
-                            .child(format!("→ {}", d.display())),
-                    )
-                    .child(
-                        Button::new("dest-reset")
-                            .ghost()
-                            .label("×")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                this.dest_choice = None;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-        row = row
-            .child(
-                Button::new("add")
-                    .primary()
-                    .label("Скачать")
-                    .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
-                        this.on_add(window, cx)
-                    })),
-            );
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .px_4()
-            .py_3()
-            .child(row)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(pal.muted)
-                    .child(format!(
-                        "Куда скачивать: по умолчанию — {} (сменить — в «Настройках»). \
-                         Кнопка «Выбрать папку…» — скачать эту загрузку в другую папку (не по умолчанию).",
-                        self.default_dir.display()
-                    )),
             )
             .into_any_element()
     }
@@ -2518,8 +2485,7 @@ impl Render for Root {
             .bg(pal.window)
             .text_color(pal.text)
             .text_sm()
-            .child(self.render_header(cx))
-            .child(self.render_add_bar(cx));
+            .child(self.render_header(cx));
         // Подвижный разделитель: ширина списка задач тянется мышью (240–680 px),
         // деталь занимает оставшееся место и подстраивается под ширину.
         root = root.child(

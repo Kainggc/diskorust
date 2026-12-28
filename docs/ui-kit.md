@@ -17,7 +17,7 @@ gpui-component 1.1): палитра, токены темы, готовые пр�
 
 | Поле | Светлая | Тёмная | Где используется |
 |---|---|---|---|
-| `window` | `#eef0f5` | `#141518` | фон окна (root), фон строки добавления |
+| `window` | `#eef0f5` | `#141518` | фон окна (root) |
 | `panel` | `#f7f8fb` | `#181a1e` | шапка, список задач, шапка журнала |
 | `detail` | `#ffffff` | `#141518` | панель детали, выбранная задача, фон полей настроек (светлая) |
 | `card` | `#f7f8fb` | `#1b1d22` | карточки статистики, баннер-карточка, инструкция, инлайн-фон (журнал/токен) |
@@ -92,8 +92,9 @@ c.list_hover = p.card;  c.list_even = p.panel;
 
 ```
 root (flex col, size_full, bg window, text sm)
-├─ render_header      h=56, bg panel, border_b
-├─ render_add_bar     px_4 py_3 (на фоне окна)
+├─ render_header      h=56, bg panel, border_b — одна панель: логотип+Yadirust,
+│                     поле ссылки (w 390), «Выбрать папку…» (+ чип пути), «Скачать»,
+│                     растяжка, плашка подключения (max_w 360), «Настройки»
 ├─ [баннер убран — сообщения идут в журнал]
 ├─ div(flex_1 min_h_0): h_resizable("main-split") + ResizableState
 │    ├─ resizable_panel(size 360, range 240..680) → render_master
@@ -113,11 +114,15 @@ root (flex col, size_full, bg window, text sm)
 
 ## 4. Готовые компоненты (рецепты)
 
-### Шапка (`render_header`)
-- Логотип: `div().w(px(28.)).h(px(28.)).rounded(px(8.)).bg(pal.accent).flex().items_center()
-  .justify_center().child("Y" text_sm BOLD accent_fg)`.
+### Шапка (`render_header`) — одна панель
+- Всё в одной строке h=56: логотип (квадрат 28px `bg(pal.accent)` с «Y» `accent_fg` BOLD) +
+  название «Yadirust» (`text_lg` BOLD, без подписи), поле ссылки `div().id("url-wrap").w(px(390.))`
+  (placeholder короткий: «Публичная ссылка: disk.yandex.ru/d/… или cloud.mail.ru/…»),
+  кнопки «Выбрать папку…» и «Скачать» (primary), при выбранной папке — чип `→ путь` с «×»
+  (`max_w 220`), растяжка `flex_1()`, плашка подключения, ghost-кнопка «Настройки».
+  Отдельной строки добавления и подсказки «Куда скачивать» нет (папка по умолчанию — в «Настройках»).
 - Плашка подключения: `div().id("conn").cursor_pointer().px_2().py_1().rounded(px(8.)).text_xs()
-  .text_color(pal.muted).max_w(px(640.)).truncate().hover(|s| s.text_color(pal.text))` —
+  .text_color(pal.muted).max_w(px(360.)).truncate().hover(|s| s.text_color(pal.text))` —
   `on_click` → перепроверка связи, `.context_menu(… PopupMenuItem …)` → ПКМ «Показать/Скрыть IP».
 - «Настройки» — `Button::new("settings").ghost()`.
 
