@@ -30,6 +30,17 @@ use yd_service::{
 
 // ---------- вспомогательные функции ----------
 
+/// Обрезает начало строки, оставляя конец: «D:\\Очень\\длинный\\путь\\Папка» → «…длинный\\путь\\Папка».
+fn ellipsize_start(s: &str, max_chars: usize) -> String {
+    let n = s.chars().count();
+    if n <= max_chars {
+        s.to_string()
+    } else {
+        let tail: String = s.chars().skip(n - max_chars + 1).collect();
+        format!("…{tail}")
+    }
+}
+
 fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
 }
@@ -1585,7 +1596,10 @@ impl Root {
                             .truncate()
                             .text_xs()
                             .text_color(pal.muted)
-                            .child(format!("→ {}", d.display())),
+                            .child(format!(
+                                "→ {}",
+                                ellipsize_start(&d.display().to_string(), 30)
+                            )),
                     )
                     .child(
                         Button::new("dest-reset")
