@@ -12,7 +12,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{Theme, ThemeMode, h_resizable, resizable_panel, ResizableState};
 use gpui_kit::*;
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -106,6 +106,12 @@ struct Root {
     default_dir: PathBuf,
     /// Показывать ли IP в плашке «Подключение к ЯД» (ПКМ → «Показать IP»).
     show_ip: Rc<Cell<bool>>,
+    /// Открыт ли оверлей «Настройки».
+    settings_open: bool,
+    /// Поле «Папка по умолчанию» в «Настройках».
+    settings_dir_input: Entity<InputState>,
+    /// Состояние подвижного разделителя между списком задач и деталью.
+    resizable_state: Entity<ResizableState>,
 }
 
 impl Root {
@@ -125,6 +131,10 @@ impl Root {
         });
         let dest_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Папка назначения (необязательно)"));
+        let settings_dir_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
+        });
+        let resizable_state = cx.new(|_| ResizableState::default());
 
         let mut root = Self {
             svc,
@@ -140,6 +150,9 @@ impl Root {
             msg: None,
             default_dir,
             show_ip: Rc::new(Cell::new(false)),
+            settings_open: false,
+            settings_dir_input,
+            resizable_state,
         };
         root.refresh();
         root.request_connection();
@@ -221,14 +234,21 @@ impl Root {
         });
     }
 
-    fn on_toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dark = Theme::global(cx).mode.is_dark();
-        let next = if dark {
-            ThemeMode::Light
-        } else {
-            ThemeMode::Dark
-        };
-        Theme::change(next, Some(window), cx);
+    fn set_theme(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
+        Theme::change(mode, Some(window), cx);
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = true;
+        let path = self.default_dir.display().to_string();
+        self.settings_dir_input
+            .update(cx, |st, cx| st.set_value(path, window, cx));
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
         cx.notify();
     }
 
@@ -269,13 +289,10 @@ impl Root {
         cx.notify();
     }
 
-    fn on_make_default(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let dest = self.dest_input.read(cx).value().trim().to_string();
+    fn on_save_default_dir(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let dest = self.settings_dir_input.read(cx).value().trim().to_string();
         if dest.is_empty() {
-            self.msg = Some(
-                "Впишите путь в поле «Папка назначения» и нажмите «Запомнить как папку» ещё раз."
-                    .into(),
-            );
+            self.msg = Some("Впишите путь к папке скачивания по умолчанию.".into());
             cx.notify();
             return;
         }
@@ -300,7 +317,6 @@ impl Root {
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = Theme::global(cx).colors;
-        let dark = Theme::global(cx).mode.is_dark();
         let conn_text = match self.conn.lock().unwrap().as_ref() {
             None => "Подключение к ЯД: проверка…".to_string(),
             Some(Ok(c)) => {
@@ -369,10 +385,10 @@ impl Root {
                     }),
             )
             .child(
-                Button::new("theme")
-                    .label(if dark { "Светлая тема" } else { "Тёмная тема" })
+                Button::new("settings")
+                    .label("Настройки")
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.on_toggle_theme(window, cx)
+                        this.open_settings(window, cx)
                     })),
             )
             .into_any_element()
@@ -412,13 +428,6 @@ impl Root {
                             .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                                 this.on_add(ev, window, cx)
                             })),
-                    )
-                    .child(
-                        Button::new("make-default")
-                            .label("Запомнить как папку")
-                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                                this.on_make_default(ev, window, cx)
-                            })),
                     ),
             )
             .child(
@@ -426,8 +435,8 @@ impl Root {
                     .text_xs()
                     .text_color(colors.muted_foreground)
                     .child(format!(
-                        "Куда скачивать: если «Папка назначения» пустая — файлы пойдут в папку по умолчанию ({}). \
-                         Впишите в поле другой путь, чтобы скачать в него; кнопка «Запомнить как папку» сделает этот путь папкой по умолчанию.",
+                        "Куда скачивать: «Папка назначения» пустая — папка по умолчанию ({}; сменить — в «Настройках»), \
+                         впишите другой путь — задача скачается в него.",
                         self.default_dir.display()
                     )),
             )
@@ -534,12 +543,12 @@ impl Root {
             );
         }
         div()
-            .w(px(360.))
+            .w_full()
             .h_full()
+            .min_w_0()
             .flex()
             .flex_col()
-            .border_r_1()
-            .border_color(colors.border)
+            .overflow_hidden()
             .child(
                 div()
                     .px_4()
@@ -638,7 +647,7 @@ impl Root {
         let colors = Theme::global(cx).colors;
         let Some(detail) = &self.detail else {
             return div()
-                .flex_1()
+                .w_full()
                 .h_full()
                 .flex()
                 .items_center()
@@ -655,13 +664,14 @@ impl Root {
         let status = t.status;
 
         let mut col = div()
-            .flex_1()
+            .w_full()
             .min_w_0()
             .h_full()
             .flex()
             .flex_col()
             .gap_2()
             .p_4()
+            .overflow_hidden()
             .child(
                 div()
                     .flex()
@@ -790,12 +800,144 @@ impl Root {
         .child(files_el)
         .into_any_element()
     }
+
+    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = Theme::global(cx).colors;
+        let dark = Theme::global(cx).mode.is_dark();
+        div()
+            .id("settings-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.close_settings(cx)))
+            .child(
+                div()
+                    .id("settings-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(560.))
+                    .max_w(relative(0.9))
+                    .bg(colors.background)
+                    .text_color(colors.foreground)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(colors.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .child(div().text_lg().font_weight(FontWeight::BOLD).child("Настройки"))
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("settings-close")
+                                    .ghost()
+                                    .label("Закрыть")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.close_settings(cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(colors.muted_foreground)
+                                    .child("Тема оформления"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("theme-light")
+                                            .label("Светлая")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                                this.set_theme(ThemeMode::Light, window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("theme-dark")
+                                            .label("Тёмная")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                                this.set_theme(ThemeMode::Dark, window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(colors.muted_foreground)
+                                            .child(format!(
+                                                "сейчас: {}",
+                                                if dark { "тёмная" } else { "светлая" }
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(colors.muted_foreground)
+                                    .child("Папка скачивания по умолчанию"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(Input::new(&self.settings_dir_input)),
+                                    )
+                                    .child(
+                                        Button::new("settings-save-dir")
+                                            .primary()
+                                            .label("Сохранить")
+                                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                                this.on_save_default_dir(ev, window, cx)
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(colors.muted_foreground)
+                                    .child(format!("Сейчас: {}", self.default_dir.display())),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Theme::global(cx).colors;
         let mut root = div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -807,15 +949,30 @@ impl Render for Root {
         if let Some(m) = self.msg.clone() {
             root = root.child(self.render_banner(m, cx));
         }
-        root.child(
+        // Подвижный разделитель: ширина списка задач тянется мышью (240–680 px),
+        // деталь занимает оставшееся место и подстраивается под ширину.
+        root = root.child(
             div()
                 .flex_1()
                 .min_h_0()
-                .flex()
-                .flex_row()
-                .child(self.render_master(cx))
-                .child(self.render_detail(cx)),
-        )
+                .w_full()
+                .overflow_hidden()
+                .child(
+                    h_resizable("main-split")
+                        .with_state(&self.resizable_state)
+                        .child(
+                            resizable_panel()
+                                .size(px(360.))
+                                .size_range(px(240.)..px(680.))
+                                .child(self.render_master(cx)),
+                        )
+                        .child(resizable_panel().child(self.render_detail(cx))),
+                ),
+        );
+        if self.settings_open {
+            root = root.child(self.render_settings(cx));
+        }
+        root
     }
 }
 
