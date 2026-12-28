@@ -5193,7 +5193,7 @@ fn icon_image() -> Arc<Image> {
     ICON.get_or_init(|| {
         Arc::new(Image::from_bytes(
             ImageFormat::Png,
-            include_bytes!("../../../assets/icon.png").to_vec(),
+            include_bytes!("../../../assets/logo.png").to_vec(),
         ))
     })
     .clone()
