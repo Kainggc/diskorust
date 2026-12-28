@@ -1,5 +1,9 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — аудит: GUI-снимки по событиям движка вместо опроса 250 мс + CI (сессия 8, доп. 68)
+- `snapshot_loop` больше не просыпается каждые 250 мс: ждёт событие движка `EngineEvent` (`svc.engine().subscribe()` через `rt.block_on(select!)`), будильник из UI (`tokio::sync::mpsc::UnboundedSender`, `snap_tx`) или таймаут-подстраховку (500 мс при активных задачах, 2 с в покое); частые события склеиваются (не чаще ~7 раз/с, 150 мс). `Runtime`-хендл передан в поток снимков.
+- `.github/workflows/ci.yml`: `cargo test --workspace` + `cargo clippy --workspace --all-targets` на windows-latest (push/pull_request). GUI пересобран (PID 4288, 0.9.0); версия не менялась.
+
 ## 28.12.2026 — аудит: блокирующие записи redb и I/O вынесены из async-потоков движка (сессия 8, доп. 67)
 - `Store::upsert_files_relaxed` — коммит с `Durability::None` (без fsync) для частых чекпоинтов прогресса; `flush_dirty` движка пишет через него. На диск данные попадают со следующим durable-коммитом (сводка задачи раз в секунду, пауза/финиш). Новый вариант `CoreError::Durability` (ошибка `set_durability`).
 - `ticker_loop`: `flush_dirty` и `upsert_task` (снимок) выполняются в `tokio::task::spawn_blocking` — fsync не блокирует async-воркеры, где идут 16 загрузок и потоковое хэширование. (Сам `h.update` в poll скачивания остался; его разгружают увеличенные воркеры.)

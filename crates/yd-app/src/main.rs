@@ -516,18 +516,54 @@ struct UiSnapshot {
 const DETAIL_WINDOW: u32 = 400;
 const DETAIL_WINDOW_MAX: u32 = 4000;
 
-/// Фоновый поток снимков: раз в 250 мс (или по будильнику) читает redb/движок —
-/// список задач и ОКНО файлов выбранной задачи (а не весь список) — и кладёт
-/// готовый снимок в слот. UI-поток только забирает снимок; диск не читает.
+/// Фоновый поток снимков. Просыпается ПО СОБЫТИЯМ движка (`EngineEvent`:
+/// прогресс, изменения файлов, смена статуса), по будильнику из UI (смена
+/// выбора, «Показать ещё», действия) или по таймауту-подстраховке (500 мс
+/// при активных задачах, 2 с в покое). Читает список задач и ОКНО файлов
+/// выбранной задачи и кладёт готовый снимок в слот; UI-поток диск не читает.
 fn snapshot_loop(
     svc: Arc<AppService>,
+    rt: tokio::runtime::Handle,
     selected_shared: Arc<Mutex<Option<String>>>,
     window_shared: Arc<Mutex<u32>>,
     slot: Arc<Mutex<Option<UiSnapshot>>>,
-    rx: std::sync::mpsc::Receiver<()>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<()>,
 ) {
+    // События движка вместо опроса по таймеру (раньше будили каждые 250 мс).
+    let mut events = svc.engine().subscribe();
+    let mut last_snap = Instant::now() - Duration::from_secs(1);
     loop {
-        let _ = rx.recv_timeout(Duration::from_millis(250));
+        let has_active = slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|s| {
+                s.tasks
+                    .iter()
+                    .any(|t| t.status.is_active() || matches!(t.status, TaskStatus::Queued | TaskStatus::Scanning))
+            })
+            .unwrap_or(true);
+        let wait = if has_active {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(2)
+        };
+        rt.block_on(async {
+            tokio::select! {
+                _ = rx.recv() => {}
+                ev = events.recv() => { let _ = ev; }
+                _ = tokio::time::sleep(wait) => {}
+            }
+        });
+        // Склеиваем частые события (прогресс/FileChanged): не чаще ~7 раз в секунду.
+        let min_gap = Duration::from_millis(150);
+        if let Some(rest) = min_gap.checked_sub(last_snap.elapsed()) {
+            std::thread::sleep(rest);
+        }
+        // Сбрасываем накопившиеся события и будильники — снимок один на пачку.
+        while events.try_recv().is_ok() {}
+        while rx.try_recv().is_ok() {}
+        last_snap = Instant::now();
         let selected = selected_shared
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -690,7 +726,7 @@ struct Root {
     /// Слот готового снимка (задачи + деталь + флаги) от фонового потока.
     snap_slot: Arc<Mutex<Option<UiSnapshot>>>,
     /// Будильник фонового потока снимков (обновить снимок пораньше).
-    snap_tx: std::sync::mpsc::Sender<()>,
+    snap_tx: tokio::sync::mpsc::UnboundedSender<()>,
     /// Флаги задач для ПКМ-меню (из снимка).
     task_flags: HashMap<String, TaskFlags>,
     /// Сколько файлов выбранной задачи запрашивать у детали (окно).
@@ -763,7 +799,7 @@ impl Root {
         let selected_shared: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let window_shared: Arc<Mutex<u32>> = Arc::new(Mutex::new(DETAIL_WINDOW));
         let snap_slot: Arc<Mutex<Option<UiSnapshot>>> = Arc::new(Mutex::new(None));
-        let (snap_tx, snap_rx) = std::sync::mpsc::channel::<()>();
+        let (snap_tx, snap_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
 
         let mut root = Self {
             svc,
@@ -845,10 +881,13 @@ impl Root {
         // вне UI-потока; UI раз в тик забирает готовый снимок.
         {
             let svc_w = root.svc.clone();
+            let rt_w = root.rt.clone();
             let sel_w = root.selected_shared.clone();
             let win_w = root.window_shared.clone();
             let slot_w = root.snap_slot.clone();
-            std::thread::spawn(move || snapshot_loop(svc_w, sel_w, win_w, slot_w, snap_rx));
+            std::thread::spawn(move || {
+                snapshot_loop(svc_w, rt_w, sel_w, win_w, slot_w, snap_rx)
+            });
         }
         let _ = root.snap_tx.send(());
         root.refresh();
