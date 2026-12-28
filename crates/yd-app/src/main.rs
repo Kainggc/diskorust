@@ -16,7 +16,7 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{Theme, ThemeMode, h_resizable, resizable_panel, ResizableState};
 use gpui_kit::*;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -325,6 +325,123 @@ struct FileSpeed {
 /// Общий первый компонент пути у показанных файлов (корневая папка публичной
 /// ссылки). Если он есть у всех файлов и внутри него есть путь — возвращаем
 /// его имя, чтобы не показывать корневую папку в списке файлов.
+/// Строка плоского списка файлов: папка (со всеми потомками) или файл.
+enum FileListRow {
+    Dir {
+        path: String,
+        name: String,
+        depth: usize,
+        files: Vec<usize>,
+    },
+    File {
+        pos: usize,
+        depth: usize,
+    },
+}
+
+/// Дерево файлов для списка: папки (сворачиваемые) + файлы; у выгрузки — плоско.
+fn build_file_rows(
+    files: &[yd_core::FileEntry],
+    shown: usize,
+    is_upload: bool,
+    root: Option<&str>,
+    collapsed: &HashSet<String>,
+    task_id: &str,
+) -> Vec<FileListRow> {
+    let mut out = Vec::new();
+    if is_upload {
+        for pos in 0..shown {
+            out.push(FileListRow::File { pos, depth: 0 });
+        }
+        return out;
+    }
+    let mut dirs: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+    for pos in 0..shown {
+        let rel = match root {
+            Some(r) => files[pos]
+                .local_rel
+                .strip_prefix(std::path::Path::new(r))
+                .unwrap_or(&files[pos].local_rel)
+                .to_string_lossy()
+                .into_owned(),
+            None => files[pos].local_rel.to_string_lossy().into_owned(),
+        };
+        let dir = match rel.rsplit_once('\\') {
+            Some((d, _)) => d.to_string(),
+            None => String::new(),
+        };
+        dirs.entry(dir).or_default().push(pos);
+    }
+    if let Some(positions) = dirs.get("") {
+        for pos in positions {
+            out.push(FileListRow::File {
+                pos: *pos,
+                depth: 0,
+            });
+        }
+    }
+    let mut all_dirs: Vec<String> = Vec::new();
+    for k in dirs.keys() {
+        let mut cur = k.clone();
+        while !cur.is_empty() {
+            if !all_dirs.contains(&cur) {
+                all_dirs.push(cur.clone());
+            }
+            cur = match cur.rsplit_once('\\') {
+                Some((p, _)) => p.to_string(),
+                None => String::new(),
+            };
+        }
+    }
+    // Дети сразу после родителя: '\\' считаем меньше любого символа.
+    all_dirs.sort_by_key(|s| s.replace('\\', "\u{0}"));
+    let is_collapsed = |path: &str| collapsed.contains(&format!("{task_id}|{path}"));
+    for d in all_dirs {
+        let mut hidden = false;
+        let mut cur = d.as_str();
+        while let Some((p, _)) = cur.rsplit_once('\\') {
+            if is_collapsed(p) {
+                hidden = true;
+                break;
+            }
+            cur = p;
+        }
+        if hidden {
+            continue;
+        }
+        let prefix = format!("{d}\\");
+        let mut subtree: Vec<usize> = Vec::new();
+        for (k, v) in dirs.iter() {
+            if k == &d || k.starts_with(&prefix) {
+                subtree.extend(v.iter().copied());
+            }
+        }
+        let depth = d.matches('\\').count();
+        let name = d
+            .rsplit_once('\\')
+            .map(|(_, n)| n.to_string())
+            .unwrap_or_else(|| d.clone());
+        let collapsed_now = is_collapsed(&d);
+        out.push(FileListRow::Dir {
+            path: d.clone(),
+            name,
+            depth,
+            files: subtree,
+        });
+        if !collapsed_now {
+            if let Some(positions) = dirs.get(&d) {
+                for pos in positions {
+                    out.push(FileListRow::File {
+                        pos: *pos,
+                        depth: depth + 1,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 fn common_root<'a>(files: &'a [yd_core::FileEntry], shown: usize) -> Option<&'a str> {
     let mut it = files.iter().take(shown);
     let first = it.next()?;
@@ -435,6 +552,8 @@ struct Root {
     token_help_open: bool,
     /// Открыто окно «Возможности без подключения».
     offline_help_open: bool,
+    /// Свёрнутые папки в списке файлов: ключ `"<task_id>|<путь>"`.
+    collapsed_dirs: HashSet<String>,
     /// Раскрытые секции окна «Как подключить аккаунт?»: 1 — приложение,
     /// 2 — вариант 1 (код), 3 — вариант 2 (токен), 4 — безопасность.
     help_sec: [bool; 4],
@@ -578,6 +697,7 @@ impl Root {
             account_err: None,
             token_help_open: false,
             offline_help_open: false,
+            collapsed_dirs: HashSet::new(),
             help_sec: [true, true, false, false],
             upload_open: false,
             upload_picks: Vec::new(),
@@ -2549,13 +2669,7 @@ impl Root {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .text_color(pal.muted)
-                            .child(format!("Файлов: {} из {}", t.done_files, t.total_files)),
-                    )
+                    .child(div().flex_1())
                     .child(
                         div()
                             .text_sm()
@@ -2612,7 +2726,7 @@ impl Root {
                     .child(stat(tf.format_counter(remaining), "осталось"))
                     .child(stat(
                         format!("{} из {}", t.done_files, t.total_files),
-                        "файлов",
+                        "файлов скачано",
                     ))
                     .child(stat(speed_text, "скорость")),
             )
@@ -2741,13 +2855,8 @@ impl Root {
             .overflow_y_scroll();
         let shown = detail.files.len().min(400);
         let root = common_root(&detail.files, shown);
-        // Выбор файлов для скачивания (вариант C): счётчик + «Все / Ничего / Инвертировать».
+        // Пропущенные файлы: показываем строку «Скачивать: …» и кнопку «Все».
         if !is_upload && !detail.files.is_empty() {
-            let skippable: Vec<&yd_core::FileEntry> = detail
-                .files
-                .iter()
-                .filter(|f| f.status != FileStatus::Done)
-                .collect();
             let live = detail
                 .files
                 .iter()
@@ -2759,72 +2868,43 @@ impl Root {
                 .filter(|f| f.status != FileStatus::Skipped)
                 .map(|f| f.size)
                 .sum();
-            let to_skip: Vec<u32> = skippable
-                .iter()
-                .filter(|f| f.status != FileStatus::Skipped)
-                .map(|f| f.idx)
-                .collect();
-            let to_unskip: Vec<u32> = skippable
+            let to_unskip: Vec<u32> = detail
+                .files
                 .iter()
                 .filter(|f| f.status == FileStatus::Skipped)
                 .map(|f| f.idx)
                 .collect();
-            let all_to_unskip = to_unskip.clone();
-            let all_to_skip = to_skip.clone();
-            let inv_skip = to_skip.clone();
-            let inv_unskip = to_unskip.clone();
-            let tid_all = t.id.clone();
-            let tid_none = t.id.clone();
-            let tid_inv = t.id.clone();
-            let tid_inv2 = t.id.clone();
-            let mut bar = div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .mb_2()
-                .text_xs()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .child(format!(
-                            "Скачивать: {} из {} файлов · {}",
-                            live,
-                            detail.files.len(),
-                            ff.format_size(live_bytes)
-                        )),
-                )
-                .child(div().flex_1());
             if !to_unskip.is_empty() {
-                bar = bar.child(
-                    Button::new("files-all")
-                        .label("Все")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                            this.set_files_skipped(tid_all.clone(), all_to_unskip.clone(), false, cx);
-                        })),
+                let tid_all = t.id.clone();
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .mb_2()
+                        .text_xs()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text)
+                                .child(format!(
+                                    "Скачивать: {} из {} файлов · {}",
+                                    live,
+                                    detail.files.len(),
+                                    ff.format_size(live_bytes)
+                                )),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("files-all")
+                                .label("Все")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    this.set_files_skipped(tid_all.clone(), to_unskip.clone(), false, cx);
+                                })),
+                        ),
                 );
             }
-            if !to_skip.is_empty() {
-                bar = bar.child(
-                    Button::new("files-none")
-                        .label("Ничего")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                            this.set_files_skipped(tid_none.clone(), all_to_skip.clone(), true, cx);
-                        })),
-                );
-            }
-            if !to_skip.is_empty() || !to_unskip.is_empty() {
-                bar = bar.child(
-                    Button::new("files-invert")
-                        .label("Инвертировать")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                            this.set_files_skipped(tid_inv.clone(), inv_skip.clone(), true, cx);
-                            this.set_files_skipped(tid_inv2.clone(), inv_unskip.clone(), false, cx);
-                        })),
-                );
-            }
-            col = col.child(bar);
         }
         if !detail.files.is_empty() {
             // Шапка таблицы.
@@ -2862,10 +2942,253 @@ impl Root {
                     .child("Список файлов ещё не получен (идёт обход)."),
             );
         }
-        for f in detail.files.iter().take(shown) {
+        let display_rows = build_file_rows(
+            &detail.files,
+            shown,
+            is_upload,
+            root,
+            &self.collapsed_dirs,
+            &t.id,
+        );
+        for item in &display_rows {
+            let (f, depth) = match item {
+                FileListRow::Dir {
+                    path,
+                    name,
+                    depth,
+                    files: dpos,
+                } => {
+                    let d_key = format!("{}-{}", t.id, path);
+                    let is_col = self.collapsed_dirs.contains(&d_key);
+                    let d_files: Vec<&yd_core::FileEntry> =
+                        dpos.iter().map(|p| &detail.files[*p]).collect();
+                    let total_sz: u64 = d_files.iter().map(|f| f.size).sum();
+                    let done_sz: u64 = d_files.iter().map(|f| f.bytes_done.min(f.size)).sum();
+                    let frac = if total_sz > 0 {
+                        done_sz as f32 / total_sz as f32
+                    } else {
+                        0.0
+                    };
+                    let skippable: Vec<u32> = d_files
+                        .iter()
+                        .filter(|f| f.status != FileStatus::Done)
+                        .map(|f| f.idx)
+                        .collect();
+                    let skipped_idx: Vec<u32> = d_files
+                        .iter()
+                        .filter(|f| f.status == FileStatus::Skipped)
+                        .map(|f| f.idx)
+                        .collect();
+                    let some_skipped = !skipped_idx.is_empty();
+                    let all_skipped =
+                        !skippable.is_empty() && skipped_idx.len() == skippable.len();
+                    let all_done = d_files.iter().all(|f| f.status == FileStatus::Done);
+                    let (st_text, st_color) = if all_done {
+                        ("готово", pal.ok)
+                    } else if all_skipped {
+                        ("пропущен", pal.muted)
+                    } else if d_files.iter().any(|f| f.status == FileStatus::Downloading) {
+                        ("качается", pal.run)
+                    } else if d_files.iter().any(|f| f.status == FileStatus::Failed) {
+                        ("ошибка", pal.err)
+                    } else {
+                        ("—", pal.muted)
+                    };
+                    let (chk_bg, chk_bd, chk_fg, chk_txt) = if all_done {
+                        (pal.border, pal.muted, pal.muted, "✓")
+                    } else if some_skipped && !all_skipped {
+                        (pal.detail, pal.accent, pal.accent, "−")
+                    } else if all_skipped {
+                        (pal.detail, pal.muted, pal.accent_fg, "")
+                    } else {
+                        (pal.accent, pal.accent, pal.accent_fg, "✓")
+                    };
+                    let chk_el = div()
+                        .w(px(15.))
+                        .h(px(15.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(chk_bd)
+                        .bg(chk_bg)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .text_color(chk_fg)
+                        .child(chk_txt);
+                    let cell = if skippable.is_empty() {
+                        div()
+                            .w(px(22.))
+                            .flex()
+                            .justify_center()
+                            .opacity(0.4)
+                            .child(chk_el)
+                            .into_any_element()
+                    } else {
+                        let tid = t.id.clone();
+                        let (idx_set, target) = if some_skipped {
+                            (skipped_idx.clone(), false)
+                        } else {
+                            (skippable.clone(), true)
+                        };
+                        div()
+                            .id(SharedString::from(format!("dir-chk-{}-{}", t.id, path)))
+                            .cursor_pointer()
+                            .w(px(22.))
+                            .flex()
+                            .justify_center()
+                            .child(chk_el)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                this.set_files_skipped(tid.clone(), idx_set.clone(), target, cx);
+                            }))
+                            .into_any_element()
+                    };
+                    let mut bar = div()
+                        .w(px(100.))
+                        .h(px(4.))
+                        .rounded(px(2.))
+                        .bg(pal.border)
+                        .overflow_hidden();
+                    if frac > 0.0 {
+                        bar = bar.child(
+                            div()
+                                .h_full()
+                                .w(relative(frac.clamp(0.0, 1.0)))
+                                .bg(pal.muted)
+                                .rounded(px(2.)),
+                        );
+                    }
+                    let toggle_key = d_key.clone();
+                    let arrow_el = div()
+                        .id(SharedString::from(format!("dir-tog-{}-{}", t.id, path)))
+                        .cursor_pointer()
+                        .w(px(14.))
+                        .text_xs()
+                        .text_color(pal.muted)
+                        .child(if is_col { "▸" } else { "▾" })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            if !this.collapsed_dirs.remove(&toggle_key) {
+                                this.collapsed_dirs.insert(toggle_key.clone());
+                            }
+                            cx.notify();
+                        }));
+                    let dir_row = div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(pal.border_soft)
+                        .child(cell)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .pl(px((*depth as f32) * 14.))
+                                .child(arrow_el)
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if all_skipped { pal.muted } else { pal.text })
+                                        .child(name.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(84.))
+                                .flex()
+                                .justify_end()
+                                .text_xs()
+                                .text_color(pal.muted)
+                                .whitespace_nowrap()
+                                .child(ff.format_size(total_sz)),
+                        )
+                        .child(
+                            div()
+                                .w(px(150.))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .child(bar)
+                                .child(
+                                    div()
+                                        .w(px(36.))
+                                        .flex()
+                                        .justify_end()
+                                        .text_xs()
+                                        .text_color(pal.muted)
+                                        .child(format!("{}%", (frac * 100.0).round() as i32)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w(px(84.))
+                                .flex()
+                                .justify_end()
+                                .text_xs()
+                                .text_color(pal.muted)
+                                .child("—"),
+                        )
+                        .child(
+                            div()
+                                .w(px(92.))
+                                .flex()
+                                .justify_end()
+                                .text_xs()
+                                .text_color(st_color)
+                                .child(st_text),
+                        );
+                    // ПКМ по папке: «Не скачивать папку» / «Скачать папку».
+                    if !skippable.is_empty() {
+                        let menu_ent = cx.entity();
+                        let mid = t.id.clone();
+                        let (idx_set, target) = if some_skipped {
+                            (skipped_idx.clone(), false)
+                        } else {
+                            (skippable.clone(), true)
+                        };
+                        let label = if some_skipped {
+                            "Скачать папку"
+                        } else {
+                            "Не скачивать папку"
+                        };
+                        rows = rows.child(dir_row.context_menu(move |mut menu, _, _| {
+                            let (e1, id1, set1) = (menu_ent.clone(), mid.clone(), idx_set.clone());
+                            menu = menu.item(PopupMenuItem::new(label).on_click(
+                                move |_, _w, cx: &mut App| {
+                                    let (e1, id1, set1) = (e1.clone(), id1.clone(), set1.clone());
+                                    e1.update(cx, |this, cx| {
+                                        this.set_files_skipped(id1, set1, target, cx);
+                                    });
+                                },
+                            ));
+                            menu
+                        }));
+                    } else {
+                        rows = rows.child(dir_row);
+                    }
+                    continue;
+                }
+                FileListRow::File { pos, depth } => (&detail.files[*pos], *depth),
+            };
             let disp: String = if is_upload {
                 // У выгрузки показываем путь на Диске (локальный — в «Папка:»).
                 f.remote_path.clone()
+            } else if depth > 0 {
+                f.local_rel
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| f.local_rel.display().to_string())
             } else {
                 match root {
                     Some(r) => f
@@ -2977,6 +3300,7 @@ impl Root {
                             .truncate()
                             .font_family("Consolas")
                             .text_xs()
+                            .pl(px((depth as f32) * 14.))
                             .text_color(if skipped_file { pal.muted } else { pal.text })
                             .child(disp),
                     )
@@ -3081,7 +3405,7 @@ impl Root {
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.muted)
-                .child(format!("ФАЙЛЫ · {}", detail.files.len())),
+                .child("ФАЙЛЫ"),
         )
         .child(
             div()
