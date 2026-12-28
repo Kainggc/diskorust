@@ -9,7 +9,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{Icon, IconName, Sizable as _};
+use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
@@ -320,6 +320,11 @@ fn common_root<'a>(files: &'a [yd_core::FileEntry], shown: usize) -> Option<&'a 
     }
     Some(name)
 }
+
+/// Залитые иконки кнопки «пауза / продолжить»: в наборе Lucide они контурные,
+/// а нам нужны сплошные фигуры (fill currentColor — красится text_color).
+const ICON_PAUSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="5" height="16" rx="1.6"/><rect x="14" y="4" width="5" height="16" rx="1.6"/></svg>"#;
+const ICON_PLAY_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5.2v13.6a1.3 1.3 0 0 0 2 1.1l10.6-6.8a1.3 1.3 0 0 0 0-2.2L9 4.1A1.3 1.3 0 0 0 7 5.2z"/></svg>"#;
 
 /// Запись журнала действий (внизу окна).
 struct LogEntry {
@@ -1322,10 +1327,10 @@ impl Root {
                 let tid = t.id.clone();
                 let tname = title.clone();
                 let resume = status == TaskStatus::Paused;
-                let icon = if resume {
-                    IconName::Play
+                let icon_svg: &'static [u8] = if resume {
+                    ICON_PLAY_SVG
                 } else {
-                    IconName::Pause
+                    ICON_PAUSE_SVG
                 };
                 let (btn_bg, btn_border, icon_fg, hover_bg, hover_border) = if dark {
                     (
@@ -1358,7 +1363,7 @@ impl Root {
                     .items_center()
                     .justify_center()
                     .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-                    .child(Icon::new(icon).with_size(px(14.)).text_color(icon_fg))
+                    .child(Icon::default().data(icon_svg).with_size(px(15.)).text_color(icon_fg))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         cx.stop_propagation();
                         let tid = tid.clone();

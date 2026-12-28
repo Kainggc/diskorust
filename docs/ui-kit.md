@@ -174,8 +174,9 @@ border_color(pal.card_border) rounded(px(10.)) px_3 py_2` → значение `
   «Задача <8>») + справа `{pct}%`; полоса `Progress`; мета `{done}/{total} файлов · {done} / {total}` (в единицах счётчика).
 - **Кнопка «пауза / продолжить» (утверждённый вариант B):** круглая 30×30 справа по центру карточки
   (`div().id(format!("task-toggle-{i}")).cursor_pointer().flex_none().w(px(30.)).h(px(30.)).rounded_full()
-  .border_1()…`), иконки `gpui_kit::component::{Icon, IconName, Sizable as _}` — `IconName::Pause` (идёт)
-  / `IconName::Play` (пауза), `Icon::new(icon).with_size(px(14.)).text_color(icon_fg)`. Цвета: светлая —
+  .border_1()…`), иконки — **залитые** SVG из констант `ICON_PAUSE_SVG` / `ICON_PLAY_SVG` (в наборе Lucide они
+  контурные, поэтому рисуем свои `fill="currentColor"`): `Icon::default().data(icon_svg).with_size(px(15.)).text_color(icon_fg)`
+  (`gpui_kit::component::{Icon, Sizable as _}`), `fill="currentColor"` красится через `text_color`. Цвета: светлая —
   `bg(pal.button_bg)`, рамка `pal.field_border`, иконка `pal.text`, hover — `pal.button_hover` + рамка `pal.accent`;
   тёмная — жёлтая заливка `pal.accent`, иконка `pal.accent_fg`, hover `pal.accent.opacity(0.85)`. Показывается
   только для статусов Queued/Scanning/Running/Verifying/`Paused`; `on_click` начинается с `cx.stop_propagation()`
