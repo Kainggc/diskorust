@@ -9,3 +9,8 @@
 *.part
 *.log
 /scratch
+# Данные запущенной программы (портативный режим рядом с бинарником)
+control.json
+logs/
+state.db
+state.db-*

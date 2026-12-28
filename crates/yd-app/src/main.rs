@@ -3879,8 +3879,9 @@ impl Root {
                 .gap_1()
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(pal.muted)
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
                         .child("Аккаунт Яндекс.Диска"),
                 )
                 .child(
@@ -3911,13 +3912,37 @@ impl Root {
                 .gap_1()
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(pal.muted)
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
                         .child("Аккаунт Яндекс.Диска"),
                 );
             if let Some(e) = &self.account_err {
                 col = col.child(div().text_xs().text_color(pal.err).child(e.clone()));
             }
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("token-help")
+                            .label("Как подключить аккаунт?")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.token_help_open = true;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("offline-help")
+                            .label("Возможности без подключения")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.offline_help_open = true;
+                                cx.notify();
+                            })),
+                    ),
+            );
             // Вариант 1 — вход по коду (device flow).
             col = col.child(
                 div()
@@ -4111,29 +4136,6 @@ impl Root {
                         ),
                 );
             }
-            col = col.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("token-help")
-                            .label("Как подключить аккаунт?")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                this.token_help_open = true;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("offline-help")
-                            .label("Возможности без подключения")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                this.offline_help_open = true;
-                                cx.notify();
-                            })),
-                    ),
-            );
             col.child(
                 div()
                     .text_xs()
@@ -4141,6 +4143,17 @@ impl Root {
                     .child("Не подключено. Токен хранится в диспетчере учётных данных Windows."),
             )
         };
+        // Вся секция «Аккаунт Яндекс.Диска» — отдельной карточкой, заметнее.
+        let account_section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(if dark { pal.panel } else { pal.card })
+            .border_1()
+            .border_color(pal.card_border)
+            .rounded(px(8.))
+            .child(account_section);
         div()
             .id("settings-backdrop")
             .absolute()
@@ -4351,12 +4364,6 @@ impl Root {
                                                             this.on_toggle_verify(*checked, cx)
                                                         },
                                                     )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(pal.muted)
-                                                    .child("наведите — зачем можно выключить"),
                                             ),
                                     )
                                     .child(if self.verify_hover {
