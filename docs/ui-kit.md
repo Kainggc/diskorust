@@ -265,5 +265,5 @@ cx.subscribe_in(&url_input, window, |this, _input, ev: &InputEvent, window, cx| 
 5. Проверить оба вида: светлая и тёмная темы (`palette(dark)`, `override_palette`).
 6. Сверять с макетами `sketches/index.html` (C) и `sketches/inputs.html` (вариант 1); новые макеты —
    в `sketches/*.html` и открывать в панели предпросмотра до реализации.
-7. Сборка: `cargo build -p yd-app`; не убивать запущенный GUI без проверки `yd status` (активные задачи > 0 —
+7. Сборка: `cargo build -p yd-app`; не убивать запущенный GUI без проверки `yadirust-cli status` (активные задачи > 0 —
    спросить автора); визуально проверяет Автор (скриншоты GUI не снимать).

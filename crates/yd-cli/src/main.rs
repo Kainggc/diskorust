@@ -1,4 +1,4 @@
-//! `yd` — тонкий CLI над контрольным API запущенного приложения (`yadirust.exe`).
+//! `yadirust-cli` (бывший `yd`) — тонкий CLI над контрольным API запущенного приложения (`yadirust.exe`).
 //!
 //! Все команды идут через `ControlClient` (loopback + Bearer из `control.json`).
 //! Если GUI закрыт — понятная ошибка «приложение не запущено».
@@ -11,7 +11,7 @@ use yd_core::ByteFormat;
 use yd_service::{ControlClient, CreateDownloadRequest, CreateUploadRequest, SettingsPatch};
 
 #[derive(Parser, Debug)]
-#[command(name = "yd", version, about = "CLI для Yadirust (через запущенное приложение)")]
+#[command(name = "yadirust-cli", version, about = "CLI для Yadirust (через запущенное приложение)")]
 struct Args {
     /// Путь к control.json (по умолчанию — профиль текущего пользователя).
     #[arg(long, global = true)]
@@ -63,7 +63,7 @@ enum Cmd {
     Resume { task_id: String },
     /// Пересчитать хэши файлов задачи (verify-only, без сети).
     Verify { task_id: String },
-    /// Не скачивать файлы с указанными номерами (индексы из `yd task`).
+    /// Не скачивать файлы с указанными номерами (индексы из `yadirust-cli task`).
     Skip {
         task_id: String,
         #[arg(required = true)]
@@ -450,7 +450,7 @@ async fn main() -> Result<()> {
                     println!("Аккаунт подключён.");
                 }
             } else {
-                println!("Аккаунт не подключён. Подключить: yd login <OAuth-токен>");
+                println!("Аккаунт не подключён. Подключить: yadirust-cli login <OAuth-токен>");
             }
         }
         Cmd::Login { token } => {

@@ -47,10 +47,10 @@
 - [x] Управление (пауза/продолжить/удалить/проверить) — готово: круглая кнопка ⏸/▶ (вариант B), «Продолжить» для пауз и ошибок, «Проверить хэши» (только по скачанным файлам, недокачанную задачу не переводит в ошибку), «Удалить» с подтверждением; проверено автором на реальных задачах 28.12.2026.
 
 ## 9–10. Аккаунт и загрузка на Диск
-- [x] Ручной ввод токена (в «Настройках» GUI / `yd login <токен>`; проверка `GET /v1/disk`, хранение в диспетчере учётных данных Windows через `keyring 4.2`) — готово (тест `account_token_flow_and_remote_listing`: верный/неверный токен, лимиты, logout; с реальным токеном — за автором).
-- [x] Инфо об аккаунте и список своего диска: контрольный API `/api/v1/account`, `/account/token`, `/remote`; CLI `yd account/login/logout/remote`; MCP `yd_get_account`/`yd_list_remote` — готово.
+- [x] Ручной ввод токена (в «Настройках» GUI / `yadirust-cli login <токен>`; проверка `GET /v1/disk`, хранение в диспетчере учётных данных Windows через `keyring 4.2`) — готово (тест `account_token_flow_and_remote_listing`: верный/неверный токен, лимиты, logout; с реальным токеном — за автором).
+- [x] Инфо об аккаунте и список своего диска: контрольный API `/api/v1/account`, `/account/token`, `/remote`; CLI `yadirust-cli account/login/logout/remote`; MCP `yd_get_account`/`yd_list_remote` — готово.
 - [ ] Device flow (после регистрации приложения OAuth) — готово когда вход по 7-значному коду выдаёт токен.
-- [x] Загрузка файла и папки на свой диск — готово: движок (`upload.rs`), `POST /api/v1/uploads`, `yd upload`, MCP `yd_add_upload`, GUI-форма выгрузки по варианту C (кнопка «Выгрузить на Диск…», зона перетаскивания внизу левой панели, drag-n-drop из проводника, выбор файлов/папок, браузер папок на Диске с «+ Новая папка…» и «Развернуть список», перезапись); проверено на mock (`tests/upload.rs` 5 + `control_api`), живьём 28.12.2026 с реальным токеном (файл и папка с подпапкой доехали до Диска; Автор проверил форму в GUI).
+- [x] Загрузка файла и папки на свой диск — готово: движок (`upload.rs`), `POST /api/v1/uploads`, `yadirust-cli upload`, MCP `yd_add_upload`, GUI-форма выгрузки по варианту C (кнопка «Выгрузить на Диск…», зона перетаскивания внизу левой панели, drag-n-drop из проводника, выбор файлов/папок, браузер папок на Диске с «+ Новая папка…» и «Развернуть список», перезапись); проверено на mock (`tests/upload.rs` 5 + `control_api`), живьём 28.12.2026 с реальным токеном (файл и папка с подпапкой доехали до Диска; Автор проверил форму в GUI).
 - [x] Публичная ссылка после выгрузки — готово: `yd-api` `publish`/`unpublish`/`resource_public`; `AppService::publish_task`/`unpublish_task`; `POST/DELETE /api/v1/tasks/{id}/publish`; CLI `yd publish`/`yd unpublish`; GUI — «Получить ссылку» (в буфер + строка ссылки, клик — открыть, ПКМ — скопировать) и «Снять с публикации» у завершённой задачи выгрузки. Живая проверка 28.12.2026: ссылка `https://yadi.sk/i/…` получена, `unpublish` → публичный API отдаёт 404 (доступ закрыт).
 
 ## 11. MCP
@@ -58,8 +58,8 @@
 - [ ] Примеры для пользователя: `docs/mcp-examples.md` (12 сценариев) — **напомнить автору перепроверить** примеры после подключения MCP к агенту (сверить имена инструментов и реальное поведение end-to-end).
 
 ## 12. Финал
-- [x] (опц.) тонкий `yd-cli` — готово: `yd` (clap) через `ControlClient`: status/list/task/download/pause/resume/cancel/verify/remove/settings/connection; `yd --help` и понятная ошибка при закрытом приложении проверены.
-- [ ] Release-сборка `yadirust.exe` + `yadirust-mcp.exe` (+ `yd.exe`), иконка, README — готово когда бинари запускаются вне каталога сборки.
+- [x] (опц.) тонкий `yd-cli` — готово: `yadirust-cli` (clap) через `ControlClient`: status/list/task/download/pause/resume/cancel/verify/remove/settings/connection; `yd --help` и понятная ошибка при закрытом приложении проверены.
+- [ ] Release-сборка `yadirust.exe` + `yadirust-mcp.exe` (+ `yadirust-cli.exe`), иконка, README — готово когда бинари запускаются вне каталога сборки.
 
 ## Облако Mail.ru — только скачивание (решение автора, 28.12.2026)
 - [x] Клиент публичного API v2 (`yd-api::mailru`): мета (`/api/v2/file?weblink=`), листинг папки (`/api/v2/folder?weblink=&offset=&limit=`), диспетчер хранилища (`/api/v2/dispatcher?api=2`), ссылка на файл `<weblink_get>/<weblink>` (UTF-8 percent-encoding); ошибки (`not_exists`/`invalid`) → `ApiError::Api` — готово (wiremock-тесты; формат проверен на живом сервисе 28.12.2026: листинг, скачивание, 301→206 Range, хэш).

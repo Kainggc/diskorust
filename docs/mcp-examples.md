@@ -16,8 +16,8 @@ mcp_servers:
 `yd_list_remote`, `yd_get_settings`, `yd_get_connection`.
 
 Чего пока нет в MCP: публикация/снятие с публикации (это в GUI кнопкой
-«Получить ссылку» / «Снять с публикации» или в CLI `yd publish <id>` /
-`yd unpublish <id>`) и удаление файлов на самом Диске. Синхронизации нет:
+«Получить ссылку» / «Снять с публикации» или в CLI `yadirust-cli publish <id>` /
+`yadirust-cli unpublish <id>`), и удаление файлов на самом Диске. Синхронизации нет:
 никаких фоновых действий без явной команды.
 
 ---
@@ -66,8 +66,8 @@ mcp_servers:
 > **Ты:** Залей `final.mp4` в `/Заказчики/Иванов`, получи публичную ссылку и скинь её.
 
 Агент: `yd_add_upload { "paths": ["D:\\Render\\final.mp4"], "dest_dir": "/Заказчики/Иванов" }`
-→ ждёт `completed` → в GUI/CLI: «Получить ссылку» / `yd publish <task_id>` →
-отдаёт `https://yadi.sk/i/…` в чат. Позже «закрой доступ» → `yd unpublish <task_id>`.
+→ ждёт `completed` → в GUI/CLI: «Получить ссылку» / `yadirust-cli publish <task_id>` →
+отдаёт `https://yadi.sk/i/…` в чат. Позже «закрой доступ» → `yadirust-cli unpublish <task_id>`.
 
 ## 7. Проверить, что всё скачалось целиком
 
@@ -96,7 +96,7 @@ mcp_servers:
 
 Агент: `yd_add_download` (поддерживаются публичные ссылки Яндекс.Диска и Облака Mail.ru)
 → ждёт завершения → `yd_add_upload { "paths": [<скачанная папка>], "dest_dir": "/Из Mail.ru" }`
-→ (при необходимости) `yd publish`.
+→ (при необходимости) `yadirust-cli publish`.
 
 ## 11. Проверка связи с Яндексом
 

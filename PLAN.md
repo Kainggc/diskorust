@@ -50,7 +50,7 @@ Yadisk-rust/
    ├─ yd-service/   фасад приложения: AppService (store + engine + runtime), команды/снимки состояния, контрольный HTTP-сервер (loopback + токен), ControlClient, файл обнаружения control.json.
    ├─ yd-app/       GUI-бинарь `yadisk.exe`: GPUI-окна, вьюхи, подписка на события движка.
    ├─ yd-mcp/       бинарь `yadisk-mcp.exe`: stdio MCP-сервер (rmcp), инструменты → ControlClient.
-   └─ yd-cli/       (опционально, тонкий) бинарь `yd.exe`: команды status/download/verify/upload → ControlClient.
+   └─ yd-cli/       (опционально, тонкий) бинарь `yadirust-cli.exe` (был `yd.exe`): команды status/download/verify/upload → ControlClient.
 ```
 
 Зависимости направлены в одну сторону: `yd-core` ← `yd-api` ← `yd-engine` ← `yd-service` ← {`yd-app`, `yd-mcp`, `yd-cli`}. Ядро и движок не знают ни про GPUI, ни про MCP — их можно тестировать и переиспользовать (CLI, будущий демон).
@@ -175,7 +175,7 @@ write-транзакции. Реализация — `yd-core::store`, покр�
 
 Но **тонкий CLI (одна-две сотни строк) стоит оставить**, потому что:
 1. движок всё равно библиотека — обёртка `clap` над `ControlClient` почти бесплатна;
-2. удобно для диагностики и скриптов: `yd task list`, `yd verify <id>`, `yd download <url> <dir>`;
+2. удобно для диагностики и скриптов: `yadirust-cli task list`, `yadirust-cli verify <id>`, `yadirust-cli download <url> <dir>`;
 3. упрощает проверку движка без окна GPUI.
 
 Итог: полного CLI-«конкурента GUI» не делаем; делаем опциональный `yd-cli` в последнюю очередь. Приоритет: GUI → MCP → CLI.
@@ -228,5 +228,5 @@ write-транзакции. Реализация — `yd-core::store`, покр�
 11. **Облако Mail.ru — только анализ:** `docs/analysis-mailru-cloud.md`; в v1 не входит (решение за автором).
 
 Открыто:
-- ~~Название приложения~~ — решено: **Yadirust** (`yadirust.exe`, MCP `yadirust-mcp.exe`, CLI `yd`); иконка — открыто. Данные — портативно рядом с программой (`state.db`, `control.json`, `logs\`); старые данные из `%APPDATA%\YaDiskRust` переносятся автоматически при первом запуске.
+- ~~Название приложения~~ — решено: **Yadirust** (`yadirust.exe`, MCP `yadirust-mcp.exe`, CLI `yadirust-cli.exe`); иконка — открыто. Данные — портативно рядом с программой (`state.db`, `control.json`, `logs\`); старые данные из `%APPDATA%\YaDiskRust` переносятся автоматически при первом запуске.
 - Нужен ли авто-запуск GUI из MCP, если приложение не открыто (решается на этапе 11).

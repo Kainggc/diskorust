@@ -313,7 +313,7 @@ impl YadiskMcp {
         Ok(format!("Задача {task_id} удалена из списка."))
     }
 
-    /// Аккаунт Яндекс.Диска: подключён ли, логин, занято/всего места. Нужен OAuth-токен (вводится в «Настройках» GUI или `yd login`).
+    /// Аккаунт Яндекс.Диска: подключён ли, логин, занято/всего места. Нужен OAuth-токен (вводится в «Настройках» GUI или `yadirust-cli login`).
     #[tool(name = "yd_get_account")]
     async fn yd_get_account(&self) -> Result<String, rmcp::ErrorData> {
         let c = self.client()?;

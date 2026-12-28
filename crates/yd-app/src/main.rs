@@ -5,7 +5,7 @@
 //!
 //! GUI владеет `AppService` (store + движок) и контрольным HTTP-API:
 //! при старте поднимается loopback-сервер и пишется `control.json`, чтобы
-//! `yadirust-mcp` и `yd` (CLI) могли подключаться к запущенному приложению.
+//! `yadirust-mcp` и `yadirust-cli` (CLI) могли подключаться к запущенному приложению.
 
 mod snapshot;
 mod theme;
