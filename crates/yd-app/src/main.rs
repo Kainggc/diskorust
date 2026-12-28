@@ -9,12 +9,13 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{Theme, ThemeMode, h_resizable, resizable_panel, ResizableState};
 use gpui_kit::*;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -254,6 +255,35 @@ struct SpeedCalc {
     bps: f64,
 }
 
+/// Сглаженная скорость отдельного файла (байт/с): считается в GUI по
+/// приращению `bytes_done` между тиками.
+struct FileSpeed {
+    last_bytes: u64,
+    at: Instant,
+    bps: f64,
+}
+
+/// Общий первый компонент пути у показанных файлов (корневая папка публичной
+/// ссылки). Если он есть у всех файлов и внутри него есть путь — возвращаем
+/// его имя, чтобы не показывать корневую папку в списке файлов.
+fn common_root<'a>(files: &'a [yd_core::FileEntry], shown: usize) -> Option<&'a str> {
+    let mut it = files.iter().take(shown);
+    let first = it.next()?;
+    let mut c = first.local_rel.components();
+    let name = c.next()?.as_os_str().to_str()?;
+    if c.next().is_none() {
+        return None;
+    }
+    for f in it {
+        let mut c = f.local_rel.components();
+        let n = c.next()?.as_os_str().to_str()?;
+        if n != name || c.next().is_none() {
+            return None;
+        }
+    }
+    Some(name)
+}
+
 /// Запись журнала действий (внизу окна).
 struct LogEntry {
     time: String,
@@ -272,6 +302,8 @@ struct Root {
     selected: Option<String>,
     detail: Option<TaskDetail>,
     speed: Option<SpeedCalc>,
+    /// Скорости активных файлов выбранной задачи (idx → скорость).
+    file_speed: HashMap<u32, FileSpeed>,
     /// Подтверждение удаления: (id задачи, название) — показывается модалка.
     confirm_delete: Option<(String, String)>,
     /// Журнал действий (новые записи сверху).
@@ -329,6 +361,17 @@ impl Root {
             InputState::new(window, cx)
                 .placeholder("Публичная ссылка: disk.yandex.ru/d/… или cloud.mail.ru/public/…")
         });
+        // Enter в поле ссылки = нажать «Скачать».
+        cx.subscribe_in(
+            &url_input,
+            window,
+            |this, _input, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.on_add(window, cx);
+                }
+            },
+        )
+        .detach();
         let settings_dir_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
         });
@@ -350,6 +393,7 @@ impl Root {
             selected: None,
             detail: None,
             speed: None,
+            file_speed: HashMap::new(),
             confirm_delete: None,
             log: Vec::new(),
             log_open: true,
@@ -459,6 +503,7 @@ impl Root {
             }
         }
         self.update_speed();
+        self.update_file_speeds();
     }
 
     /// Пересчитать сглаженную скорость по приращению скачанных байт.
@@ -494,6 +539,46 @@ impl Root {
                     at: now,
                     bps: 0.0,
                 });
+            }
+        }
+    }
+
+    /// Пересчитать скорости активных файлов по приращению их байт.
+    fn update_file_speeds(&mut self) {
+        let Some(d) = &self.detail else {
+            self.file_speed.clear();
+            return;
+        };
+        let now = Instant::now();
+        // Только активные файлы (их не больше, чем потоков).
+        let active: Vec<(u32, u64, FileStatus)> = d
+            .files
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.status,
+                    FileStatus::Downloading | FileStatus::Uploading | FileStatus::Verifying
+                )
+            })
+            .map(|f| (f.idx, f.bytes_done, f.status))
+            .collect();
+        self.file_speed
+            .retain(|idx, _| active.iter().any(|(i, _, _)| i == idx));
+        for (idx, bytes, st) in active {
+            let e = self.file_speed.entry(idx).or_insert(FileSpeed {
+                last_bytes: bytes,
+                at: now,
+                bps: 0.0,
+            });
+            let dt = now.duration_since(e.at).as_secs_f64();
+            if dt >= 0.15 {
+                let inst = bytes.saturating_sub(e.last_bytes) as f64 / dt;
+                e.bps = 0.35 * inst + 0.65 * e.bps;
+                if st == FileStatus::Verifying {
+                    e.bps = 0.0;
+                }
+                e.last_bytes = bytes;
+                e.at = now;
             }
         }
     }
@@ -699,7 +784,7 @@ impl Root {
         cx.notify();
     }
 
-    fn on_add(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.url_input.read(cx).value().trim().to_string();
         if url.is_empty() {
             self.push_log("Вставьте публичную ссылку (Яндекс.Диск или Облако Mail.ru).");
@@ -956,8 +1041,8 @@ impl Root {
                 Button::new("add")
                     .primary()
                     .label("Скачать")
-                    .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                        this.on_add(ev, window, cx)
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
+                        this.on_add(window, cx)
                     })),
             );
         div()
@@ -1491,7 +1576,7 @@ impl Root {
         }
         col = col.child(self.render_actions(status, &t.id, &title_text, cx));
 
-        // Файлы: карточка со строками (путь моноширинный, размер, статус).
+        // Файлы: карточка-таблица (путь, размер, прогресс, скорость, статус).
         let mut rows = div()
             .id("files")
             .flex()
@@ -1499,7 +1584,31 @@ impl Root {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
-        if detail.files.is_empty() {
+        let shown = detail.files.len().min(400);
+        let root = common_root(&detail.files, shown);
+        if !detail.files.is_empty() {
+            // Шапка таблицы.
+            rows = rows.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .bg(pal.card)
+                    .border_b_1()
+                    .border_color(pal.border_soft)
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.muted)
+                    .child(div().flex_1().min_w_0().child("ПУТЬ"))
+                    .child(div().w(px(84.)).flex().justify_end().child("РАЗМЕР"))
+                    .child(div().w(px(150.)).child("ПРОГРЕСС"))
+                    .child(div().w(px(84.)).flex().justify_end().child("СКОРОСТЬ"))
+                    .child(div().w(px(92.)).flex().justify_end().child("СТАТУС")),
+            );
+        } else {
             rows = rows.child(
                 div()
                     .px_3()
@@ -1508,8 +1617,55 @@ impl Root {
                     .child("Список файлов ещё не получен (идёт обход ссылки)."),
             );
         }
-        let shown = detail.files.len().min(400);
         for f in detail.files.iter().take(shown) {
+            let disp = match root {
+                Some(r) => f.local_rel.strip_prefix(r).unwrap_or(&f.local_rel),
+                None => &f.local_rel,
+            };
+            // Прогресс файла: доля байт и цвет по статусу.
+            let frac = if f.size > 0 {
+                f.bytes_done.min(f.size) as f32 / f.size as f32
+            } else if f.status == FileStatus::Done {
+                1.0
+            } else {
+                0.0
+            };
+            let pct_text = if f.status == FileStatus::Pending {
+                "—".to_string()
+            } else {
+                format!("{}%", (frac * 100.0).round() as i32)
+            };
+            let bar_color = file_status_color(f.status, pal);
+            let speed_text = if f.status == FileStatus::Downloading {
+                match self.file_speed.get(&f.idx) {
+                    Some(s) if s.bps > 0.0 => {
+                        let v = s.bps * 8.0 / 1_000_000.0;
+                        if v >= 100.0 {
+                            format!("{v:.0} Мбит/с")
+                        } else {
+                            format!("{v:.1} Мбит/с")
+                        }
+                    }
+                    _ => "—".to_string(),
+                }
+            } else {
+                "—".to_string()
+            };
+            let mut bar = div()
+                .w(px(100.))
+                .h(px(4.))
+                .rounded(px(2.))
+                .bg(pal.border)
+                .overflow_hidden();
+            if frac > 0.0 {
+                bar = bar.child(
+                    div()
+                        .h_full()
+                        .w(relative(frac.clamp(0.0, 1.0)))
+                        .bg(bar_color)
+                        .rounded(px(2.)),
+                );
+            }
             rows = rows.child(
                 div()
                     .flex()
@@ -1528,7 +1684,45 @@ impl Root {
                             .font_family("Consolas")
                             .text_xs()
                             .text_color(pal.text)
-                            .child(f.local_rel.display().to_string()),
+                            .child(disp.display().to_string()),
+                    )
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex()
+                            .justify_end()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_nowrap()
+                            .child(ff.format_size(f.size)),
+                    )
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(bar)
+                            .child(
+                                div()
+                                    .w(px(36.))
+                                    .flex()
+                                    .justify_end()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child(pct_text),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(84.))
+                            .flex()
+                            .justify_end()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_nowrap()
+                            .child(speed_text),
                     )
                     .child(
                         div()
@@ -1536,15 +1730,7 @@ impl Root {
                             .flex()
                             .justify_end()
                             .text_xs()
-                            .text_color(pal.muted)
-                            .child(ff.format_size(f.size)),
-                    )
-                    .child(
-                        div()
-                            .w(px(96.))
-                            .flex()
-                            .justify_end()
-                            .text_xs()
+                            .whitespace_nowrap()
                             .text_color(file_status_color(f.status, pal))
                             .child(file_status_text(f.status)),
                     ),
