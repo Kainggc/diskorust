@@ -2209,15 +2209,44 @@ impl Root {
                     ),
             );
             if self.token_help_open {
+                // Ссылка в инструкции: клик — открыть в браузере, ПКМ — скопировать в буфер.
                 let link = |id: &'static str, text: &'static str, url: &'static str| {
                     div()
                         .id(id)
                         .cursor_pointer()
                         .text_color(pal.accent)
+                        .hover(|s| s.underline())
                         .child(text)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                             this.open_url(url.to_string(), cx)
                         }))
+                        .context_menu(move |menu, _, _| {
+                            menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
+                                move |_, _window, cx: &mut App| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                                },
+                            ))
+                        })
+                };
+                // Ссылка-шаблон (ClientID ещё не подставлен): клик или ПКМ — скопировать.
+                let copy_link = |id: &'static str, text: &'static str, url: &'static str| {
+                    div()
+                        .id(id)
+                        .cursor_pointer()
+                        .text_color(pal.accent)
+                        .hover(|s| s.underline())
+                        .child(text)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                            this.push_log("Ссылка скопирована — подставьте свой ClientID вместо ВАШ_CLIENT_ID");
+                        }))
+                        .context_menu(move |menu, _, _| {
+                            menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
+                                move |_, _window, cx: &mut App| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                                },
+                            ))
+                        })
                 };
                 let step = |n: &str, text: &str| {
                     div()
@@ -2261,7 +2290,7 @@ impl Root {
                         )
                         .child(step(
                             "2",
-                            "В поле «Название» впишите любое (например, Yadirust). В разделе «Доступ к данным» выберите «Доступ к Диску». В «Redirect URI» укажите https://oauth.yandex.ru/verification_code. Нажмите «Создать».",
+                            "На вопрос «Какое приложение хотите создать?» выберите «Для авторизации пользователей» (не «Для доступа к API или отладки»). Если откроется окно «Пройдите верификацию» (через Госуслуги) — его можно просто закрыть (крестик): верификация не обязательна. Без неё на странице разрешения будет пометка «Сервис не верифицирован» — это нормально, токен она выдавать не мешает; верификация нужна только чтобы убрать эту пометку, подключить оплату и создавать больше приложений. Название — любое (например, Yadirust), платформа — «Веб-сервисы». В «Redirect URI» укажите https://oauth.yandex.ru/verification_code, в «Доступах» выберите «Яндекс.Диск» → «Доступ к Диску». Нажмите «Создать».",
                         ))
                         .child(step(
                             "3",
@@ -2278,8 +2307,16 @@ impl Root {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .whitespace_normal()
-                                        .child("Откройте в браузере ссылку вида https://oauth.yandex.ru/authorize?response_type=token&client_id=ВАШ_CLIENT_ID (подставьте свой ClientID вместо ВАШ_CLIENT_ID) и нажмите «Разрешить»."),
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child("Откройте в браузере ссылку вида (клик или ПКМ по ссылке — скопировать, затем подставьте свой ClientID вместо ВАШ_CLIENT_ID):")
+                                        .child(copy_link(
+                                            "help-link-auth",
+                                            "oauth.yandex.ru/authorize?response_type=token&client_id=ВАШ_CLIENT_ID",
+                                            "https://oauth.yandex.ru/authorize?response_type=token&client_id=ВАШ_CLIENT_ID",
+                                        ))
+                                        .child("и нажмите «Разрешить»."),
                                 ),
                         )
                         .child(step(
