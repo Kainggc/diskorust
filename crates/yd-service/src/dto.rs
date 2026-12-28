@@ -85,7 +85,7 @@ impl OkResponse {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SettingsResponse {
     pub settings: AppSettings,
-    /// Действующая папка скачивания по умолчанию (с учётом «Загрузки\\YaDiskRust»).
+    /// Действующая папка скачивания по умолчанию (с учётом «Загрузки\\yadirust»).
     pub default_dest_dir: PathBuf,
 }
 

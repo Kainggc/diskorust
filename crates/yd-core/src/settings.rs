@@ -63,7 +63,7 @@ pub struct AppSettings {
     pub preserve_root_folder: bool,
     /// Перезаписывать файлы на Диске при выгрузке.
     pub overwrite_uploads: bool,
-    /// Папка скачивания по умолчанию; `None` — «Загрузки\YaDiskRust».
+    /// Папка скачивания по умолчанию; `None` — «Загрузки\yadirust».
     #[serde(default)]
     pub default_dest_dir: Option<PathBuf>,
 }
@@ -85,17 +85,17 @@ impl Default for AppSettings {
 
 impl AppSettings {
     /// Действующая папка скачивания по умолчанию: явно заданная или
-    /// «Загрузки\YaDiskRust» в профиле пользователя.
+    /// «Загрузки\yadirust» в профиле пользователя.
     pub fn default_download_dir(&self) -> PathBuf {
         if let Some(d) = &self.default_dest_dir {
             return d.clone();
         }
         directories::UserDirs::new()
-            .and_then(|u| u.download_dir().map(|d| d.join("YaDiskRust")))
+            .and_then(|u| u.download_dir().map(|d| d.join("yadirust")))
             .unwrap_or_else(|| {
                 std::env::current_dir()
                     .unwrap_or_default()
-                    .join("YaDiskRust")
+                    .join("yadirust")
             })
     }
 }
@@ -110,6 +110,6 @@ mod tests {
         s.default_dest_dir = Some(PathBuf::from("D:/Загрузки"));
         assert_eq!(s.default_download_dir(), PathBuf::from("D:/Загрузки"));
         s.default_dest_dir = None;
-        assert!(s.default_download_dir().ends_with("YaDiskRust"));
+        assert!(s.default_download_dir().ends_with("yadirust"));
     }
 }

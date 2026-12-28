@@ -440,7 +440,7 @@ impl Root {
             .child(div().flex_1().min_w_0().child(Input::new(&self.url_input)))
             .child(
                 Button::new("dest-browse")
-                    .label("Другая папка…")
+                    .label("Выбрать папку…")
                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                         this.pick_folder(PickKind::TaskDest);
                         cx.notify();
@@ -506,7 +506,7 @@ impl Root {
                     .text_color(colors.muted_foreground)
                     .child(format!(
                         "Куда скачивать: по умолчанию — {} (сменить — в «Настройках»). \
-                         Кнопка «Другая папка…» выберет отдельную папку для этой загрузки.",
+                         Кнопка «Выбрать папку…» — скачать эту загрузку в другую папку (не по умолчанию).",
                         self.default_dir.display()
                     )),
             )
