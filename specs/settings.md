@@ -9,7 +9,7 @@
 | Поле | По умолчанию | Назначение |
 |---|---|---|
 | `schema_version` | 1 | версия схемы настроек |
-| `concurrency` | 16 | одновременных загрузок, 1..=128 |
+| `concurrency` | 16 | одновременных передач файлов (общий лимит по всем задачам), 1..=128 |
 | `verify_after_download` | true | проверять хэши при скачивании |
 | `keep_part_on_cancel` | true | оставлять `.part` после отмены |
 | `preserve_root_folder` | true | сохранять корневую папку ссылки |
@@ -26,7 +26,7 @@
 | `last_update_check` | None | мс Unix последней проверки (автопроверка не чаще раза в сутки) |
 
   Проверка: `settings::tests::byte_format_gb_and_mb`, `explicit_default_dir_wins_over_user_downloads`, `service::tests::settings_persist_and_default_dir_applies`.
-- **S-2. Изменение настроек.** `PATCH /api/v1/settings` → `AppService::update_settings`: валидирует и сохраняет в Store; при ошибке валидации ничего не меняется. Валидации: `concurrency` 1..=128; `default_dest_dir` не пустой; пустая строка в `oauth_client_id`/`oauth_client_secret` очищает поле. `concurrency` применяется движком сразу (новые и возобновлённые задачи; идущая продолжает с прежним числом). Остальные настройки читаются при создании задачи/в GUI.
+- **S-2. Изменение настроек.** `PATCH /api/v1/settings` → `AppService::update_settings`: валидирует и сохраняет в Store; при ошибке валидации ничего не меняется. Валидации: `concurrency` 1..=128; `default_dest_dir` не пустой; пустая строка в `oauth_client_id`/`oauth_client_secret` очищает поле. `concurrency` применяется движком сразу как общий лимит одновременных передач файлов для всех задач (активные передачи не прерываются; новые берут новый лимит). Остальные настройки читаются при создании задачи/в GUI.
   Проверка: `settings_persist_and_default_dir_applies` (в т.ч. `engine().concurrency() == 4`), `settings_api_does_not_leak_oauth_secret`.
 
 ## Версии схемы и база

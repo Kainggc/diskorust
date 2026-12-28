@@ -12,13 +12,14 @@
 
 use crate::download;
 use crate::events::EngineEvent;
+use crate::limits::{PathLocks, TransferLimiter, TransferPermit};
 use crate::upload;
 use crate::verify;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::broadcast;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use yd_api::{DiskClient, MailRuClient, PublicSource, detect_public_link};
@@ -34,6 +35,10 @@ pub const EVENT_CHANNEL_CAPACITY: usize = 1024;
 const TICK_INTERVAL: Duration = Duration::from_millis(250);
 /// Интервал сохранения сводки задачи в базу.
 const TASK_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Сколько задач скачивания/выгрузки могут работать одновременно; остальные
+/// ждут в очереди (`Queued`). Общий лимит передач файлов — настройка `concurrency`.
+pub const MAX_ACTIVE_TASKS: usize = 2;
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -449,6 +454,12 @@ pub struct Engine {
     /// Текущее число одновременных загрузок по умолчанию (настройка меняется
     /// на лету; задача берёт значение при старте/возобновлении).
     default_concurrency: std::sync::atomic::AtomicUsize,
+    /// Глобальный лимит одновременных передач файлов (общий для всех задач).
+    transfer: TransferLimiter,
+    /// Блокировки локальных путей (две задачи не пишут один файл/`.part`).
+    path_locks: PathLocks,
+    /// Очередь активных задач: не больше `MAX_ACTIVE_TASKS` одновременно.
+    task_slots: Arc<Semaphore>,
     pub(crate) store: Arc<Store>,
     pub(crate) api: DiskClient,
     pub(crate) mailru: MailRuClient,
@@ -470,10 +481,14 @@ impl Engine {
         config: EngineConfig,
     ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
-        let default_concurrency = std::sync::atomic::AtomicUsize::new(config.concurrency.max(1));
+        let limit = config.concurrency.max(1);
+        let default_concurrency = std::sync::atomic::AtomicUsize::new(limit);
         Self {
             config,
             default_concurrency,
+            transfer: TransferLimiter::new(limit),
+            path_locks: PathLocks::new(),
+            task_slots: Arc::new(Semaphore::new(MAX_ACTIVE_TASKS)),
             store,
             api,
             mailru,
@@ -492,11 +507,44 @@ impl Engine {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Задать число одновременных загрузок (действует на новые и
-    /// возобновляемые задачи; уже идущая продолжает с прежним числом).
+    /// Задать общий лимит одновременных передач файлов (действует сразу на
+    /// все задачи, включая идущие: новые передачи берут уже новый лимит).
     pub fn set_concurrency(&self, n: usize) {
+        let n = n.max(1);
         self.default_concurrency
-            .store(n.max(1), std::sync::atomic::Ordering::Relaxed);
+            .store(n, std::sync::atomic::Ordering::Relaxed);
+        self.transfer.set_limit(n);
+    }
+
+    /// Взять разрешение на передачу файла (общий лимит для всех задач).
+    pub(crate) async fn acquire_transfer(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Option<TransferPermit<'_>> {
+        self.transfer.acquire(cancel).await
+    }
+
+    /// Блокировка локального пути: две задачи не пишут одновременно один файл.
+    pub(crate) fn path_lock(&self, path: &std::path::Path) -> Arc<tokio::sync::Mutex<()>> {
+        self.path_locks.lock_for(path)
+    }
+
+    /// Занять слот активной задачи (очередь задач; остальные ждут в `Queued`).
+    async fn acquire_task_slot(&self, rt: &TaskRuntime) -> Option<OwnedSemaphorePermit> {
+        if rt.cancel.is_cancelled() {
+            return None;
+        }
+        let permit = tokio::select! {
+            p = self.task_slots.clone().acquire_owned() => match p {
+                Ok(p) => p,
+                Err(_) => return None,
+            },
+            _ = rt.cancel.cancelled() => return None,
+        };
+        if rt.cancel.is_cancelled() {
+            return None;
+        }
+        Some(permit)
     }
 
     pub fn api(&self) -> &DiskClient {
@@ -854,13 +902,10 @@ impl Engine {
         };
 
         let rt = TaskRuntime::new(&task);
-        let initial_status = if slots.is_some() {
-            TaskStatus::Queued
-        } else {
-            TaskStatus::Scanning
-        };
+        // Сразу Queued: задача встаёт в очередь на слот активной задачи
+        // (обход/старт переводят её в Scanning/Running в координаторе).
         rt.status
-            .store(task_status_to_u8(initial_status), Ordering::Relaxed);
+            .store(task_status_to_u8(TaskStatus::Queued), Ordering::Relaxed);
         if let Some(s) = slots {
             // Пропущенные файлы (Skipped) не считаются в объёме и количестве.
             rt.total_files.store(
@@ -1106,13 +1151,10 @@ impl Engine {
         };
 
         let rt = TaskRuntime::new(&task);
-        let initial_status = if slots.is_some() {
-            TaskStatus::Queued
-        } else {
-            TaskStatus::Scanning
-        };
+        // Сразу Queued: задача встаёт в очередь на слот активной задачи
+        // (обход/старт переводят её в Scanning/Running в координаторе).
         rt.status
-            .store(task_status_to_u8(initial_status), Ordering::Relaxed);
+            .store(task_status_to_u8(TaskStatus::Queued), Ordering::Relaxed);
         if let Some(s) = slots {
             let finished =
                 |st: FileStatus| matches!(st, FileStatus::Done | FileStatus::AlreadyExists);
@@ -1149,7 +1191,7 @@ impl Engine {
 
     async fn start_verify(self: &Arc<Self>, task_id: &TaskId) -> CoreResult<()> {
         if let Some(rt) = self.runtime(task_id) {
-            if rt.status().is_active() {
+            if rt.status().is_active() || rt.status() == TaskStatus::Queued {
                 return Ok(());
             }
             self.tasks
@@ -1358,8 +1400,13 @@ impl Engine {
     // ---------- Координатор загрузки ----------
 
     async fn run_download(self: Arc<Self>, rt: Arc<TaskRuntime>) {
+        let Some(slot) = self.acquire_task_slot(&rt).await else {
+            self.finish(&rt, stop_outcome(&rt)).await;
+            return;
+        };
         let outcome = self.download_coordinator(&rt).await;
         self.finish(&rt, outcome).await;
+        drop(slot);
     }
 
     async fn download_coordinator(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> RunOutcome {
@@ -1603,8 +1650,13 @@ impl Engine {
     // ---------- Координатор выгрузки ----------
 
     async fn run_upload(self: Arc<Self>, rt: Arc<TaskRuntime>) {
+        let Some(slot) = self.acquire_task_slot(&rt).await else {
+            self.finish(&rt, stop_outcome(&rt)).await;
+            return;
+        };
         let outcome = self.upload_coordinator(&rt).await;
         self.finish(&rt, outcome).await;
+        drop(slot);
     }
 
     async fn upload_coordinator(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> RunOutcome {

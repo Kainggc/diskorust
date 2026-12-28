@@ -1268,3 +1268,145 @@ async fn skip_file_then_enable_back_after_completion() {
     let task = engine.snapshot_task(&id).unwrap().unwrap();
     assert_eq!(task.done_files, 3);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn global_transfer_limit_shared_across_tasks() {
+    let mut b = MockBuilder::new("share");
+    for i in 0..6 {
+        b = b.file(&format!("/g{i}.bin"), gen_data(16_000, 30 + i));
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(70);
+    let tmp = tempfile::tempdir().unwrap();
+    // Общий лимит 3, хотя у каждой задачи свой пул по 4 воркера.
+    let (engine, _store) = make_engine(&mock, tmp.path(), 3);
+    let opts = TaskOptions {
+        concurrency: Some(4),
+        ..Default::default()
+    };
+    let d1 = tmp.path().join("out1");
+    let d2 = tmp.path().join("out2");
+    let id1 = engine
+        .download_now(&mock.link("K"), d1.clone(), opts.clone())
+        .await
+        .unwrap();
+    let id2 = engine
+        .download_now(&mock.link("K"), d2.clone(), opts)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id1, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    assert_eq!(
+        wait_terminal(&engine, &id2, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    let max = mock.max_inflight();
+    assert!(max <= 3, "общий лимит передач превышен: {max}");
+    assert!(max >= 2, "запросы не шли параллельно: max={max}");
+    for d in [&d1, &d2] {
+        for i in 0..6 {
+            assert!(d.join(format!("share/g{i}.bin")).is_file());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_queue_limits_active_tasks() {
+    let mut b = MockBuilder::new("share");
+    for i in 0..4 {
+        b = b.file(&format!("/q{i}.bin"), gen_data(16_000, 40 + i));
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(100);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, store) = make_engine(&mock, tmp.path(), 4);
+    // По одному воркеру на задачу: первая занимает слот ~4×100 мс, вторая столько же.
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        let dest = tmp.path().join(format!("out{n}"));
+        let id = engine
+            .download_now(&mock.link("K"), dest, opts.clone())
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    // Пока две первые задачи работают, третья ждёт в очереди и ещё не начала обход.
+    let t0 = std::time::Instant::now();
+    loop {
+        let a = engine.status_of(&ids[0]);
+        let b = engine.status_of(&ids[1]);
+        if a == Some(TaskStatus::Running) && b == Some(TaskStatus::Running) {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(10) {
+            panic!("первые две задачи не стали Running: {a:?}, {b:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
+    assert!(
+        store.list_files(&ids[2]).unwrap().is_empty(),
+        "задача из очереди успела начать обход до освобождения слота"
+    );
+
+    for id in &ids {
+        assert_eq!(
+            wait_terminal(&engine, id, Duration::from_secs(20)).await,
+            TaskStatus::Completed,
+            "задача {id} не завершилась"
+        );
+        assert_eq!(engine.snapshot_files(id).unwrap().len(), 4);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn same_destination_tasks_do_not_collide() {
+    let data: Vec<Vec<u8>> = (0..4).map(|i| gen_data(32_000, 60 + i)).collect();
+    let mut b = MockBuilder::new("share");
+    for (i, d) in data.iter().enumerate() {
+        b = b.file(&format!("/c{i}.bin"), d.clone());
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(50);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+    let dest = tmp.path().join("out");
+    let id1 = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let id2 = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id1, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    assert_eq!(
+        wait_terminal(&engine, &id2, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    // Каждый файл скачан ровно один раз: вторая задача дождалась блокировки
+    // пути и увидела готовый файл с совпавшим хэшем.
+    let ranges = mock.ranges();
+    for i in 0..4 {
+        let name = format!("/c{i}.bin");
+        let n = ranges.iter().filter(|(p, _)| p == &name).count();
+        assert_eq!(n, 1, "файл {name} запрошен {n} раз(а): {ranges:?}");
+        let got = std::fs::read(dest.join("share").join(format!("c{i}.bin"))).unwrap();
+        assert_eq!(got, data[i], "содержимое c{i}.bin повреждено");
+        assert!(!dest.join("share").join(format!("c{i}.bin.part")).exists());
+    }
+    for id in [&id1, &id2] {
+        let files = engine.snapshot_files(id).unwrap();
+        assert_eq!(files.len(), 4);
+        assert!(files.iter().all(|f| f.status == FileStatus::Done));
+    }
+}

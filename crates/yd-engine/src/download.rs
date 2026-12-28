@@ -578,6 +578,21 @@ pub async fn worker_loop(
             continue;
         };
 
+        // Блокировка локального пути (две задачи в одну папку не пишут один
+        // `.part`), затем общее разрешение на передачу файла (лимит всех задач).
+        let target = rt.task.dest_dir.join(&slot.local_rel);
+        let path_lock = engine.path_lock(&target);
+        let _guard = tokio::select! {
+            g = path_lock.lock() => g,
+            _ = rt.cancel.cancelled() => break,
+        };
+        if rt.cancel.is_cancelled() {
+            break;
+        }
+        let Some(_transfer) = engine.acquire_transfer(&rt.cancel).await else {
+            break;
+        };
+
         match download_one(&engine, &rt, slot).await {
             FileOutcome::Done => {
                 slot.set_error(None);

@@ -40,6 +40,8 @@ ID: **N-1…**.
   Проверка: `stall_tests::stalled_response_body_times_out`, `retries_on_503_and_expired_href`, `non_retryable_404_…`, `listing_retries_on_503_and_honors_retry_after`, `scan_failure_saves_checkpoint_and_resume_continues_from_offset`.
 - **N-15. Восстановление после сбоя.** После перезапуска активные задачи → `Paused`, докачка с `.part` (E-9); итоговый файл появляется только после завершения/проверки; при удалении задачи `.part` не-`Done` удаляются (E-7).
   Проверка: `recover_on_startup_marks_active_paused_and_resumes_from_part`, `remove_task_…`.
+- **N-20. Ограничение нагрузки на диск и сервер.** Одновременно активны не больше 2 задач скачивания/выгрузки (остальные в `Queued`, E-12); общий лимит одновременных передач файлов = настройка `concurrency` (по умолчанию 16) на все задачи, поэтому N задач × 128 воркеров не дают N×128 соединений; две задачи в одну папку не пишут один `.part` (блокировка локального пути, D-14).
+  Проверка: `global_transfer_limit_shared_across_tasks`, `task_queue_limits_active_tasks`, `same_destination_tasks_do_not_collide`.
 
 ## Ограничения (осознанные)
 

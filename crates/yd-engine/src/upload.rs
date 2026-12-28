@@ -213,6 +213,21 @@ pub async fn worker_loop(
             continue;
         };
 
+        // Блокировка локального файла (не читаем его, пока другая задача
+        // пишет/переименовывает его), затем общее разрешение на передачу.
+        let local = slot.local_rel.clone();
+        let path_lock = engine.path_lock(&local);
+        let _guard = tokio::select! {
+            g = path_lock.lock() => g,
+            _ = rt.cancel.cancelled() => break,
+        };
+        if rt.cancel.is_cancelled() {
+            break;
+        }
+        let Some(_transfer) = engine.acquire_transfer(&rt.cancel).await else {
+            break;
+        };
+
         match upload_one(&engine, &rt, &slots, idx, slot).await {
             UploadOutcome::Done => {
                 slot.set_error(None);
