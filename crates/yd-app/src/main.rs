@@ -422,6 +422,8 @@ struct Root {
     account_err: Option<String>,
     /// Развёрнута ли в «Настройках» инструкция «Как получить токен?».
     token_help_open: bool,
+    /// Открыто окно «Возможности без подключения».
+    offline_help_open: bool,
     /// Раскрытые секции окна «Как подключить аккаунт?»: 1 — приложение,
     /// 2 — вариант 1 (код), 3 — вариант 2 (токен), 4 — безопасность.
     help_sec: [bool; 4],
@@ -558,6 +560,7 @@ impl Root {
             account_info: None,
             account_err: None,
             token_help_open: false,
+            offline_help_open: false,
             help_sec: [true, true, false, false],
             upload_open: false,
             upload_picks: Vec::new(),
@@ -3390,6 +3393,129 @@ impl Root {
             .into_any_element()
     }
 
+    fn render_offline_help(&self, cx: &mut Context<Self>) -> AnyElement {
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+        let item = |ok: bool, text: &str| {
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(if ok { pal.ok } else { pal.muted })
+                        .child(if ok { "✓" } else { "—" }),
+                )
+                .child(div().flex_1().min_w_0().whitespace_normal().child(text.to_string()))
+        };
+        div()
+            .id("offline-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.offline_help_open = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("offline-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(560.))
+                    .max_w(relative(0.92))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Что можно делать без подключения аккаунта"),
+                            )
+                            .child(
+                                Button::new("offline-close")
+                                    .label("Закрыть")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.offline_help_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(pal.text)
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Работает без аккаунта"),
+                            )
+                            .child(item(
+                                true,
+                                "Скачивание по публичной ссылке Яндекс.Диска (disk.yandex.ru/d/…, yadi.sk/…) — пофайлово, с докачкой, паузой/продолжением и многопоточностью (16 соединений).",
+                            ))
+                            .child(item(
+                                true,
+                                "Скачивание по публичной ссылке Облака Mail.ru (cloud.mail.ru/public/…).",
+                            ))
+                            .child(item(
+                                true,
+                                "Проверка хэшей скачанных файлов, выбор папки сохранения, очередь задач, скорость и журнал — всё локально.",
+                            ))
+                            .child(
+                                div()
+                                    .mt_2()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Требует подключённого аккаунта Яндекс.Диска"),
+                            )
+                            .child(item(
+                                false,
+                                "Выгрузка файлов и папок на свой Диск (drag-n-drop или «Загрузить на Диск…»).",
+                            ))
+                            .child(item(
+                                false,
+                                "Просмотр и создание папок на своём Диске.",
+                            ))
+                            .child(item(
+                                false,
+                                "Публичная ссылка на выгруженное и снятие с публикации.",
+                            ))
+                            .child(
+                                div()
+                                    .mt_2()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Аккаунт нужен только для операций с твоим Диском. Скачивание по публичным ссылкам работает и без него — подключение можно сделать позже в этой же секции."),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_help_modal(&self, cx: &mut Context<Self>) -> AnyElement {
         let dark = Theme::global(cx).mode.is_dark();
         let pal = palette(dark);
@@ -3948,6 +4074,14 @@ impl Root {
                                 this.token_help_open = true;
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        Button::new("offline-help")
+                            .label("Возможности без подключения")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.offline_help_open = true;
+                                cx.notify();
+                            })),
                     ),
             );
             col.child(
@@ -4361,6 +4495,9 @@ impl Render for Root {
         }
         if self.token_help_open {
             root = root.child(self.render_help_modal(cx));
+        }
+        if self.offline_help_open {
+            root = root.child(self.render_offline_help(cx));
         }
         if self.confirm_delete.is_some() {
             root = root.child(self.render_confirm(cx));
