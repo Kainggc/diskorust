@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — версия 0.9.5 (сессия 8, доп. 88)
+- Версия воркспейса поднята 0.9.4 → **0.9.5** (по просьбе автора после аудит-фикса п.5); `Cargo.lock` обновлён (добавлен `tracing-appender 0.2.6`).
+- `CHANGELOG.md`: в конец добавлен раздел «0.9.5 — Журнал работы программы».
+- Release-сборка успешна; `yadirust-cli --version` и `yadirust-mcp --version` → 0.9.5. Архив `dist/yadirust-0.9.5-win64.zip` (7 файлов, `testzip` ок); старый `yadirust-0.9.4-win64.zip` удалён; `TASKS.md`/`REQUIREMENTS.md` — имя архива обновлено.
+- Git: коммит «Версия 0.9.5: журнал работы программы» и тег `v0.9.5` (фича — `7c77364`).
+
 ## 29.12.2026 — аудит, п.5: журнал logs\yadirust.log с суточной ротацией (сессия 8, доп. 87)
 - Зависимости: в workspace `tracing-appender = "0.2"` (встал 0.2.6); в `yd-app` добавлены `tracing`, `tracing-subscriber`, `tracing-appender` (workspace).
 - `crates/yd-app/src/startup.rs`: `DailyRotatingWriter` — активный файл `logs\yadirust.log` (append), ротация по локальной дате в `yadirust-YYYY-MM-DD.log`; при существующем архиве за день дописывание вместо перезаписи; `prune_log_archives` оставляет не больше 7 архивов; `rotate_stale_active` при старте архивирует активный файл от прошлого дня (по mtime), сегодняшний — дописывается; создание каталога/файла ленивое, ошибки не роняют приложение. `init_logging(&logs_dir) -> Option<WorkerGuard>`: `tracing_subscriber::fmt().with_writer(non_blocking).with_ansi(false).with_env_filter(...)`; фильтр по умолчанию `warn,yadirust=info,yd_app=info,yd_engine=info,yd_service=info,yd_api=info,yd_core=info`, `RUST_LOG` переопределяет; `try_init`, при уже установленном подписчике — `None`. Guard держится в `main` до конца.
