@@ -335,6 +335,19 @@ fn common_root<'a>(files: &'a [yd_core::FileEntry], shown: usize) -> Option<&'a 
 /// а нам нужны сплошные фигуры (fill currentColor — красится text_color).
 const ICON_PAUSE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="5" height="16" rx="1.6"/><rect x="14" y="4" width="5" height="16" rx="1.6"/></svg>"#;
 const ICON_PLAY_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5.2v13.6a1.3 1.3 0 0 0 2 1.1l10.6-6.8a1.3 1.3 0 0 0 0-2.2L9 4.1A1.3 1.3 0 0 0 7 5.2z"/></svg>"#;
+/// Стрелки типа задачи в списке: вниз — скачивание, вверх — выгрузка.
+const ICON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.5 4.2 12.4h4.6V2.5h6.4v9.9h4.6L12 21.5z"/></svg>"#;
+const ICON_UP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5l7.8 9.1h-4.6v9.9H9.2v-9.9H4.6L12 2.5z"/></svg>"#;
+
+/// Объём для списка задач — всегда в ГБ (от 1 ГБ — один знак, меньше — два).
+fn fmt_gb(n: u64) -> String {
+    let gb = n as f64 / (1024.0 * 1024.0 * 1024.0);
+    if gb >= 1.0 {
+        format!("{gb:.1} ГБ")
+    } else {
+        format!("{gb:.2} ГБ")
+    }
+}
 
 /// Запись журнала действий (внизу окна).
 struct LogEntry {
@@ -423,6 +436,10 @@ struct Root {
     upload_browse: Arc<Mutex<Option<Vec<PathBuf>>>>,
     /// Результат фонового листинга папки на Диске: (путь, подпапки).
     upload_remote_slot: Arc<Mutex<Option<(String, Result<Vec<String>, String>)>>>,
+    /// Развёрнут ли список папок на Диске (увеличенная высота окна выбора).
+    upload_folders_big: bool,
+    /// Скорость задач в списке: id → (прошлые байты, время, байт/с).
+    list_spec: HashMap<String, (u64, Instant, f64)>,
 }
 
 impl Root {
@@ -513,6 +530,8 @@ impl Root {
             upload_overwrite: false,
             upload_browse: Arc::new(Mutex::new(None)),
             upload_remote_slot: Arc::new(Mutex::new(None)),
+            upload_folders_big: false,
+            list_spec: HashMap::new(),
         };
         root.refresh();
         root.request_connection();
@@ -562,6 +581,37 @@ impl Root {
         }
     }
 
+    /// Сглаженная скорость каждой активной задачи для строки в списке (байт/с).
+    fn update_list_speeds(&mut self) {
+        let now = Instant::now();
+        let mut next: HashMap<String, (u64, Instant, f64)> = HashMap::new();
+        for t in &self.tasks {
+            if !t.status.is_active() {
+                continue;
+            }
+            let bps = match self.list_spec.get(&t.id) {
+                Some((last, at, bps)) => {
+                    let dt = now.duration_since(*at).as_secs_f64();
+                    if dt > 0.0 {
+                        let inst = t.done_bytes.saturating_sub(*last) as f64 / dt;
+                        if inst == 0.0 {
+                            *bps
+                        } else if *bps == 0.0 {
+                            inst
+                        } else {
+                            0.6 * *bps + 0.4 * inst
+                        }
+                    } else {
+                        *bps
+                    }
+                }
+                None => 0.0,
+            };
+            next.insert(t.id.clone(), (t.done_bytes, now, bps));
+        }
+        self.list_spec = next;
+    }
+
     fn refresh(&mut self) {
         if let Ok(tasks) = self.svc.list_tasks() {
             self.tasks = tasks;
@@ -602,6 +652,7 @@ impl Root {
         }
         self.update_speed();
         self.update_file_speeds();
+        self.update_list_speeds();
         // Результат системного диалога «Выбрать файлы…/папку…» для выгрузки.
         if let Some(paths) = self.upload_browse.lock().unwrap().take() {
             for p in paths {
@@ -828,6 +879,7 @@ impl Root {
         self.upload_folders = None;
         self.upload_folders_err = None;
         self.upload_new_open = false;
+        self.upload_folders_big = false;
         self.upload_overwrite = self.svc.settings().overwrite_uploads;
         cx.notify();
     }
@@ -1458,7 +1510,6 @@ impl Root {
     fn render_master(&self, cx: &mut Context<Self>) -> AnyElement {
         let dark = Theme::global(cx).mode.is_dark();
         let pal = palette(dark);
-        let tf = self.total_fmt;
         let mut list = div()
             .id("task-list")
             .flex()
@@ -1482,10 +1533,34 @@ impl Root {
             let title = task_title(t);
             let click = cx.listener(move |this, _: &ClickEvent, _w, cx| this.select(sel_id.clone(), cx));
 
+            // Плашка-стрелка типа задачи: ↓ — скачивание (зелёная),
+            // ↑ — выгрузка (цвет акцента).
+            let is_upload_task = t.kind == yd_core::TaskKind::Upload;
+            let (badge_bg, badge_fg, badge_svg) = if is_upload_task {
+                (pal.accent.opacity(0.14), pal.accent, ICON_UP_SVG)
+            } else {
+                (pal.ok.opacity(0.16), pal.ok, ICON_DOWN_SVG)
+            };
+            let badge = div()
+                .flex_none()
+                .w(px(22.))
+                .h(px(22.))
+                .rounded(px(7.))
+                .bg(badge_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::default()
+                        .data(badge_svg)
+                        .with_size(px(12.))
+                        .text_color(badge_fg),
+                );
+
             // Строка 1: текст статуса — только там, где он не читается по кнопке
             // (у «качается» и «паузы» состояние показывает иконка ⏸/▶).
             let show_status = !matches!(status, TaskStatus::Running | TaskStatus::Paused);
-            let mut line = div().flex().flex_row().items_center().gap_2();
+            let mut line = div().flex().flex_row().items_center().gap_2().child(badge);
             if show_status {
                 line = line.child(
                     div()
@@ -1526,19 +1601,45 @@ impl Root {
                         .value(pct)
                         .color(sc),
                 )
-                .child(
+                .child({
+                    // Объём в списке — всегда в ГБ; справа у активных — скорость.
+                    let speed = if t.status.is_active() {
+                        match self.list_spec.get(&t.id) {
+                            Some((_, _, bps)) if *bps > 0.0 => {
+                                let v = bps * 8.0 / 1_000_000.0;
+                                if v >= 100.0 {
+                                    format!("{v:.0} Мбит/с")
+                                } else {
+                                    format!("{v:.1} Мбит/с")
+                                }
+                            }
+                            _ => String::new(),
+                        }
+                    } else {
+                        String::new()
+                    };
                     div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
                         .text_xs()
                         .text_color(pal.muted)
-                        .truncate()
-                        .child(format!(
-                            "{} / {} файлов · {} / {}",
-                            t.done_files,
-                            t.total_files,
-                            tf.format_counter(t.done_bytes),
-                            tf.format_counter(t.total_bytes)
-                        )),
-                );
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!(
+                                    "{} / {} файлов · {} / {}",
+                                    t.done_files,
+                                    t.total_files,
+                                    fmt_gb(t.done_bytes),
+                                    fmt_gb(t.total_bytes)
+                                )),
+                        )
+                        .child(div().whitespace_nowrap().child(speed))
+                });
 
             let mut row = div()
                 .id(SharedString::from(format!("task-row-{i}")))
@@ -1649,6 +1750,36 @@ impl Root {
                     .child(format!("ЗАДАЧИ · {}", self.tasks.len())),
             )
             .child(div().flex_1().min_h_0().px_2().pb_2().child(list))
+            .child(
+                // Сюда перетаскивают файлы/папки из проводника (или клик — выбрать вручную).
+                div()
+                    .id("drop-hint")
+                    .cursor_pointer()
+                    .mx_2()
+                    .mb_2()
+                    .px_3()
+                    .py_3()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(pal.field_border)
+                    .bg(pal.card)
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .hover(|s| s.border_color(pal.accent))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.open_upload(None, cx)))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child("Перетащите файлы или папки сюда"),
+                    )
+                    .child("выгрузка на Диск · или нажмите, чтобы выбрать"),
+            )
             .into_any_element()
     }
 
@@ -1989,35 +2120,6 @@ impl Root {
         let has_done = !is_upload
             && detail.files.iter().any(|f| f.status == FileStatus::Done);
         col = col.child(self.render_actions(status, &t.id, &title_text, has_done, cx));
-        col = col.child(
-            div()
-                .id("drop-hint")
-                .cursor_pointer()
-                .w_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_1()
-                .px_3()
-                .py_2()
-                .rounded(px(10.))
-                .border_1()
-                .border_dashed()
-                .border_color(pal.field_border)
-                .bg(pal.card)
-                .text_xs()
-                .text_color(pal.muted)
-                .hover(|s| s.border_color(pal.accent))
-                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.open_upload(None, cx)))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .child("Перетащите файлы или папки сюда"),
-                )
-                .child("…или нажмите, чтобы выбрать вручную"),
-        );
-
         // Файлы: карточка-таблица (путь, размер, прогресс, скорость, статус).
         let mut rows = div()
             .id("files")
@@ -2340,6 +2442,8 @@ impl Root {
             .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
             .w(px(560.))
             .max_w(relative(0.92))
+            .max_h(relative(0.94))
+            .overflow_y_scroll()
             .bg(panel_bg)
             .text_color(pal.text)
             .rounded(px(12.))
@@ -2556,7 +2660,7 @@ impl Root {
                 .id("upload-folder-list")
                 .flex()
                 .flex_col()
-                .max_h(px(170.))
+                .max_h(if self.upload_folders_big { px(420.) } else { px(180.) })
                 .overflow_y_scroll()
                 .rounded(px(8.))
                 .border_1()
@@ -2695,6 +2799,19 @@ impl Root {
                                 this.upload_new_open = true;
                                 this.upload_new_input
                                     .update(cx, |st, cx| st.set_value("", window, cx));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("upload-list-size")
+                            .ghost()
+                            .label(if self.upload_folders_big {
+                                "Свернуть список ▴"
+                            } else {
+                                "Развернуть список ▾"
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.upload_folders_big = !this.upload_folders_big;
                                 cx.notify();
                             })),
                     )
