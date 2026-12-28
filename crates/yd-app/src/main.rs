@@ -342,6 +342,8 @@ struct Root {
     account_token_present: bool,
     account_info: Option<DiskInfo>,
     account_err: Option<String>,
+    /// Развёрнута ли в «Настройках» инструкция «Как получить токен?».
+    token_help_open: bool,
 }
 
 impl Root {
@@ -416,6 +418,7 @@ impl Root {
             account_token_present: false,
             account_info: None,
             account_err: None,
+            token_help_open: false,
         };
         root.refresh();
         root.request_connection();
@@ -1980,6 +1983,111 @@ impl Root {
                                 .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                                     this.on_logout(ev, window, cx)
                                 })),
+                        ),
+                );
+            }
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("token-help")
+                            .label(if self.token_help_open {
+                                "Скрыть инструкцию"
+                            } else {
+                                "Как получить токен?"
+                            })
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.token_help_open = !this.token_help_open;
+                                cx.notify();
+                            })),
+                    ),
+            );
+            if self.token_help_open {
+                let link = |id: &'static str, text: &'static str, url: &'static str| {
+                    div()
+                        .id(id)
+                        .cursor_pointer()
+                        .text_color(pal.accent)
+                        .child(text)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.open_url(url.to_string(), cx)
+                        }))
+                };
+                let step = |n: &str, text: &str| {
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap_1()
+                        .child(div().whitespace_nowrap().child(format!("{n}.")))
+                        .child(div().flex_1().min_w_0().whitespace_normal().child(text.to_string()))
+                };
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_3()
+                        .bg(pal.card)
+                        .border_1()
+                        .border_color(pal.card_border)
+                        .rounded(px(8.))
+                        .text_xs()
+                        .text_color(pal.text)
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Как получить токен Яндекс.Диска"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_1()
+                                .flex_wrap()
+                                .child("1. Войдите в Яндекс и откройте страницу создания приложения:")
+                                .child(link(
+                                    "help-link-new",
+                                    "oauth.yandex.ru/client/new",
+                                    "https://oauth.yandex.ru/client/new",
+                                )),
+                        )
+                        .child(step(
+                            "2",
+                            "В поле «Название» впишите любое (например, Yadirust). В разделе «Доступ к данным» выберите «Доступ к Диску». В «Redirect URI» укажите https://oauth.yandex.ru/verification_code. Нажмите «Создать».",
+                        ))
+                        .child(step(
+                            "3",
+                            "Скопируйте ClientID созданного приложения (в списке приложений или на его странице).",
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_start()
+                                .gap_1()
+                                .child(div().whitespace_nowrap().child("4."))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .child("Откройте в браузере ссылку вида https://oauth.yandex.ru/authorize?response_type=token&client_id=ВАШ_CLIENT_ID (подставьте свой ClientID вместо ВАШ_CLIENT_ID) и нажмите «Разрешить»."),
+                                ),
+                        )
+                        .child(step(
+                            "5",
+                            "После разрешения браузер вернёт на oauth.yandex.ru/verification_code — в адресной строке после access_token= появится токен. Скопируйте его (до символа &) и вставьте в поле выше, затем нажмите «Сохранить токен».",
+                        ))
+                        .child(
+                            div()
+                                .text_color(pal.muted)
+                                .whitespace_normal()
+                                .child("Токен хранится в диспетчере учётных данных Windows, а не в файлах программы; удалить его можно кнопкой «Удалить токен из Windows». Если Яндекс перестал принимать токен (истёк срок, смена пароля) — получите новый тем же способом."),
                         ),
                 );
             }
