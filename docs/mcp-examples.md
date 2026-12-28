@@ -12,7 +12,7 @@ mcp_servers:
 
 Инструменты: `yd_get_status`, `yd_list_tasks`, `yd_get_task`, `yd_add_download`,
 `yd_add_upload`, `yd_rename_task`, `yd_pause_task`, `yd_resume_task`,
-`yd_cancel_task`, `yd_verify_task`, `yd_remove_task`, `yd_get_account`,
+`yd_cancel_task`, `yd_verify_task`, `yd_skip_files`, `yd_remove_task`, `yd_get_account`,
 `yd_list_remote`, `yd_get_settings`, `yd_get_connection`.
 
 Чего пока нет в MCP: публикация/снятие с публикации (это в GUI кнопкой
@@ -105,7 +105,14 @@ mcp_servers:
 Агент: `yd_get_connection` → «Яндекс видит RU — Москва, PJSC Rostelecom»
 (показывает, идёт ли трафик к Яндексу напрямую или через VPN).
 
-## 12. Прибрать список задач
+## 12. Не скачивать лишние файлы
+
+> **Ты:** В задаче <id> не скачивай файлы 2 и 5, они не нужны.
+
+Агент: `yd_get_task { "task_id": "…" }` (номера `idx` и статусы) → `yd_skip_files { "task_id": "…", "indices": [2, 5], "skipped": true }`.
+Вернуть обратно (для паузной/завершённой задачи, потом `yd_resume_task`): `skipped: false`.
+
+## 13. Прибрать список задач
 
 > **Ты:** Удали из списка старые завершённые задачи.
 

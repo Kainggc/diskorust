@@ -85,6 +85,16 @@ struct GetTaskParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SkipFilesParams {
+    /// Идентификатор задачи.
+    task_id: String,
+    /// Номера файлов задачи (idx из yd_get_task).
+    indices: Vec<u32>,
+    /// true — не скачивать; false — снова скачивать (только у неактивной задачи).
+    skipped: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct RenameTaskParams {
     /// Идентификатор задачи.
     task_id: String,
@@ -272,6 +282,24 @@ impl YadiskMcp {
         let c = self.client()?;
         c.verify_task(&task_id).await.map_err(mcp_err)?;
         Ok(format!("Проверка хэшей задачи {task_id} запущена."))
+    }
+
+    /// Отметить файлы задачи скачивания «не скачивать» (skipped=true) или вернуть их
+    /// в очередь (skipped=false; для паузной/завершённой — потом resume). Скачанные не трогаются.
+    #[tool(name = "yd_skip_files")]
+    async fn yd_skip_files(
+        &self,
+        Parameters(p): Parameters<SkipFilesParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        c.set_files_skipped(&p.task_id, &p.indices, p.skipped)
+            .await
+            .map_err(mcp_err)?;
+        Ok(if p.skipped {
+            format!("Файлы {:?} задачи {} помечены «не скачивать».", p.indices, p.task_id)
+        } else {
+            format!("Файлы {:?} задачи {} снова будут скачаны.", p.indices, p.task_id)
+        })
     }
 
     /// Удалить задачу из списка (скачанные файлы на диске не трогаются).

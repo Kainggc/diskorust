@@ -1050,3 +1050,73 @@ async fn many_files_download_fast_and_persist() {
     eprintln!("many_files: 1500 файлов за {elapsed:?}, пик параллельности {}", mock.max_inflight());
     assert!(elapsed < Duration::from_secs(30), "слишком медленно: {elapsed:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn skip_file_then_enable_back_after_completion() {
+    let a = gen_data(256 * 1024, 11);
+    let b = gen_data(128 * 1024, 12);
+    let c = gen_data(64 * 1024, 13);
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", a.clone())
+        .file("/b.bin", b.clone())
+        .file("/c.bin", c.clone())
+        .start()
+        .await;
+    mock.set_slow("/a.bin", true);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 1);
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+
+    // Ждём список файлов и старт a.bin (самый крупный идёт первым).
+    let t0 = std::time::Instant::now();
+    let idx_b = loop {
+        let files = engine.snapshot_files(&id).unwrap_or_default();
+        if let Some(fb) = files.iter().find(|f| f.remote_path.ends_with("/b.bin")) {
+            if files
+                .iter()
+                .any(|f| f.remote_path.ends_with("/a.bin") && f.bytes_done > 0)
+            {
+                break fb.idx;
+            }
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "список файлов/старт не появились"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+
+    // Отмечаем b.bin «не скачивать» прямо во время загрузки задачи.
+    engine.set_files_skipped(&id, &[idx_b], true).unwrap();
+    let st = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(st, TaskStatus::Completed);
+    assert!(dest.join("share/a.bin").exists());
+    assert!(dest.join("share/c.bin").exists());
+    assert!(!dest.join("share/b.bin").exists(), "пропущенный файл не скачан");
+    let task = engine.snapshot_task(&id).unwrap().unwrap();
+    assert_eq!(task.total_files, 2);
+    assert_eq!(task.done_files, 2);
+    assert_eq!(task.total_bytes, a.len() as u64 + c.len() as u64);
+    assert_eq!(task.done_bytes, task.total_bytes);
+
+    // Возвращаем файл (задача завершена) и докачиваем.
+    engine.set_files_skipped(&id, &[idx_b], false).unwrap();
+    let files = engine.snapshot_files(&id).unwrap();
+    let fb = files.iter().find(|f| f.idx == idx_b).unwrap();
+    assert_eq!(fb.status, FileStatus::Pending);
+    let task = engine.snapshot_task(&id).unwrap().unwrap();
+    assert_eq!(task.total_files, 3);
+    assert_eq!(task.total_bytes, (a.len() + b.len() + c.len()) as u64);
+
+    mock.set_slow("/a.bin", false);
+    engine.handle(Command::Resume(id.clone())).await.unwrap();
+    let st = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(st, TaskStatus::Completed);
+    assert_eq!(std::fs::read(dest.join("share/b.bin")).unwrap(), b);
+    let task = engine.snapshot_task(&id).unwrap().unwrap();
+    assert_eq!(task.done_files, 3);
+}

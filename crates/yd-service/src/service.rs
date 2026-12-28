@@ -252,6 +252,13 @@ impl AppService {
         self.engine.handle(Command::VerifyOnly(id.to_string())).await
     }
 
+    /// Отметить файлы задачи скачивания как «не скачивать» (Skipped) или
+    /// вернуть их в очередь (Pending).
+    pub fn set_files_skipped(&self, id: &str, indices: &[u32], skipped: bool) -> CoreResult<()> {
+        self.ensure_exists(id)?;
+        self.engine.set_files_skipped(id, indices, skipped)
+    }
+
     pub async fn remove(&self, id: &str) -> CoreResult<()> {
         self.ensure_exists(id)?;
         let r = self.engine.handle(Command::Remove(id.to_string())).await;

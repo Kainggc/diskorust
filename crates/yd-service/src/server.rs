@@ -181,6 +181,15 @@ async fn h_device_status(State(st): State<ApiState>) -> Result<Json<DeviceState>
     Ok(Json(st.svc.device_state()))
 }
 
+async fn h_skip_files(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+    Json(req): Json<SkipFilesRequest>,
+) -> Result<Json<OkResponse>, ApiErr> {
+    st.svc.set_files_skipped(&id, &req.indices, req.skipped)?;
+    Ok(Json(OkResponse::new()))
+}
+
 async fn h_publish(
     State(st): State<ApiState>,
     AxPath(id): AxPath<String>,
@@ -321,6 +330,7 @@ fn router(st: ApiState) -> Router {
         .route("/api/v1/tasks/{id}/resume", post(h_resume))
         .route("/api/v1/tasks/{id}/cancel", post(h_cancel))
         .route("/api/v1/tasks/{id}/verify", post(h_verify))
+        .route("/api/v1/tasks/{id}/files/skip", post(h_skip_files))
         .route(
             "/api/v1/tasks/{id}/publish",
             post(h_publish).get(h_stored_links).delete(h_unpublish),

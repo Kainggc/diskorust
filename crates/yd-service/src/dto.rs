@@ -170,6 +170,16 @@ pub struct AccountResponse {
     pub account: Option<yd_api::DiskInfo>,
 }
 
+/// Тело `POST /api/v1/tasks/{id}/files/skip`: отметить файлы скачивания
+/// «не скачивать» (`skipped: true`) или вернуть в очередь (`skipped: false`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SkipFilesRequest {
+    /// Индексы файлов задачи (`idx`).
+    pub indices: Vec<u32>,
+    /// `true` — не скачивать, `false` — скачивать.
+    pub skipped: bool,
+}
+
 /// Тело `PUT /api/v1/remote`: создать папку на своём Диске.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CreateFolderRequest {

@@ -719,10 +719,10 @@ impl Engine {
                 stored_files
                     .iter()
                     .map(|e| {
-                        let force = if e.status == FileStatus::Done {
-                            FileStatus::Done
-                        } else {
-                            FileStatus::Pending
+                        let force = match e.status {
+                            FileStatus::Done => FileStatus::Done,
+                            FileStatus::Skipped => FileStatus::Skipped,
+                            _ => FileStatus::Pending,
                         };
                         FileSlot::from_entry(e, Some(force))
                     })
@@ -739,9 +739,20 @@ impl Engine {
         rt.status
             .store(task_status_to_u8(initial_status), Ordering::Relaxed);
         if let Some(s) = slots {
-            rt.total_files.store(s.len() as u64, Ordering::Relaxed);
-            rt.total_bytes
-                .store(s.iter().map(|f| f.size).sum(), Ordering::Relaxed);
+            // Пропущенные файлы (Skipped) не считаются в объёме и количестве.
+            rt.total_files.store(
+                s.iter()
+                    .filter(|f| f.status() != FileStatus::Skipped)
+                    .count() as u64,
+                Ordering::Relaxed,
+            );
+            rt.total_bytes.store(
+                s.iter()
+                    .filter(|f| f.status() != FileStatus::Skipped)
+                    .map(|f| f.size)
+                    .sum(),
+                Ordering::Relaxed,
+            );
             rt.done_files.store(
                 s.iter()
                     .filter(|f| f.status() == FileStatus::Done)
@@ -770,6 +781,115 @@ impl Engine {
         let engine = self.clone();
         tokio::spawn(async move {
             engine.run_download(rt).await;
+        });
+        Ok(())
+    }
+
+    /// Отметить файлы задачи скачивания как «не скачивать» (`Skipped`)
+    /// или вернуть их в очередь (`Pending`). Уже скачанные не трогаем;
+    /// во время активной загрузки вернуть файл нельзя (сначала пауза).
+    pub fn set_files_skipped(&self, task_id: &str, indices: &[u32], skipped: bool) -> CoreResult<()> {
+        let task = self
+            .store
+            .get_task(task_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("задача {task_id}")))?;
+        if task.kind != TaskKind::Download {
+            return Err(CoreError::InvalidInput(
+                "выбор файлов доступен только для задачи скачивания".into(),
+            ));
+        }
+        let rt = self.runtime(task_id);
+        let active = rt
+            .as_ref()
+            .map(|r| r.status().is_active() || r.status() == TaskStatus::Queued)
+            .unwrap_or(false);
+        if !skipped && active {
+            return Err(CoreError::InvalidInput(
+                "задача сейчас скачивается: поставьте её на паузу, отметьте файлы и нажмите «Продолжить»".into(),
+            ));
+        }
+        let dest = task.dest_dir.clone();
+        let slots = rt.as_ref().and_then(|r| r.slots.get().cloned());
+        if let (Some(rt), Some(slots)) = (&rt, slots) {
+            for &idx in indices {
+                let Some(slot) = slots.get(idx as usize) else {
+                    continue;
+                };
+                if slot.idx != idx {
+                    continue;
+                }
+                match (skipped, slot.status()) {
+                    (true, FileStatus::Done) | (true, FileStatus::Skipped) => {}
+                    (true, _) => {
+                        let had = slot.bytes_done.swap(0, Ordering::Relaxed);
+                        if had > 0 {
+                            add_task_bytes(rt, -(had as i64));
+                        }
+                        rt.total_files.fetch_sub(1, Ordering::Relaxed);
+                        rt.total_bytes.fetch_sub(slot.size, Ordering::Relaxed);
+                        slot.set_error(None);
+                        slot.set_status(FileStatus::Skipped);
+                        let target = dest.join(&slot.local_rel);
+                        let _ = std::fs::remove_file(verify::part_path(&target));
+                        rt.touch(idx);
+                    }
+                    (false, FileStatus::Skipped) => {
+                        slot.bytes_done.store(0, Ordering::Relaxed);
+                        slot.set_error(None);
+                        slot.set_status(FileStatus::Pending);
+                        rt.total_files.fetch_add(1, Ordering::Relaxed);
+                        rt.total_bytes.fetch_add(slot.size, Ordering::Relaxed);
+                        rt.touch(idx);
+                    }
+                    (false, _) => {}
+                }
+            }
+            let _ = self.flush_dirty(rt);
+            let _ = self.store.upsert_task(&rt.snapshot());
+        } else {
+            // Рантайма нет (пауза/завершена/ошибка) — правим записи в Store.
+            let mut files = self.store.list_files(task_id)?;
+            let mut changed: Vec<FileEntry> = Vec::new();
+            for &idx in indices {
+                let Some(e) = files.iter_mut().find(|f| f.idx == idx) else {
+                    continue;
+                };
+                match (skipped, e.status) {
+                    (true, FileStatus::Done) | (true, FileStatus::Skipped) => {}
+                    (true, _) => {
+                        e.status = FileStatus::Skipped;
+                        e.bytes_done = 0;
+                        e.error = None;
+                        let target = dest.join(&e.local_rel);
+                        let _ = std::fs::remove_file(verify::part_path(&target));
+                        changed.push(e.clone());
+                    }
+                    (false, FileStatus::Skipped) => {
+                        e.status = FileStatus::Pending;
+                        e.bytes_done = 0;
+                        e.error = None;
+                        changed.push(e.clone());
+                    }
+                    (false, _) => {}
+                }
+            }
+            if !changed.is_empty() {
+                self.store.upsert_files(&changed)?;
+            }
+            let live: Vec<&FileEntry> = files
+                .iter()
+                .filter(|f| f.status != FileStatus::Skipped)
+                .collect();
+            let mut t = task.clone();
+            t.total_files = live.len() as u64;
+            t.total_bytes = live.iter().map(|f| f.size).sum();
+            t.done_files = live.iter().filter(|f| f.status == FileStatus::Done).count() as u64;
+            t.done_bytes = live.iter().map(|f| f.bytes_done).sum();
+            t.updated_at = now_ms();
+            self.store.upsert_task(&t)?;
+        }
+        self.emit(EngineEvent::TaskChanged {
+            task_id: task_id.to_string(),
         });
         Ok(())
     }
@@ -1212,7 +1332,7 @@ impl Engine {
 
         let mut indices: Vec<u32> = slots
             .iter()
-            .filter(|s| s.status() != FileStatus::Done)
+            .filter(|s| !matches!(s.status(), FileStatus::Done | FileStatus::Skipped))
             .map(|s| s.idx)
             .collect();
         // Крупные файлы — первыми: меньше «хвост» в конце.
@@ -1261,7 +1381,7 @@ impl Engine {
 
         let not_done = slots
             .iter()
-            .filter(|s| s.status() != FileStatus::Done)
+            .filter(|s| !matches!(s.status(), FileStatus::Done | FileStatus::Skipped))
             .count();
         if not_done == 0 {
             RunOutcome::Completed

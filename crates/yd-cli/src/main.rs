@@ -57,6 +57,18 @@ enum Cmd {
     Resume { task_id: String },
     /// Пересчитать хэши файлов задачи (verify-only, без сети).
     Verify { task_id: String },
+    /// Не скачивать файлы с указанными номерами (индексы из `yd task`).
+    Skip {
+        task_id: String,
+        #[arg(required = true)]
+        indices: Vec<u32>,
+    },
+    /// Снова скачивать файлы с указанными номерами (для паузной/завершённой задачи).
+    Unskip {
+        task_id: String,
+        #[arg(required = true)]
+        indices: Vec<u32>,
+    },
     /// Удалить задачу из списка (скачанные файлы остаются, недокачанные .part удаляются).
     Remove { task_id: String },
     /// Показать или изменить настройки.
@@ -245,6 +257,14 @@ async fn main() -> Result<()> {
         Cmd::Verify { task_id } => {
             client.verify_task(&task_id).await?;
             println!("Проверка запущена: {task_id}");
+        }
+        Cmd::Skip { task_id, indices } => {
+            client.set_files_skipped(&task_id, &indices, true).await?;
+            println!("Помечены «не скачивать»: {indices:?}");
+        }
+        Cmd::Unskip { task_id, indices } => {
+            client.set_files_skipped(&task_id, &indices, false).await?;
+            println!("Снова скачивать: {indices:?}");
         }
         Cmd::Remove { task_id } => {
             client.remove_task(&task_id).await?;

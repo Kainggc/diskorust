@@ -220,6 +220,30 @@ impl ControlClient {
         }
     }
 
+    /// Отметить файлы задачи скачивания как «не скачивать» / вернуть обратно.
+    pub async fn set_files_skipped(
+        &self,
+        id: &str,
+        indices: &[u32],
+        skipped: bool,
+    ) -> Result<(), ControlError> {
+        let resp = self
+            .req(reqwest::Method::POST, &format!("/api/v1/tasks/{id}/files/skip"))
+            .json(&SkipFilesRequest {
+                indices: indices.to_vec(),
+                skipped,
+            })
+            .send()
+            .await?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            Err(ControlError::Api { status, body })
+        }
+    }
+
     /// Сохранённые публичные ссылки задачи (после перезапуска).
     pub async fn stored_links(&self, id: &str) -> Result<Vec<PublicLink>, ControlError> {
         let resp = self

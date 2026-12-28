@@ -339,6 +339,8 @@ pub enum FileOutcome {
     Done,
     Failed(String),
     Stopped,
+    /// Файл отмечен «не скачивать» (Skipped) — воркер берёт следующий.
+    Skipped,
 }
 
 /// Цикл воркера: забирает индексы файлов из общей очереди и качает их.
@@ -377,6 +379,9 @@ pub async fn worker_loop(
                 rt.end_file(idx);
                 break;
             }
+            FileOutcome::Skipped => {
+                rt.end_file(idx);
+            }
         }
     }
 }
@@ -385,6 +390,8 @@ enum StreamEnd {
     Eof,
     Error(String),
     Stopped,
+    /// Файл отмечен Skipped во время потока.
+    Skipped,
 }
 
 pub(crate) fn backoff(cfg: &EngineConfig, attempt: u32) -> Duration {
@@ -526,6 +533,10 @@ async fn stream_body(
                     return StreamEnd::Eof;
                 }
                 Some(Ok(bytes)) => {
+                    if slot.status() == FileStatus::Skipped {
+                        let _ = file.flush().await;
+                        return StreamEnd::Skipped;
+                    }
                     if let Some(h) = hasher.as_mut() {
                         h.update(&bytes);
                     }
@@ -556,6 +567,9 @@ async fn stream_body(
 
 /// Скачать один файл с докачкой, ретраями и проверкой хэша.
 async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSlot) -> FileOutcome {
+    if slot.status() == FileStatus::Skipped {
+        return FileOutcome::Skipped;
+    }
     let cfg = &engine.config;
     let opts = &rt.task.options;
     // Провайдер определяем по исходной ссылке задачи.
@@ -656,6 +670,15 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
     let mut last_err = String::from("не удалось скачать файл");
 
     'attempts: loop {
+        if slot.status() == FileStatus::Skipped {
+            // Файл отметили «не скачивать», пока он качался: чистим .part.
+            let cur = slot.bytes_done.swap(0, Ordering::Relaxed);
+            if cur > 0 {
+                crate::engine::add_task_bytes(rt, -(cur as i64));
+            }
+            let _ = tokio::fs::remove_file(&part).await;
+            return FileOutcome::Skipped;
+        }
         if rt.cancel.is_cancelled() {
             slot.set_status(FileStatus::Paused);
             return FileOutcome::Stopped;
@@ -753,6 +776,14 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
                 StreamEnd::Stopped => {
                     slot.set_status(FileStatus::Paused);
                     return FileOutcome::Stopped;
+                }
+                StreamEnd::Skipped => {
+                    let cur = slot.bytes_done.swap(0, Ordering::Relaxed);
+                    if cur > 0 {
+                        crate::engine::add_task_bytes(rt, -(cur as i64));
+                    }
+                    let _ = tokio::fs::remove_file(&part).await;
+                    return FileOutcome::Skipped;
                 }
                 StreamEnd::Error(msg) => {
                     last_err = format!("обрыв загрузки: {msg}");

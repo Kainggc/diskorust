@@ -1175,6 +1175,29 @@ impl Root {
     }
 
     /// Опубликовать выгруженную задачу (в фоне; ссылка попадёт в буфер и журнал).
+    /// Отметить файлы скачивания «не скачивать» / вернуть в очередь.
+    fn set_files_skipped(
+        &mut self,
+        id: String,
+        indices: Vec<u32>,
+        skipped: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if indices.is_empty() {
+            return;
+        }
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = svc.set_files_skipped(&id, &indices, skipped) {
+                pending.lock().unwrap().push(format!(
+                    "Ошибка: не удалось изменить выбор файлов: {e}"
+                ));
+            }
+        });
+        cx.notify();
+    }
+
     fn request_publish(&mut self, id: String, cx: &mut Context<Self>) {
         let svc = self.svc.clone();
         let slot = self.publish_slot.clone();
@@ -2046,9 +2069,31 @@ impl Root {
                             },
                         ));
                     }
-                    if m_status == TaskStatus::Paused || m_status == TaskStatus::Failed {
+                    let menu_resume = (m_status == TaskStatus::Paused
+                        || m_status == TaskStatus::Failed)
+                        || (m_status == TaskStatus::Completed
+                            && !m_upload
+                            && m_svc
+                                .task_detail(&id, false)
+                                .map(|d| {
+                                    d.files.iter().any(|f| {
+                                        matches!(
+                                            f.status,
+                                            FileStatus::Pending
+                                                | FileStatus::Paused
+                                                | FileStatus::Failed
+                                        )
+                                    })
+                                })
+                                .unwrap_or(false));
+                    if menu_resume {
                         let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
-                        menu = menu.item(PopupMenuItem::new("Продолжить").on_click(
+                        let resume_label = if m_status == TaskStatus::Completed {
+                            "Докачать"
+                        } else {
+                            "Продолжить"
+                        };
+                        menu = menu.item(PopupMenuItem::new(resume_label).on_click(
                             move |_, _w, cx: &mut App| {
                                 let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
                                 e1.update(cx, |this, cx| {
@@ -2214,6 +2259,7 @@ impl Root {
         id: &str,
         name: &str,
         has_done: bool,
+        can_resume: bool,
         is_upload: bool,
         open_dir: PathBuf,
         pub_url: Option<String>,
@@ -2245,13 +2291,19 @@ impl Root {
                     })),
             );
         }
-        if status == TaskStatus::Paused || status == TaskStatus::Failed {
+        if (status == TaskStatus::Paused || status == TaskStatus::Failed || can_resume)
+            && !active
+        {
             let id = id.to_string();
             let name = name.clone();
             row = row.child(
                 Button::new("act-resume")
                     .primary()
-                    .label("Продолжить")
+                    .label(if status == TaskStatus::Completed {
+                        "Докачать"
+                    } else {
+                        "Продолжить"
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         let id = id.clone();
                         let ok = format!("Продолжено: {name}");
@@ -2592,11 +2644,20 @@ impl Root {
         }
         let has_done = !is_upload
             && detail.files.iter().any(|f| f.status == FileStatus::Done);
+        // Завершённая задача, из которой файлы вернули в очередь: показать «Докачать».
+        let can_resume = !is_upload
+            && detail.files.iter().any(|f| {
+                matches!(
+                    f.status,
+                    FileStatus::Pending | FileStatus::Paused | FileStatus::Failed
+                )
+            });
         col = col.child(self.render_actions(
             status,
             &t.id,
             &title_text,
             has_done,
+            can_resume,
             is_upload,
             dest.clone(),
             self.public_links
@@ -2680,6 +2741,91 @@ impl Root {
             .overflow_y_scroll();
         let shown = detail.files.len().min(400);
         let root = common_root(&detail.files, shown);
+        // Выбор файлов для скачивания (вариант C): счётчик + «Все / Ничего / Инвертировать».
+        if !is_upload && !detail.files.is_empty() {
+            let skippable: Vec<&yd_core::FileEntry> = detail
+                .files
+                .iter()
+                .filter(|f| f.status != FileStatus::Done)
+                .collect();
+            let live = detail
+                .files
+                .iter()
+                .filter(|f| f.status != FileStatus::Skipped)
+                .count();
+            let live_bytes: u64 = detail
+                .files
+                .iter()
+                .filter(|f| f.status != FileStatus::Skipped)
+                .map(|f| f.size)
+                .sum();
+            let to_skip: Vec<u32> = skippable
+                .iter()
+                .filter(|f| f.status != FileStatus::Skipped)
+                .map(|f| f.idx)
+                .collect();
+            let to_unskip: Vec<u32> = skippable
+                .iter()
+                .filter(|f| f.status == FileStatus::Skipped)
+                .map(|f| f.idx)
+                .collect();
+            let all_to_unskip = to_unskip.clone();
+            let all_to_skip = to_skip.clone();
+            let inv_skip = to_skip.clone();
+            let inv_unskip = to_unskip.clone();
+            let tid_all = t.id.clone();
+            let tid_none = t.id.clone();
+            let tid_inv = t.id.clone();
+            let tid_inv2 = t.id.clone();
+            let mut bar = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .mb_2()
+                .text_xs()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child(format!(
+                            "Скачивать: {} из {} файлов · {}",
+                            live,
+                            detail.files.len(),
+                            ff.format_size(live_bytes)
+                        )),
+                )
+                .child(div().flex_1());
+            if !to_unskip.is_empty() {
+                bar = bar.child(
+                    Button::new("files-all")
+                        .label("Все")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.set_files_skipped(tid_all.clone(), all_to_unskip.clone(), false, cx);
+                        })),
+                );
+            }
+            if !to_skip.is_empty() {
+                bar = bar.child(
+                    Button::new("files-none")
+                        .label("Ничего")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.set_files_skipped(tid_none.clone(), all_to_skip.clone(), true, cx);
+                        })),
+                );
+            }
+            if !to_skip.is_empty() || !to_unskip.is_empty() {
+                bar = bar.child(
+                    Button::new("files-invert")
+                        .label("Инвертировать")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.set_files_skipped(tid_inv.clone(), inv_skip.clone(), true, cx);
+                            this.set_files_skipped(tid_inv2.clone(), inv_unskip.clone(), false, cx);
+                        })),
+                );
+            }
+            col = col.child(bar);
+        }
         if !detail.files.is_empty() {
             // Шапка таблицы.
             rows = rows.child(
@@ -2696,6 +2842,11 @@ impl Root {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pal.muted)
+                    .child(if is_upload {
+                        div().into_any_element()
+                    } else {
+                        div().w(px(22.)).into_any_element()
+                    })
                     .child(div().flex_1().min_w_0().child("ПУТЬ"))
                     .child(div().w(px(84.)).flex().justify_end().child("РАЗМЕР"))
                     .child(div().w(px(150.)).child("ПРОГРЕСС"))
@@ -2770,16 +2921,55 @@ impl Root {
                         .rounded(px(2.)),
                 );
             }
-            rows = rows.child(
-                div()
+            let skipped_file = f.status == FileStatus::Skipped;
+            let mut row_el = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(pal.border_soft);
+            // Галочка: отмечен = скачивать (у скачанных заблокирована).
+            if !is_upload {
+                let checked = !skipped_file;
+                let done = f.status == FileStatus::Done;
+                let mut chk = div()
+                    .w(px(15.))
+                    .h(px(15.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(if checked { pal.accent } else { pal.muted })
                     .flex()
-                    .flex_row()
                     .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(pal.border_soft)
+                    .justify_center()
+                    .text_xs()
+                    .text_color(if done { pal.muted } else { pal.accent_fg })
+                    .child(if checked { "✓" } else { "" });
+                if checked {
+                    chk = chk.bg(if done { pal.border } else { pal.accent });
+                }
+                if done {
+                    chk = chk.opacity(0.4);
+                }
+                let cell = div().w(px(22.)).flex().justify_center().child(chk);
+                let cell = if done {
+                    cell.into_any_element()
+                } else {
+                    let tid = t.id.clone();
+                    let idx = f.idx;
+                    let want = skipped_file;
+                    cell.id(SharedString::from(format!("file-chk-{}", f.idx)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.set_files_skipped(tid.clone(), vec![idx], want, cx);
+                        }))
+                        .into_any_element()
+                };
+                row_el = row_el.child(cell);
+            }
+            row_el = row_el
                     .child(
                         div()
                             .flex_1()
@@ -2787,7 +2977,7 @@ impl Root {
                             .truncate()
                             .font_family("Consolas")
                             .text_xs()
-                            .text_color(pal.text)
+                            .text_color(if skipped_file { pal.muted } else { pal.text })
                             .child(disp),
                     )
                     .child(
@@ -2837,8 +3027,29 @@ impl Root {
                             .whitespace_nowrap()
                             .text_color(file_status_color(f.status, pal))
                             .child(file_status_text(f.status)),
-                    ),
-            );
+                    );
+            if !is_upload && f.status != FileStatus::Done {
+                // ПКМ по файлу: «Не скачивать» / «Скачать» (как в торрент-клиенте).
+                let menu_ent = cx.entity();
+                let mid = t.id.clone();
+                let idx = f.idx;
+                let want = skipped_file;
+                rows = rows.child(row_el.context_menu(move |mut menu, _, _| {
+                    let label = if want { "Скачать" } else { "Не скачивать" };
+                    let (e1, id1) = (menu_ent.clone(), mid.clone());
+                    menu = menu.item(PopupMenuItem::new(label).on_click(
+                        move |_, _w, cx: &mut App| {
+                            let (e1, id1) = (e1.clone(), id1.clone());
+                            e1.update(cx, |this, cx| {
+                                this.set_files_skipped(id1, vec![idx], want, cx);
+                            });
+                        },
+                    ));
+                    menu
+                }));
+            } else {
+                rows = rows.child(row_el);
+            }
             if let Some(e) = &f.error {
                 rows = rows.child(
                     div()
