@@ -42,7 +42,10 @@ pub fn write_control_info(path: &Path, info: &ControlInfo) -> std::io::Result<()
     }
     let json = serde_json::to_vec_pretty(info)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(path, json)
+    std::fs::write(path, json)?;
+    // В control.json лежит Bearer-токен локального API — доступ только владельцу.
+    crate::file_acl::restrict_to_owner(path);
+    Ok(())
 }
 
 pub fn read_control_info(path: &Path) -> Option<ControlInfo> {

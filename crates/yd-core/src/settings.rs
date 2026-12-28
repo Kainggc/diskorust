@@ -161,9 +161,21 @@ pub fn default_files_format() -> ByteFormat {
     ByteFormat::Gb
 }
 
+/// Версия схемы настроек (JSON в таблице `settings`). При изменении схемы
+/// увеличивать: старая версия программы откажется читать более новые
+/// настройки, а не потеряет незнакомые поля при перезаписи.
+pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+
+fn default_settings_schema() -> u32 {
+    SETTINGS_SCHEMA_VERSION
+}
+
 /// Глобальные настройки (хранятся в таблице `settings`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
+    /// Версия схемы настроек (см. `SETTINGS_SCHEMA_VERSION`).
+    #[serde(default = "default_settings_schema")]
+    pub schema_version: u32,
     /// Одновременных загрузок файлов по умолчанию.
     pub concurrency: usize,
     /// Проверять хэши после скачивания.
@@ -191,7 +203,10 @@ pub struct AppSettings {
     #[serde(default)]
     pub oauth_client_id: Option<String>,
     /// Секрет приложения Яндекс OAuth (если включён в кабинете OAuth).
-    #[serde(default)]
+    /// В `state.db` НЕ записывается: секрет хранится в диспетчере учётных
+    /// данных Windows (как токен). Поле читается из старых баз для переноса
+    /// при запуске и живёт в памяти для входа по коду.
+    #[serde(default, skip_serializing)]
     pub oauth_client_secret: Option<String>,
     /// Идентификатор устройства для device flow (генерируется один раз).
     #[serde(default)]
@@ -216,6 +231,7 @@ pub const DEFAULT_CONCURRENCY: usize = 16;
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            schema_version: SETTINGS_SCHEMA_VERSION,
             concurrency: DEFAULT_CONCURRENCY,
             verify_after_download: true,
             keep_part_on_cancel: true,

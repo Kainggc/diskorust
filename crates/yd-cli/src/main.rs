@@ -94,9 +94,14 @@ enum Cmd {
         /// ClientID приложения Яндекс OAuth (для входа по коду).
         #[arg(long)]
         oauth_client_id: Option<String>,
-        /// Секрет приложения Яндекс OAuth (если включён).
+        /// Client secret приложения Яндекс OAuth читается из стандартного
+        /// ввода (не из аргументов — чтобы не попасть в список процессов и
+        /// историю команд); пустая строка очищает секрет.
         #[arg(long)]
-        oauth_client_secret: Option<String>,
+        oauth_client_secret_stdin: bool,
+        /// Удалить сохранённый Client secret приложения OAuth.
+        #[arg(long)]
+        clear_oauth_client_secret: bool,
         /// Проверять обновления при запуске: on или off.
         #[arg(long, value_parser = ["on", "off"])]
         check_updates: Option<String>,
@@ -328,7 +333,8 @@ async fn main() -> Result<()> {
             total_format,
             files_format,
             oauth_client_id,
-            oauth_client_secret,
+            oauth_client_secret_stdin,
+            clear_oauth_client_secret,
             check_updates,
         } => {
             if default_dest.is_none()
@@ -336,7 +342,8 @@ async fn main() -> Result<()> {
                 && total_format.is_none()
                 && files_format.is_none()
                 && oauth_client_id.is_none()
-                && oauth_client_secret.is_none()
+                && !oauth_client_secret_stdin
+                && !clear_oauth_client_secret
                 && check_updates.is_none()
             {
                 let s = client.get_settings().await?;
@@ -371,6 +378,24 @@ async fn main() -> Result<()> {
                 };
                 let total_format = parse_fmt(&total_format).map_err(|e| anyhow::anyhow!(e))?;
                 let files_format = parse_fmt(&files_format).map_err(|e| anyhow::anyhow!(e))?;
+                if oauth_client_secret_stdin && clear_oauth_client_secret {
+                    anyhow::bail!(
+                        "--oauth-client-secret-stdin и --clear-oauth-client-secret нельзя вместе"
+                    );
+                }
+                let oauth_client_secret: Option<String> = if clear_oauth_client_secret {
+                    Some(String::new())
+                } else if oauth_client_secret_stdin {
+                    use std::io::BufRead as _;
+                    let mut line = String::new();
+                    std::io::stdin()
+                        .lock()
+                        .read_line(&mut line)
+                        .map_err(|e| anyhow::anyhow!("чтение Client secret из stdin: {e}"))?;
+                    Some(line.trim().to_string())
+                } else {
+                    None
+                };
                 let s = client
                     .patch_settings(&SettingsPatch {
                         default_dest_dir: default_dest,

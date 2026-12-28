@@ -9,6 +9,7 @@ pub mod client;
 pub mod control;
 pub mod dto;
 pub mod error;
+pub mod file_acl;
 pub mod server;
 pub mod service;
 

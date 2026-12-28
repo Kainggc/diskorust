@@ -49,11 +49,59 @@ impl AppService {
         persist_token: bool,
     ) -> CoreResult<Arc<Self>> {
         paths.ensure_dirs()?;
-        let store = Arc::new(Store::open(paths.db_path())?);
-        let settings: AppSettings = store
-            .get_setting(SETTINGS_KEY)?
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let mut store = Store::open(paths.db_path())?;
+        // В state.db настройки/история задач — доступ только владельцу (токен и
+        // Client secret хранятся не в базе, а в диспетчере учётных данных Windows).
+        crate::file_acl::restrict_to_owner(&paths.db_path());
+        // Схема настроек: если их записала более новая версия программы —
+        // не загружаем (иначе старая версия молча потеряла бы новые поля
+        // при первой же перезаписи настроек).
+        let mut settings: AppSettings = match store.get_setting(SETTINGS_KEY)? {
+            Some(raw) => match serde_json::from_str::<AppSettings>(&raw) {
+                Ok(s) if s.schema_version > yd_core::settings::SETTINGS_SCHEMA_VERSION => {
+                    return Err(CoreError::InvalidInput(format!(
+                        "настройки сохранены более новой версией Yadirust (схема {}, поддерживается {}) — обновите программу",
+                        s.schema_version,
+                        yd_core::settings::SETTINGS_SCHEMA_VERSION
+                    )));
+                }
+                Ok(s) => s,
+                Err(_) => AppSettings::default(),
+            },
+            None => AppSettings::default(),
+        };
+        if persist_token {
+            // Client secret OAuth-приложения хранится в диспетчере учётных
+            // данных Windows (как токен). Старые базы держали его в настройках —
+            // переносим в хранилище и стираем поле из state.db.
+            let legacy = settings
+                .oauth_client_secret
+                .take()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            let mut erase_legacy = legacy.is_some();
+            match (crate::account::load_secret(), legacy) {
+                (Some(sec), _) => settings.oauth_client_secret = Some(sec),
+                (None, Some(sec)) => match crate::account::save_secret(&sec) {
+                    Ok(()) => settings.oauth_client_secret = Some(sec),
+                    Err(_) => {
+                        // Не удалось записать в хранилище — оставляем в памяти и
+                        // в базе до следующего запуска (не теряем секрет).
+                        settings.oauth_client_secret = Some(sec);
+                        erase_legacy = false;
+                    }
+                },
+                (None, None) => {}
+            }
+            if erase_legacy {
+                let json = serde_json::to_string(&settings)?;
+                store.set_setting(SETTINGS_KEY, &json)?;
+                // Старая запись с секретом могла остаться в освободившихся
+                // страницах redb — переписываем файл базы без них.
+                let _ = store.compact();
+            }
+        }
+        let store = Arc::new(store);
         let api = match api_base {
             Some(b) => DiskClient::with_base(b, None),
             None => DiskClient::new(),
@@ -129,6 +177,23 @@ impl AppService {
     /// Применить частичное обновление настроек и сохранить в Store.
     pub fn update_settings(&self, patch: &SettingsPatch) -> CoreResult<SettingsResponse> {
         let mut cur = self.settings.write().expect("settings lock");
+        // Client secret: сначала в диспетчер учётных данных Windows (при ошибке
+        // настройки не меняем), в state.db он не пишется.
+        if let Some(v) = &patch.oauth_client_secret {
+            let v = v.trim();
+            let next = if v.is_empty() { None } else { Some(v.to_string()) };
+            if self.persist_token {
+                match &next {
+                    Some(sec) => crate::account::save_secret(sec).map_err(|e| {
+                        CoreError::InvalidInput(format!(
+                            "не удалось сохранить Client secret в диспетчере учётных данных Windows: {e}"
+                        ))
+                    })?,
+                    None => crate::account::delete_secret(),
+                }
+            }
+            cur.oauth_client_secret = next;
+        }
         if let Some(c) = patch.concurrency {
             if c == 0 || c > MAX_CONCURRENCY {
                 return Err(CoreError::InvalidInput(format!(
@@ -161,10 +226,6 @@ impl AppService {
         if let Some(v) = &patch.oauth_client_id {
             let v = v.trim();
             cur.oauth_client_id = if v.is_empty() { None } else { Some(v.to_string()) };
-        }
-        if let Some(v) = &patch.oauth_client_secret {
-            let v = v.trim();
-            cur.oauth_client_secret = if v.is_empty() { None } else { Some(v.to_string()) };
         }
         if let Some(v) = patch.check_updates_on_start {
             cur.check_updates_on_start = v;
@@ -812,6 +873,23 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, CoreError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn newer_settings_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        {
+            let svc = AppService::new(paths.clone()).unwrap();
+            // Настройки «из будущей версии»: схема больше поддерживаемой.
+            let mut s = svc.settings();
+            s.schema_version = yd_core::settings::SETTINGS_SCHEMA_VERSION + 1;
+            svc.store()
+                .set_setting(SETTINGS_KEY, &serde_json::to_string(&s).unwrap())
+                .unwrap();
+        }
+        let err = AppService::new(paths).err().expect("новая схема настроек должна отклоняться");
+        assert!(err.to_string().contains("более новой версией"), "{err}");
     }
 
     #[test]

@@ -12,6 +12,13 @@ const SETTINGS: TableDefinition<&str, &str> = TableDefinition::new("settings");
 /// Публичные ссылки задач: task_id → JSON(Vec<PublicLink>).
 const PUBLIC_LINKS: TableDefinition<&str, &str> = TableDefinition::new("public_links");
 
+/// Версия схемы базы `state.db` (ключ `db_schema_version` в таблице настроек).
+/// При несовместимом изменении таблиц увеличивать: старый бинарь откажется
+/// открывать базу новой версии, а не испортит данные.
+pub const DB_SCHEMA_VERSION: u32 = 1;
+
+const SCHEMA_KEY: &str = "db_schema_version";
+
 fn file_key(task_id: &str, idx: u32) -> String {
     format!("{task_id}:{idx:010}")
 }
@@ -37,7 +44,44 @@ impl Store {
         let db = Database::create(path.as_ref())?;
         let store = Self { db };
         store.init()?;
+        store.check_schema()?;
         Ok(store)
+    }
+
+    /// Полностью переписать файл базы, убрав освободившиеся страницы (в них
+    /// могли остаться старые значения — например, перенесённый в хранилище
+    /// Windows Client secret). Вызывать до оборачивания в `Arc`.
+    pub fn compact(&mut self) -> CoreResult<()> {
+        // Maximum упаковывает записи недозаполненных страниц в новые страницы:
+        // старые байты (в т.ч. секрет в свободном месте страницы) уходят в
+        // освободившиеся страницы и обрезаются с конца файла.
+        for _ in 0..10_000 {
+            match self.db.compact(redb::CompactionMode::Maximum) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(e) => {
+                    return Err(CoreError::InvalidInput(format!(
+                        "сжатие базы state.db: {e}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Проверить версию схемы базы: новая база получает текущую версию,
+    /// база от более новой программы — ошибка (не открываем, чтобы не портить).
+    fn check_schema(&self) -> CoreResult<()> {
+        let cur = self
+            .get_setting(SCHEMA_KEY)?
+            .and_then(|v| v.trim().parse::<u32>().ok());
+        match cur {
+            Some(v) if v > DB_SCHEMA_VERSION => Err(CoreError::InvalidInput(format!(
+                "база state.db создана более новой версией Yadirust (схема {v}, поддерживается {DB_SCHEMA_VERSION}) — обновите программу"
+            ))),
+            Some(_) => Ok(()),
+            None => self.set_setting(SCHEMA_KEY, &DB_SCHEMA_VERSION.to_string()),
+        }
     }
 
     fn init(&self) -> CoreResult<()> {
@@ -409,6 +453,24 @@ mod tests {
         store.delete_task("t10").unwrap();
         assert!(store.list_files("t10").unwrap().is_empty());
         assert_eq!(store.list_files("t1x").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn schema_version_is_recorded_and_newer_db_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("state.db");
+        {
+            let store = Store::open(&p).unwrap();
+            assert_eq!(
+                store.get_setting(SCHEMA_KEY).unwrap().as_deref(),
+                Some("1")
+            );
+            // Эмулируем базу, записанную более новой версией программы.
+            store.set_setting(SCHEMA_KEY, "99").unwrap();
+        }
+        let err = Store::open(&p).err().expect("новая схема должна отклоняться");
+        assert!(matches!(err, CoreError::InvalidInput(_)), "{err}");
+        assert!(err.to_string().contains("схема 99"));
     }
 
     #[test]
