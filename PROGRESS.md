@@ -1,5 +1,13 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — аудит, п.5: журнал logs\yadirust.log с суточной ротацией (сессия 8, доп. 87)
+- Зависимости: в workspace `tracing-appender = "0.2"` (встал 0.2.6); в `yd-app` добавлены `tracing`, `tracing-subscriber`, `tracing-appender` (workspace).
+- `crates/yd-app/src/startup.rs`: `DailyRotatingWriter` — активный файл `logs\yadirust.log` (append), ротация по локальной дате в `yadirust-YYYY-MM-DD.log`; при существующем архиве за день дописывание вместо перезаписи; `prune_log_archives` оставляет не больше 7 архивов; `rotate_stale_active` при старте архивирует активный файл от прошлого дня (по mtime), сегодняшний — дописывается; создание каталога/файла ленивое, ошибки не роняют приложение. `init_logging(&logs_dir) -> Option<WorkerGuard>`: `tracing_subscriber::fmt().with_writer(non_blocking).with_ansi(false).with_env_filter(...)`; фильтр по умолчанию `warn,yadirust=info,yd_app=info,yd_engine=info,yd_service=info,yd_api=info,yd_core=info`, `RUST_LOG` переопределяет; `try_init`, при уже установленном подписчике — `None`. Guard держится в `main` до конца.
+- `crates/yd-app/src/main.rs`: `_log_guard = startup::init_logging(&paths.logs_dir())` после захвата мьютекса (второй экземпляр в журнал не пишет) и до `AppService::new`; `tracing::info!(version, "Yadirust запущен")`. Panic-хук из п.4 остаётся на `logs\crash.log`.
+- Информативные события без секретов/ссылок: `yd-service` — создание/пауза/продолжение/отмена/проверка/удаление задачи (только id), публикация/снятие (id + число ссылок, без URL), подключение/отключение аккаунта (способ, без токена/логина), обновление настроек (без значений); `yd-engine::finish` — `task`, `status` завершения. Существующие `tracing::warn!` (чекпоинты, сохранение токена, контрольный сервер, папки) теперь попадают в файл.
+- Тесты `startup::tests`: `tracing_writes_to_yadirust_log` (реальный `init_logging` + `tracing::info!` → строка в `yadirust.log`), `log_writer_keeps_active_name_and_rotates_by_day` (активный файл + архивация за день + новый активный), `log_archives_are_limited_to_seven` (10 архивов → 7, старые удалены). `cargo test -p yd-app` — 7 passed.
+- Спека: `specs/nfr.md` новая N-22.
+
 ## 29.12.2026 — версия 0.9.4 (сессия 8, доп. 86)
 - Версия воркспейса поднята 0.9.3 → **0.9.4** (по просьбе автора после аудит-фикса п.4); `Cargo.lock` обновлён.
 - `CHANGELOG.md`: в конец добавлен раздел «0.9.4 — Понятные ошибки запуска и один экземпляр».

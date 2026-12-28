@@ -1188,6 +1188,11 @@ fn main() {
         }
     };
 
+    // Журнал logs\yadirust.log: включаем после проверки единственного экземпляра,
+    // чтобы второй процесс не писал в журнал работающего.
+    let _log_guard = startup::init_logging(&paths.logs_dir());
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Yadirust запущен");
+
     let logs_dir = paths.logs_dir();
     let svc = match AppService::new(paths) {
         Ok(s) => s,

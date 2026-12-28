@@ -45,6 +45,9 @@ ID: **N-1…**.
 - **N-21. Видимые ошибки запуска и паника в release.** В release нет консоли: фатальные ошибки `main` (сервис/БД/права/фоновые потоки) показываются окном `MessageBoxW` «Ошибка запуска Yadirust» с текстом ошибки и подсказкой, а также пишутся в `logs\startup.log` рядом с программой; ошибка контрольного API тоже пишется в `logs\startup.log` (GUI работает дальше). Хук паники (`startup::install_panic_hook`) дописывает в `logs\crash.log` строку с временем, потоком, `файл:строка:колонка` и текстом паники, затем вызывает прежний хук. Переменная `YADIRUST_NO_DIALOG=1` подавляет окна (автотесты/скрипты).
   Проверка: `startup::tests::startup_and_panic_logs_are_written`, сборка release и `cargo check`.
 
+- **N-22. Журнал `logs\yadirust.log`.** GUI инициализирует `tracing-subscriber` (функция `yd-app::startup::init_logging`) с неблокирующим писателем `tracing-appender`: активный файл `logs\yadirust.log` дописывается, при смене локальной даты уходит в архив `logs\yadirust-YYYY-MM-DD.log` (хранится не больше 7 архивов); активный файл от прошлого дня архивируется при старте, за текущий день дописывается. Формат без ANSI: время, уровень, цель, поля; фильтр по умолчанию `warn,yadirust=info,yd_app=info,yd_engine=info,yd_service=info,yd_api=info,yd_core=info`, переменная `RUST_LOG` переопределяет. В журнал не пишутся токены, Client secret, публичные ссылки/URL и имена или содержимое файлов — только id задач, вид действия, статусы, счётчики и текст ошибок без секретов. Panic-хук по-прежнему пишет в `logs\crash.log` (N-21). Guard журнала живёт до конца `main`; второй экземпляр журнал не открывает.
+  Проверка: `startup::tests::tracing_writes_to_yadirust_log`, `log_writer_keeps_active_name_and_rotates_by_day`, `log_archives_are_limited_to_seven`.
+
 ## Ограничения (осознанные)
 
 - **N-16. Синхронизация папок не реализуется** (отложено на после релиза, только отдельные выбранные папки; в CHANGELOG не упоминается).

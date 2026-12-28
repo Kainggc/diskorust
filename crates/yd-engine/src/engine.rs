@@ -2004,6 +2004,7 @@ impl Engine {
             task_id: rt.task_id().to_string(),
             status,
         });
+        tracing::info!(task = %rt.task_id(), ?status, "задача завершена");
     }
 }
 

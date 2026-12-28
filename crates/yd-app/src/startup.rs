@@ -2,9 +2,20 @@
 //! запуска (в release нет консоли) и запись паники в `logs\crash.log`.
 
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use yd_core::AppPaths;
+
+/// Активный файл журнала в `logs\` рядом с программой.
+const LOG_FILE: &str = "yadirust.log";
+/// Префикс архивных файлов: `yadirust-YYYY-MM-DD.log`.
+const LOG_ARCHIVE_PREFIX: &str = "yadirust-";
+/// Сколько дневных архивов журнала хранить (не считая активного файла).
+const MAX_LOG_ARCHIVES: usize = 7;
+/// Фильтр по умолчанию: свои крейты — `info`, остальные — `warn`; `RUST_LOG`
+/// переопределяет (например, `RUST_LOG=debug`).
+const DEFAULT_LOG_FILTER: &str =
+    "warn,yadirust=info,yd_app=info,yd_engine=info,yd_service=info,yd_api=info,yd_core=info";
 
 /// Ошибка проверки единственного экземпляра.
 #[derive(Debug)]
@@ -143,6 +154,159 @@ pub(crate) fn already_running(logs_dir: &Path) {
     dialog("Yadirust уже запущен", msg, false);
 }
 
+fn local_day() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// Удалить самые старые дневные архивы, оставив не больше `max_archives`.
+fn prune_log_archives(dir: &Path, max_archives: usize) {
+    if max_archives == 0 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = rd
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.starts_with(LOG_ARCHIVE_PREFIX) && n.ends_with(".log"))
+                .unwrap_or(false)
+        })
+        .collect();
+    if files.len() <= max_archives {
+        return;
+    }
+    files.sort();
+    let drop_count = files.len() - max_archives;
+    for p in files.into_iter().take(drop_count) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Перенести активный `yadirust.log` в архив `yadirust-<day>.log`.
+/// Если архив за этот день уже есть — дописать в него, чтобы не потерять
+/// записи; после архивации старые архивы подчищаются.
+fn archive_active_log(dir: &Path, day: &str, max_archives: usize) {
+    let active = dir.join(LOG_FILE);
+    if active.exists() {
+    let archive = dir.join(format!("{LOG_ARCHIVE_PREFIX}{day}.log"));
+    if archive.exists() {
+        if let Ok(mut src) = std::fs::File::open(&active) {
+            if let Ok(mut dst) = OpenOptions::new().append(true).open(&archive) {
+                let _ = io::copy(&mut src, &mut dst);
+                drop(dst);
+                drop(src);
+                let _ = std::fs::remove_file(&active);
+            }
+        }
+    } else {
+        let _ = std::fs::rename(&active, &archive);
+    }
+    }
+    prune_log_archives(dir, max_archives);
+}
+
+/// Если активный файл остался от прошлого дня — отправить его в архив,
+/// чтобы новый запуск начал свежий `yadirust.log`.
+fn rotate_stale_active(dir: &Path, today: &str, max_archives: usize) {
+    let active = dir.join(LOG_FILE);
+    let Ok(meta) = std::fs::metadata(&active) else {
+        return;
+    };
+    let day = meta
+        .modified()
+        .ok()
+        .map(|t| {
+            let dt: chrono::DateTime<chrono::Local> = t.into();
+            dt.format("%Y-%m-%d").to_string()
+        })
+        .unwrap_or_else(|| today.to_string());
+    if day != today {
+        archive_active_log(dir, &day, max_archives);
+    }
+}
+
+/// Писатель журнала в `logs\yadirust.log` с ротацией по локальной дате:
+/// при смене дня активный файл уходит в `yadirust-YYYY-MM-DD.log`.
+/// Создание каталога и файла — ленивое, ошибки отдаются в `io::Error`
+/// (non-blocking поток tracing-appender их игнорирует, приложение не падает).
+struct DailyRotatingWriter {
+    dir: PathBuf,
+    day: String,
+    file: Option<std::fs::File>,
+}
+
+impl DailyRotatingWriter {
+    fn new(dir: PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(&dir);
+        let day = local_day();
+        rotate_stale_active(&dir, &day, MAX_LOG_ARCHIVES);
+        Self {
+            dir,
+            day,
+            file: None,
+        }
+    }
+
+    fn ensure_day(&mut self) -> io::Result<()> {
+        let today = local_day();
+        if today != self.day {
+            if let Some(mut f) = self.file.take() {
+                let _ = f.flush();
+            }
+            archive_active_log(&self.dir, &self.day, MAX_LOG_ARCHIVES);
+            self.day = today;
+        }
+        if self.file.is_none() {
+            let _ = std::fs::create_dir_all(&self.dir);
+            let path = self.dir.join(LOG_FILE);
+            self.file = Some(OpenOptions::new().create(true).append(true).open(path)?);
+        }
+        Ok(())
+    }
+}
+
+impl Write for DailyRotatingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        self.ensure_day()?;
+        match self.file.as_mut() {
+            Some(f) => f.write(buf),
+            None => Err(io::Error::other("журнал не открыт")),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.file.as_mut() {
+            Some(f) => f.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Инициализировать файловый журнал `logs\yadirust.log` (tracing-subscriber +
+/// неблокирующий писатель tracing-appender). Возвращённый guard надо держать
+/// до конца `main`: при его сбросе буфер дописывается в файл. Если глобальный
+/// подписчик уже установлен, возвращает `None` (приложение не падает).
+pub(crate) fn init_logging(logs_dir: &Path) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    let _ = std::fs::create_dir_all(logs_dir);
+    let writer = DailyRotatingWriter::new(logs_dir.to_path_buf());
+    let (non_blocking, guard) = tracing_appender::non_blocking(writer);
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER));
+    let ok = tracing_subscriber::fmt()
+        .with_writer(non_blocking)
+        .with_ansi(false)
+        .with_env_filter(filter)
+        .try_init()
+        .is_ok();
+    if ok { Some(guard) } else { None }
+}
+
 /// Строка panic-записи (отдельно для теста).
 fn panic_line(thread: &str, location: &str, msg: &str) -> String {
     format!("[{}] PANIC [{thread}] {location}: {msg}", timestamp())
@@ -181,7 +345,11 @@ pub(crate) fn install_panic_hook(logs_dir: PathBuf) {
 
 #[cfg(test)]
 mod tests {
-    use super::{acquire_instance, log_panic, log_startup, mutex_name, InstanceError};
+    use super::{
+        acquire_instance, archive_active_log, init_logging, log_panic, log_startup, mutex_name,
+        DailyRotatingWriter, InstanceError,
+    };
+    use std::io::Write;
     use yd_core::AppPaths;
 
     fn unique_dir(tag: &str) -> std::path::PathBuf {
@@ -235,6 +403,74 @@ mod tests {
         assert!(crash.contains("PANIC"), "{crash}");
         assert!(crash.contains("src/main.rs:1:2"), "{crash}");
         assert!(crash.contains("бум (тест)"), "{crash}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn log_writer_keeps_active_name_and_rotates_by_day() {
+        let dir = unique_dir("rotate");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut w = DailyRotatingWriter::new(dir.clone());
+        w.write_all("строка один\n".as_bytes()).unwrap();
+        w.flush().unwrap();
+        drop(w);
+        let active = dir.join("yadirust.log");
+        assert!(active.exists(), "активный файл должен быть yadirust.log");
+        assert_eq!(
+            std::fs::read_to_string(&active).unwrap(),
+            "строка один\n"
+        );
+
+        archive_active_log(&dir, "2000-01-01", 7);
+        assert!(!active.exists(), "старый активный файл уходит в архив");
+        let archived = dir.join("yadirust-2000-01-01.log");
+        assert_eq!(
+            std::fs::read_to_string(&archived).unwrap(),
+            "строка один\n"
+        );
+
+        let mut w2 = DailyRotatingWriter::new(dir.clone());
+        w2.write_all("строка два\n".as_bytes()).unwrap();
+        w2.flush().unwrap();
+        drop(w2);
+        assert_eq!(
+            std::fs::read_to_string(&active).unwrap(),
+            "строка два\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn log_archives_are_limited_to_seven() {
+        let dir = unique_dir("prune");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 1..=9 {
+            std::fs::write(dir.join(format!("yadirust-2026-01-{i:02}.log")), "x").unwrap();
+        }
+        std::fs::write(dir.join("yadirust.log"), "active").unwrap();
+        archive_active_log(&dir, "2026-01-10", 7);
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 7, "архивов: {names:?}");
+        assert!(!names.contains(&"yadirust-2026-01-01.log".to_string()));
+        assert!(names.contains(&"yadirust-2026-01-10.log".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tracing_writes_to_yadirust_log() {
+        let dir = unique_dir("trace");
+        let logs = dir.join("logs");
+        let guard = init_logging(&logs);
+        tracing::info!(task = "t1", "тестовая запись журнала");
+        drop(guard);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let text = std::fs::read_to_string(logs.join("yadirust.log")).unwrap_or_default();
+        assert!(text.contains("тестовая запись журнала"), "журнал: {text:?}");
+        assert!(text.contains("INFO"), "уровень в журнале: {text:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -244,6 +244,7 @@ impl AppService {
         self.engine.set_concurrency(cur.concurrency);
         let snapshot = cur.clone();
         drop(cur);
+        tracing::info!("настройки обновлены");
         Ok(self.settings_view(snapshot))
     }
 
@@ -271,6 +272,7 @@ impl AppService {
         self.engine
             .handle(Command::StartDownload { task_id: id.clone() })
             .await?;
+        tracing::info!(task = %id, "создана задача скачивания");
         Ok(id)
     }
 
@@ -302,6 +304,7 @@ impl AppService {
         self.engine
             .handle(Command::StartUpload { task_id: id.clone() })
             .await?;
+        tracing::info!(task = %id, "создана задача выгрузки");
         Ok(id)
     }
 
@@ -314,22 +317,38 @@ impl AppService {
 
     pub async fn pause(&self, id: &str) -> CoreResult<()> {
         self.ensure_exists(id)?;
-        self.engine.handle(Command::Pause(id.to_string())).await
+        let r = self.engine.handle(Command::Pause(id.to_string())).await;
+        if r.is_ok() {
+            tracing::info!(task = %id, "пауза");
+        }
+        r
     }
 
     pub async fn resume(&self, id: &str) -> CoreResult<()> {
         self.ensure_exists(id)?;
-        self.engine.handle(Command::Resume(id.to_string())).await
+        let r = self.engine.handle(Command::Resume(id.to_string())).await;
+        if r.is_ok() {
+            tracing::info!(task = %id, "продолжение");
+        }
+        r
     }
 
     pub async fn cancel(&self, id: &str) -> CoreResult<()> {
         self.ensure_exists(id)?;
-        self.engine.handle(Command::Cancel(id.to_string())).await
+        let r = self.engine.handle(Command::Cancel(id.to_string())).await;
+        if r.is_ok() {
+            tracing::info!(task = %id, "отмена");
+        }
+        r
     }
 
     pub async fn verify(&self, id: &str) -> CoreResult<()> {
         self.ensure_exists(id)?;
-        self.engine.handle(Command::VerifyOnly(id.to_string())).await
+        let r = self.engine.handle(Command::VerifyOnly(id.to_string())).await;
+        if r.is_ok() {
+            tracing::info!(task = %id, "проверка хэшей");
+        }
+        r
     }
 
     /// Отметить файлы задачи скачивания как «не скачивать» (Skipped) или
@@ -343,6 +362,9 @@ impl AppService {
         self.ensure_exists(id)?;
         let r = self.engine.handle(Command::Remove(id.to_string())).await;
         let _ = self.store.delete_public_links(id);
+        if r.is_ok() {
+            tracing::info!(task = %id, "задача удалена");
+        }
         r
     }
 
@@ -505,6 +527,7 @@ impl AppService {
                     }
                 }
                 self.set_auth_method(Some(method));
+                tracing::info!(method = %method, "аккаунт подключён");
                 Ok(info)
             }
             Err(e) => {
@@ -526,6 +549,7 @@ impl AppService {
         if self.persist_token {
             crate::account::delete_token();
         }
+        tracing::info!("аккаунт отключён");
     }
 
     // ---------- Вход по коду (device flow) ----------
@@ -741,6 +765,7 @@ impl AppService {
         if let Ok(json) = serde_json::to_string(&links) {
             let _ = self.store.set_public_links(id, &json);
         }
+        tracing::info!(task = %id, links = links.len(), "публикация включена");
         Ok(PublishResponse { links })
     }
 
@@ -751,6 +776,7 @@ impl AppService {
             self.unpublish_path(&p).await?;
         }
         let _ = self.store.delete_public_links(id);
+        tracing::info!(task = %id, "публикация отключена");
         Ok(())
     }
 

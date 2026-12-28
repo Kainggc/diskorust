@@ -16,6 +16,9 @@ yd-service = { workspace = true }
 gpui-kit = "1.1"
 rfd = { workspace = true }
 chrono = "0.4"
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tracing-appender = { workspace = true }
 tokio = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
