@@ -44,6 +44,12 @@ fn human_bytes(n: u64) -> String {
     }
 }
 
+/// Всегда в мегабайтах (для живого прогресса: цифры меняются заметно чаще,
+/// чем «1.2 ГБ» с одним знаком после запятой).
+fn mb_bytes(n: u64) -> String {
+    format!("{:.1} МБ", n as f64 / (1024.0 * 1024.0))
+}
+
 fn account_login(info: &DiskInfo) -> String {
     info.user
         .as_ref()
@@ -868,8 +874,8 @@ impl Root {
                             "{} / {} файлов · {} / {}",
                             t.done_files,
                             t.total_files,
-                            human_bytes(t.done_bytes),
-                            human_bytes(t.total_bytes)
+                            mb_bytes(t.done_bytes),
+                            mb_bytes(t.total_bytes)
                         )),
                 );
             row = if selected {
@@ -1081,8 +1087,8 @@ impl Root {
                             .child(format!(
                                 "{}% · {} из {}",
                                 pct as i32,
-                                human_bytes(t.done_bytes),
-                                human_bytes(t.total_bytes)
+                                mb_bytes(t.done_bytes),
+                                mb_bytes(t.total_bytes)
                             )),
                     ),
             );
@@ -1122,8 +1128,8 @@ impl Root {
                 .flex()
                 .flex_row()
                 .gap_2()
-                .child(stat(human_bytes(t.done_bytes), "скачано"))
-                .child(stat(human_bytes(remaining), "осталось"))
+                .child(stat(mb_bytes(t.done_bytes), "скачано"))
+                .child(stat(mb_bytes(remaining), "осталось"))
                 .child(stat(
                     format!("{} из {}", t.done_files, t.total_files),
                     "файлов",
