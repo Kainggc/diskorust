@@ -1,0 +1,966 @@
+//! Модальное окно «Настройки» и обработчики его полей: папка по умолчанию,
+//! единицы, целостность, обновления, аккаунт (вход по коду / токен).
+
+use crate::prelude::*;
+use crate::theme::*;
+use crate::util::*;
+use crate::Root;
+
+impl Root {
+    /// Начать вход по коду (device flow) из «Настроек».
+    pub(crate) fn on_device_start(
+        &mut self,
+        _ev: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.device_polling || self.device_start_slot.lock().unwrap().is_some() {
+            return;
+        }
+        let svc = self.svc.clone();
+        let slot = self.device_start_slot.clone();
+        self.rt.spawn(async move {
+            let res = svc.device_start().await.map_err(|e| e.to_string());
+            *slot.lock().unwrap() = Some(res);
+        });
+        self.device_state = Some(DeviceState {
+            state: "pending".into(),
+            user_code: None,
+            verification_url: None,
+            message: Some("Запрос кода у Яндекса…".into()),
+        });
+        self.device_polling = true;
+        self.device_last_poll = None;
+        cx.notify();
+    }
+
+    pub(crate) fn on_save_token(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let token = self.token_input.read(cx).value().trim().to_string();
+        if token.is_empty() {
+            self.push_log("Вставьте OAuth-токен Яндекс.Диска.");
+            cx.notify();
+            return;
+        }
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        let account_slot = self.account_slot.clone();
+        self.rt.spawn(async move {
+            match svc.set_token(&token).await {
+                Ok(info) => {
+                    pending.lock().unwrap().push(format!("Аккаунт подключён: {}", account_login(&info)));
+                    *account_slot.lock().unwrap() = Some(Ok(Some(info)));
+                }
+                Err(e) => {
+                    pending.lock().unwrap().push(format!("Токен не принят: {e}"));
+                }
+            }
+        });
+        self.token_input.update(cx, |st, cx| st.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Сохранить ClientID и Client secret приложения OAuth (вход по коду).
+    pub(crate) fn on_save_oauth_app(
+        &mut self,
+        _ev: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.oauth_id_input.read(cx).value().trim().to_string();
+        let secret = self.oauth_secret_input.read(cx).value().trim().to_string();
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                oauth_client_id: Some(id.clone()),
+                oauth_client_secret: Some(secret.clone()),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) if id.is_empty() => "Данные OAuth-приложения очищены.".to_string(),
+                Ok(_) => "Данные OAuth-приложения сохранены.".to_string(),
+                Err(e) => format!("Ошибка: не удалось сохранить данные приложения: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn on_logout(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.svc.logout();
+        self.account_connected = false;
+        self.account_info = None;
+        self.account_err = None;
+        self.account_token_present = false;
+        self.push_log("Аккаунт отключён, токен удалён из Windows.");
+        cx.notify();
+    }
+
+    /// Переключить общую настройку «проверять хэши при скачивании».
+    pub(crate) fn on_toggle_verify(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.verify_setting = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                verify_after_download: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Проверка хэшей при скачивании {}.",
+                    if checked { "включена" } else { "выключена" }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    /// Переключить настройку «проверять обновления при запуске».
+    pub(crate) fn on_toggle_updates(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.updates_on_start = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                check_updates_on_start: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Проверка обновлений при запуске {}.",
+                    if checked { "включена" } else { "выключена" }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    /// Запустить фоновую проверку обновлений на GitHub Releases.
+    pub(crate) fn spawn_update_check(&mut self) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        let svc = self.svc.clone();
+        let slot = self.update_slot.clone();
+        self.rt.spawn(async move {
+            let res = svc.check_updates().await.map_err(|e| e.to_string());
+            *slot.lock().unwrap() = Some(res);
+        });
+    }
+
+    /// Короткая строка-итог проверки обновлений для «Настроек».
+    pub(crate) fn update_summary(&self) -> String {
+        match &self.update_result {
+            None if self.update_checking => "Проверяю…".to_string(),
+            None => String::new(),
+            Some(Ok(u)) if u.has_update => {
+                format!("Доступна новая версия {} (у вас {}).", u.latest, u.current)
+            }
+            Some(Ok(u)) => format!("У вас последняя версия ({}).", u.current),
+            Some(Err(e)) => format!("Не удалось проверить: {e}"),
+        }
+    }
+
+    pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = true;
+        let path = self.default_dir.display().to_string();
+        self.settings_dir_input
+            .update(cx, |st, cx| st.set_value(path, window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn on_save_default_dir(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let dest = self.settings_dir_input.read(cx).value().trim().to_string();
+        if dest.is_empty() {
+            self.push_log("Впишите путь к папке скачивания по умолчанию.");
+            cx.notify();
+            return;
+        }
+        let path = PathBuf::from(dest);
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                default_dest_dir: Some(path),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(r) => format!("Папка по умолчанию теперь: {}", r.default_dest_dir.display()),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn on_set_total_format(&mut self, fmt: ByteFormat, cx: &mut Context<Self>) {
+        self.total_fmt = fmt;
+        self.save_format(Some(fmt), None, cx);
+    }
+
+    pub(crate) fn on_set_files_format(&mut self, fmt: ByteFormat, cx: &mut Context<Self>) {
+        self.files_fmt = fmt;
+        self.save_format(None, Some(fmt), cx);
+    }
+
+    pub(crate) fn save_format(
+        &self,
+        total: Option<ByteFormat>,
+        files: Option<ByteFormat>,
+        cx: &mut Context<Self>,
+    ) {
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                total_format: total,
+                files_format: files,
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => "Единицы сохранены.".to_string(),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+        // Наведение на строку переключателя проверки хэшей — показываем подсказку.
+        let hover_entity = cx.entity();
+        let verify_hover_in = move |hovered: &bool, _w: &mut Window, cx_app: &mut App| {
+            let hovered = *hovered;
+            hover_entity.update(cx_app, |this, cx| {
+                if this.verify_hover != hovered {
+                    this.verify_hover = hovered;
+                    cx.notify();
+                }
+            });
+        };
+        // Ссылка: клик — открыть в браузере, ПКМ — скопировать в буфер.
+        let link = |id: &'static str, text: &'static str, url: &'static str| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .text_color(pal.accent)
+                .hover(|s| s.underline())
+                .child(text)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    this.open_url(url.to_string(), cx)
+                }))
+                .context_menu(move |menu, _, _| {
+                    menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
+                        move |_, _window, cx: &mut App| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                        },
+                    ))
+                })
+        };
+        // Секция «Аккаунт Яндекс.Диска».
+        let account_section = if self.account_connected {
+            // Каким способом подключён аккаунт (вход по коду / токен вручную).
+            let method_note = match self.svc.settings().account_auth_method.as_deref() {
+                Some("code") => " · подключено по коду",
+                Some("token") => " · подключено токеном вручную",
+                _ => "",
+            };
+            let login = self
+                .account_info
+                .as_ref()
+                .map(account_login)
+                .unwrap_or_else(|| "аккаунт".into());
+            let usage = self
+                .account_info
+                .as_ref()
+                .map(|i| {
+                    format!(
+                        "занято {} из {}",
+                        human_bytes(i.used_space),
+                        human_bytes(i.total_space)
+                    )
+                })
+                .unwrap_or_default();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child("Аккаунт Яндекс.Диска"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("{login} · {usage}{method_note}")),
+                        )
+                        .child(
+                            Button::new("account-logout")
+                                .label("Выйти")
+                                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                    this.on_logout(ev, window, cx)
+                                })),
+                        ),
+                )
+        } else {
+            let mut col = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child("Аккаунт Яндекс.Диска"),
+                );
+            if let Some(e) = &self.account_err {
+                col = col.child(div().text_xs().text_color(pal.err).child(e.clone()));
+            }
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("token-help")
+                            .label("Как подключить аккаунт?")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.token_help_open = true;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("offline-help")
+                            .label("Возможности без подключения")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.offline_help_open = true;
+                                cx.notify();
+                            })),
+                    ),
+            );
+            // Вариант 1 — вход по коду (device flow).
+            col = col.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text)
+                    .child("Вариант 1 — вход по коду (рекомендуется)"),
+            );
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("oauth-id-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                            )
+                            .child(Input::new(&self.oauth_id_input)),
+                    )
+                    .child(
+                        div()
+                            .id("oauth-secret-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                            )
+                            .child(Input::new(&self.oauth_secret_input)),
+                    )
+                    .child(
+                        Button::new("oauth-app-save")
+                            .label("Сохранить")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_save_oauth_app(ev, window, cx)
+                            })),
+                    ),
+            );
+            col = col.child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("ClientID и Client secret приложения с oauth.yandex.ru (секрет — только если он включён в приложении; не обязателен)."),
+            );
+            let device_ui: AnyElement = match &self.device_state {
+                Some(st) if st.state == "pending" && st.user_code.is_some() => div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .bg(pal.card)
+                    .border_1()
+                    .border_color(pal.card_border)
+                    .rounded(px(8.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .child("Введите этот код на странице Яндекса:"),
+                    )
+                    .child({
+                        let code = st.user_code.clone().unwrap_or_default();
+                        let code_for_click = code.clone();
+                        let code_for_menu = code.clone();
+                        div()
+                            .id("device-code")
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(code)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    code_for_click.clone(),
+                                ));
+                                this.push_log(format!("Скопировано в буфер: код {code_for_click}"));
+                            }))
+                            .context_menu(move |menu, _, _| {
+                                let code = code_for_menu.clone();
+                                menu.item(PopupMenuItem::new("Скопировать код").on_click(
+                                    move |_, _window, cx: &mut App| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            code.clone(),
+                                        ));
+                                    },
+                                ))
+                            })
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .child("Клик по коду или ПКМ — скопировать."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .flex_wrap()
+                            .child("Откройте")
+                            .child(link(
+                                "device-link",
+                                "oauth.yandex.ru/device",
+                                "https://oauth.yandex.ru/device",
+                            ))
+                            .child("и нажмите «Разрешить»."),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_normal()
+                            .child(
+                                st.message
+                                    .clone()
+                                    .unwrap_or_else(|| "Ожидание подтверждения…".into()),
+                            ),
+                    )
+                    .into_any_element(),
+                _ => div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        Button::new("device-start")
+                            .primary()
+                            .label("Подключить по коду")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_device_start(ev, window, cx)
+                            })),
+                    )
+                    .child(if let Some(st) = &self.device_state {
+                        if st.state == "error" {
+                            div()
+                                .text_xs()
+                                .text_color(pal.err)
+                                .whitespace_normal()
+                                .child(st.message.clone().unwrap_or_default())
+                        } else {
+                            div()
+                                .text_xs()
+                                .text_color(pal.muted)
+                                .whitespace_normal()
+                                .child("Появится код из 7 символов и ссылка oauth.yandex.ru/device.")
+                        }
+                    } else {
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_normal()
+                            .child("Появится код из 7 символов и ссылка oauth.yandex.ru/device.")
+                    })
+                    .into_any_element(),
+            };
+            col = col.child(device_ui);
+            // Вариант 2 — токен вручную.
+            col = col.child(
+                div()
+                    .mt_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text)
+                    .child("Вариант 2 — токен вручную (запасной)"),
+            );
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("token-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                            )
+                            .child(Input::new(&self.token_input)),
+                    )
+                    .child(
+                        Button::new("account-save")
+                            .primary()
+                            .label("Сохранить токен")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_save_token(ev, window, cx)
+                            })),
+                    ),
+            );
+            if self.account_token_present {
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(pal.warn)
+                                .child("В Windows сохранён токен, но аккаунт сейчас не подключён."),
+                        )
+                        .child(
+                            Button::new("account-delete-token")
+                                .label("Удалить токен из Windows")
+                                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                    this.on_logout(ev, window, cx)
+                                })),
+                        ),
+                );
+            }
+            col.child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .child("Не подключено. Токен хранится в диспетчере учётных данных Windows."),
+            )
+        };
+        // Вся секция «Аккаунт Яндекс.Диска» — отдельной карточкой, заметнее.
+        let account_section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(if dark { pal.panel } else { pal.card })
+            .border_1()
+            .border_color(pal.card_border)
+            .rounded(px(8.))
+            .child(account_section);
+        div()
+            .id("settings-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.close_settings(cx)))
+            .child(
+                div()
+                    .id("settings-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(560.))
+                    .max_w(relative(0.9))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .child(div().text_lg().font_weight(FontWeight::BOLD).child("Настройки"))
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("settings-close")
+                                    .ghost()
+                                    .label("Закрыть")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.close_settings(cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Тема оформления"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("theme-light")
+                                            .label("Светлая")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                                this.set_theme(ThemeMode::Light, window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("theme-dark")
+                                            .label("Тёмная")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                                this.set_theme(ThemeMode::Dark, window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(format!(
+                                                "сейчас: {}",
+                                                if dark { "тёмная" } else { "светлая" }
+                                            )),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Единицы общего счётчика (скачано / осталось / объём)"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child({
+                                        let b = Button::new("total-gb").label("ГБ");
+                                        let b = if self.total_fmt == ByteFormat::Gb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_total_format(ByteFormat::Gb, cx)
+                                        }))
+                                    })
+                                    .child({
+                                        let b = Button::new("total-mb").label("МБ");
+                                        let b = if self.total_fmt == ByteFormat::Mb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_total_format(ByteFormat::Mb, cx)
+                                        }))
+                                    })
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(format!("сейчас: {}", self.total_fmt.label())),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Единицы размеров файлов в списке"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child({
+                                        let b = Button::new("files-gb").label("ГБ");
+                                        let b = if self.files_fmt == ByteFormat::Gb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_files_format(ByteFormat::Gb, cx)
+                                        }))
+                                    })
+                                    .child({
+                                        let b = Button::new("files-mb").label("МБ");
+                                        let b = if self.files_fmt == ByteFormat::Mb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_files_format(ByteFormat::Mb, cx)
+                                        }))
+                                    })
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(format!("сейчас: {}", self.files_fmt.label())),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Целостность файлов"),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        div()
+                                            .id("verify-row")
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .on_hover(verify_hover_in)
+                                            .child(
+                                                Checkbox::new("settings-verify")
+                                                    .checked(self.verify_setting)
+                                                    .label("Проверять хэши при скачивании (SHA-256 / MD5)")
+                                                    .on_click(cx.listener(
+                                                        |this, checked: &bool, _w, cx| {
+                                                            this.on_toggle_verify(*checked, cx)
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                    .child(if self.verify_hover {
+                                        div()
+                                            .absolute()
+                                            .left(px(0.))
+                                            .bottom(px(30.))
+                                            .w(px(452.))
+                                            .max_w(relative(0.95))
+                                            .bg(pal.button_bg)
+                                            .border_1()
+                                            .border_color(pal.border)
+                                            .rounded(px(8.))
+                                            .px_3()
+                                            .py_2()
+                                            .text_xs()
+                                            .text_color(pal.text)
+                                            .whitespace_normal()
+                                            .child("Обычно проверка не мешает: хэш считается на лету при скачивании и почти не нагружает компьютер. Выключить стоит, если контрольная сумма в метаданных Яндекса устарела или неверна — тогда без проверки файл сохранится как есть; ещё — на очень слабом ПК ради экономии процессора.")
+                                            .into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Папка скачивания по умолчанию"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("settings-dir-wrap")
+                                            .flex_1()
+                                            .min_w_0()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|_, _: &MouseDownEvent, _w, cx| {
+                                                    cx.stop_propagation()
+                                                }),
+                                            )
+                                            .child(Input::new(&self.settings_dir_input)),
+                                    )
+                                    .child(
+                                        Button::new("settings-browse")
+                                            .label("Обзор…")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                                this.pick_folder(PickKind::SettingsDir);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("settings-save-dir")
+                                            .primary()
+                                            .label("Сохранить")
+                                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                                this.on_save_default_dir(ev, window, cx)
+                                            })),
+                                    ),
+                            )
+
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Обновления"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("settings-check-updates")
+                                            .label(if self.update_checking {
+                                                "Проверяю…"
+                                            } else {
+                                                "Проверить обновления"
+                                            })
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                                this.spawn_update_check();
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(match &self.update_result {
+                                                Some(Ok(u)) if u.has_update => pal.accent,
+                                                Some(Err(_)) => pal.err,
+                                                _ => pal.muted,
+                                            })
+                                            .child(self.update_summary()),
+                                    ),
+                            )
+                            .child(if let Some(url) = self
+                                .update_result
+                                .as_ref()
+                                .and_then(|r| r.as_ref().ok())
+                                .filter(|u| u.has_update)
+                                .map(|u| u.url.clone())
+                            {
+                                let u_open = url.clone();
+                                div()
+                                    .id("settings-release-link")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(pal.accent)
+                                    .child(format!("Открыть страницу релиза: {url}"))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                        this.open_url(u_open.clone(), cx);
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
+                            })
+                            .child(
+                                Checkbox::new("settings-updates-on-start")
+                                    .checked(self.updates_on_start)
+                                    .label("Проверять обновления при запуске (не чаще раза в сутки)")
+                                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
+                                        this.on_toggle_updates(*checked, cx)
+                                    })),
+                            ),
+                    )
+                    .child(account_section),
+            )
+            .into_any_element()
+    }
+}

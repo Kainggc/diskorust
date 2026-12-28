@@ -1,0 +1,530 @@
+//! Модальные окна: подтверждение удаления, «Возможности без подключения»,
+//! «Как подключить аккаунт?».
+
+use crate::prelude::*;
+use crate::theme::*;
+use crate::Root;
+
+impl Root {
+    /// Модалка подтверждения удаления задачи.
+    pub(crate) fn render_confirm(&self, cx: &mut Context<Self>) -> AnyElement {
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+        let Some((_id, name)) = self.confirm_delete.clone() else {
+            return div().into_any_element();
+        };
+        div()
+            .id("confirm-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.confirm_delete = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("confirm-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(480.))
+                    .max_w(relative(0.9))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child("Удалить задачу?"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(pal.text)
+                            .whitespace_normal()
+                            .child(format!("Точно удалить задачу «{name}»?")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_normal()
+                            .child("Скачанные файлы останутся на диске — удаляется только задача из списка. Недокачанные .part-файлы этой задачи будут удалены."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("confirm-cancel")
+                                    .label("Отмена")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.confirm_delete = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("confirm-remove")
+                                    .danger()
+                                    .label("Удалить")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        if let Some((id, name)) = this.confirm_delete.take() {
+                                            let ok = format!(
+                                                "Удалено из списка: {name} — скачанные файлы остались на диске"
+                                            );
+                                            this.act(ok, move |svc| async move {
+                                                svc.remove(&id).await.map_err(|e| e.to_string())
+                                            });
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_offline_help(&self, cx: &mut Context<Self>) -> AnyElement {
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+        let item = |ok: bool, text: &str| {
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_2()
+                .child(
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(if ok { pal.ok } else { pal.muted })
+                        .child(if ok { "✓" } else { "—" }),
+                )
+                .child(div().flex_1().min_w_0().whitespace_normal().child(text.to_string()))
+        };
+        div()
+            .id("offline-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.offline_help_open = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("offline-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(560.))
+                    .max_w(relative(0.92))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Что можно делать без подключения аккаунта"),
+                            )
+                            .child(
+                                Button::new("offline-close")
+                                    .label("Закрыть")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.offline_help_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(pal.text)
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Работает без аккаунта"),
+                            )
+                            .child(item(
+                                true,
+                                "Скачивание по публичной ссылке Яндекс.Диска (disk.yandex.ru/d/…, yadi.sk/…) — пофайлово, с докачкой, паузой/продолжением и многопоточностью (16 соединений).",
+                            ))
+                            .child(item(
+                                true,
+                                "Скачивание по публичной ссылке Облака Mail.ru (cloud.mail.ru/public/…).",
+                            ))
+                            .child(item(
+                                true,
+                                "Проверка хэшей скачанных файлов, выбор папки сохранения, очередь задач, скорость и журнал — всё локально.",
+                            ))
+                            .child(
+                                div()
+                                    .mt_2()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Требует подключённого аккаунта Яндекс.Диска"),
+                            )
+                            .child(item(
+                                false,
+                                "Выгрузка файлов и папок на свой Диск (drag-n-drop или «Загрузить на Диск…»).",
+                            ))
+                            .child(item(
+                                false,
+                                "Просмотр и создание папок на своём Диске.",
+                            ))
+                            .child(item(
+                                false,
+                                "Публичная ссылка на выгруженное и снятие с публикации.",
+                            ))
+                            .child(
+                                div()
+                                    .mt_2()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Аккаунт нужен только для операций с твоим Диском. Скачивание по публичным ссылкам работает и без него — подключение можно сделать позже в этой же секции."),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_help_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+        let link = |id: &'static str, text: &'static str, url: &'static str| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .text_color(pal.accent)
+                .hover(|s| s.underline())
+                .child(text)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    this.open_url(url.to_string(), cx)
+                }))
+                .context_menu(move |menu, _, _| {
+                    menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
+                        move |_, _window, cx: &mut App| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                        },
+                    ))
+                })
+        };
+        let copy_link = |id: &'static str, text: &'static str, url: &'static str| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .text_color(pal.accent)
+                .hover(|s| s.underline())
+                .child(text)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                    this.push_log(format!("Скопировано в буфер: {text}"));
+                }))
+                .context_menu(move |menu, _, _| {
+                    menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
+                        move |_, _window, cx: &mut App| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                        },
+                    ))
+                })
+        };
+        let step = |n: &str, text: &str| {
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_1()
+                .child(div().whitespace_nowrap().child(format!("{n}.")))
+                .child(div().flex_1().min_w_0().whitespace_normal().child(text.to_string()))
+        };
+        let hdr = |n: usize, title: &'static str| {
+            let open = self.help_sec[n];
+            div()
+                .id(SharedString::from(format!("help-sec-{n}")))
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .p_2()
+                .rounded(px(6.))
+                .bg(pal.panel)
+                .border_1()
+                .border_color(pal.border)
+                .hover(|s| s.bg(pal.card))
+                .child(if open { "▾" } else { "▸" })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title.to_string()),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    this.help_sec[n] = !this.help_sec[n];
+                    cx.notify();
+                }))
+        };
+
+        // 1. Подключение: создание приложения.
+        let mut sec0 = div().flex().flex_col().gap_1().pl_2().pr_1();
+        sec0 = sec0
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child("Войдите в Яндекс и откройте страницу создания приложения:")
+                    .child(link(
+                        "help-link-new",
+                        "oauth.yandex.ru/client/new",
+                        "https://oauth.yandex.ru/client/new",
+                    )),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("На вопрос «Какое приложение хотите создать?» выберите «Для авторизации пользователей» (не «Для доступа к API или отладки»). Окно верификации (Госуслуги) можно закрыть — она не обязательна; на странице разрешения будет пометка «Сервис не верифицирован» — это нормально, токен она выдавать не мешает. Название — любое (например, Yadirust), платформа — «Веб-сервисы», поле «Suggest Hostname» можно оставить пустым."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child("В «Redirect URI» укажите:")
+                    .child(copy_link(
+                        "help-link-redirect",
+                        "https://oauth.yandex.ru/verification_code",
+                        "https://oauth.yandex.ru/verification_code",
+                    ))
+                    .child("(клик или ПКМ по ссылке — скопировать)."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("На шаге «Права доступа к данным пользователей» откройте «Дополнительные» и в поле «Название доступа» введите по очереди (выберите из подсказок выпадающего списка):"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(copy_link("help-scope-read", "cloud_api:disk.read", "cloud_api:disk.read"))
+                    .child("— чтение всего Диска;")
+                    .child(copy_link("help-scope-write", "cloud_api:disk.write", "cloud_api:disk.write"))
+                    .child("— запись в любом месте Диска;")
+                    .child(copy_link("help-scope-info", "cloud_api:disk.info", "cloud_api:disk.info"))
+                    .child("— информация о Диске."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Нажмите «Продолжить», затем на шаге проверки — «Все верно, создать приложение»."),
+            )
+            .child(step(
+                "3",
+                "Скопируйте ClientID созданного приложения (в списке приложений или на его странице), а если в кабинете показан Client secret — то и его.",
+            ));
+
+        // 2. Вариант 1 — вход по коду.
+        let mut sec1 = div().flex().flex_col().gap_1().pl_2().pr_1();
+        sec1 = sec1
+            .child(step(
+                "а",
+                "В секции «Приложение OAuth (для входа по коду)» в окне «Настройки» впишите ClientID (и Client secret, если он включён в приложении) и нажмите «Сохранить».",
+            ))
+            .child(step(
+                "б",
+                "В секции «Аккаунт Яндекс.Диска» нажмите «Подключить по коду» — появится код из 7 символов и ссылка oauth.yandex.ru/device.",
+            ))
+            .child(step(
+                "в",
+                "Откройте ссылку, введите код и нажмите «Разрешить» — аккаунт подключится сам, токен сохранится в диспетчере учётных данных Windows.",
+            ))
+            .child(
+                div()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Если Яндекс сообщит, что вход по коду для приложения не включён, — используйте вариант 2."),
+            );
+
+        // 3. Вариант 2 — токен вручную.
+        let mut sec2 = div().flex().flex_col().gap_1().pl_2().pr_1();
+        sec2 = sec2
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child("1. Откройте в браузере ссылку (клик или ПКМ — скопировать, затем подставьте свой ClientID вместо ВАШ_CLIENT_ID):")
+                    .child(copy_link(
+                        "help-link-auth",
+                        "oauth.yandex.ru/authorize?response_type=token&client_id=ВАШ_CLIENT_ID",
+                        "https://oauth.yandex.ru/authorize?response_type=token&client_id=ВАШ_CLIENT_ID",
+                    ))
+                    .child("и нажмите «Разрешить»."),
+            )
+            .child(step(
+                "2",
+                "После разрешения браузер вернёт на oauth.yandex.ru/verification_code — в адресной строке после access_token= появится токен. Скопируйте его (до символа &) и вставьте в поле в секции «Аккаунт Яндекс.Диска», затем нажмите «Сохранить токен».",
+            ))
+            .child(
+                div()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Токен хранится в диспетчере учётных данных Windows, а не в файлах программы; удалить его можно кнопкой «Удалить токен из Windows». Если Яндекс перестал принимать токен (истёк срок, смена пароля) — получите новый тем же способом."),
+            );
+
+        // 4. Безопасность и риски.
+        let mut sec3 = div().flex().flex_col().gap_1().pl_2().pr_1();
+        sec3 = sec3
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Оба способа дают одинаковый по правам токен (cloud_api:disk.write и т.д.), хранится он одинаково — в диспетчере учётных данных Windows, и отзывается одинаково (кнопка «Выйти» в сессии аккаунта или смена пароля в Яндексе)."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Вариант 1 (код) безопаснее: токен идёт напрямую от Яндекса к программе по HTTPS, ты его не видишь и не копируешь — он не попадает в адресную строку, историю браузера, буфер обмена и на скриншоты. Код из 7 символов одноразовый и живёт несколько минут."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Вариант 2 (вручную) менее безопасен: токен виден в адресной строке и проходит через буфер обмена — может остаться в истории браузера или попасть в запись экрана; проще ошибиться при копировании."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Обратная сторона варианта 1: если у приложения включён Client secret, он хранится в настройках программы рядом с ней без шифрования (сам по себе доступ к Диску он не даёт). Если секрет не включён в приложении — вписывать его не нужно."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Если токен попал к постороннему — у него будет доступ к твоему Диску, пока токен не отозван."),
+            );
+
+        let mut body = div()
+            .id("help-scroll")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_y_scroll()
+            .max_h(px(520.))
+            .text_xs()
+            .text_color(pal.text);
+        body = body.child(hdr(0, "1. Подключение — создание приложения"));
+        if self.help_sec[0] {
+            body = body.child(sec0);
+        }
+        body = body.child(hdr(1, "2. Вариант 1 — вход по коду (рекомендуется)"));
+        if self.help_sec[1] {
+            body = body.child(sec1);
+        }
+        body = body.child(hdr(2, "3. Вариант 2 — токен вручную (запасной)"));
+        if self.help_sec[2] {
+            body = body.child(sec2);
+        }
+        body = body.child(hdr(3, "4. Безопасность и риски способов"));
+        if self.help_sec[3] {
+            body = body.child(sec3);
+        }
+
+        div()
+            .id("help-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.token_help_open = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("help-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(640.))
+                    .max_w(relative(0.92))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Как подключить аккаунт Яндекс.Диска"),
+                            )
+                            .child(
+                                Button::new("help-close")
+                                    .label("Закрыть")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.token_help_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(body),
+            )
+            .into_any_element()
+    }
+}

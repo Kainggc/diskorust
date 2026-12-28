@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — аудит: распил монолита `yd-app/src/main.rs` на модули (сессия 8, доп. 69)
+- Было: `main.rs` 5664 строки, 58 методов `impl Root` в одном файле. Стало (без изменения логики, только перенос кода + `pub(crate)` для полей/методов):
+  `main.rs` (ядро: `Root`, `new`, `refresh`, действия/слоты, скорости, навигация, публикация, `impl Render`, `main`) ≈1200 строк; `theme.rs` (Pal, палитра, `override_palette`, цвета статусов); `util.rs` (`fmt_gb`/`human_bytes`/`ellipsize_start`/`now_ms`, подписи задач, дерево `build_file_rows`/`FileListRow`/`common_root`, SVG-иконки, `LogEntry`, `SpeedCalc`/`FileSpeed`/`PickKind`); `snapshot.rs` (`TaskFlags`, `UiSnapshot`, `DETAIL_WINDOW*`, `snapshot_loop`); `ui_chrome.rs` (`render_header`, `render_log`); `ui_master.rs` (`render_master`); `ui_detail.rs` (`render_detail`, `render_actions`); `ui_modals.rs` (`render_confirm`, `render_offline_help`, `render_help_modal`); `ui_settings.rs` (настройки + обработчики аккаунта/обновлений/целостности); `ui_upload.rs` (окно выгрузки + обработчики).
+- Общий `mod prelude` в `main.rs` — все внешние `use`; UI-модули подключают `crate::prelude::*`, `crate::theme::*`, `crate::util::*`/`crate::snapshot::*`, `crate::Root` (лишние glob-импорты убраны).
+- `cargo check -p yd-app` без предупреждений; GUI/CLI/MCP пересобраны, GUI перезапущен (PID 49100, 0.9.0), список задач на месте. Версия не менялась. Остались мелкие долги: перегруженный смысл `FileStatus::Skipped` (скачивание/выгрузка 409), O(D²) в `build_file_rows`, версия схемы настроек/БД.
+
 ## 28.12.2026 — аудит: GUI-снимки по событиям движка вместо опроса 250 мс + CI (сессия 8, доп. 68)
 - `snapshot_loop` больше не просыпается каждые 250 мс: ждёт событие движка `EngineEvent` (`svc.engine().subscribe()` через `rt.block_on(select!)`), будильник из UI (`tokio::sync::mpsc::UnboundedSender`, `snap_tx`) или таймаут-подстраховку (500 мс при активных задачах, 2 с в покое); частые события склеиваются (не чаще ~7 раз/с, 150 мс). `Runtime`-хендл передан в поток снимков.
 - `.github/workflows/ci.yml`: `cargo test --workspace` + `cargo clippy --workspace --all-targets` на windows-latest (push/pull_request). GUI пересобран (PID 4288, 0.9.0); версия не менялась.

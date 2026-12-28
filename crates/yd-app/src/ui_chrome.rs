@@ -1,0 +1,269 @@
+//! Отрисовка шапки окна и нижней панели журнала.
+
+use crate::prelude::*;
+use crate::theme::*;
+use crate::util::*;
+use crate::icon_image;
+use crate::Root;
+
+impl Root {
+    pub(crate) fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
+        // Вся шапка — одна панель: логотип и название, поле ссылки с кнопками,
+        // затем растяжка и «Настройки» (подключение — в полоске журнала).
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .h(px(56.))
+            .w_full()
+            .min_w_0()
+            .bg(pal.panel)
+            .border_b_1()
+            .border_color(pal.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        img(icon_image())
+                            .w(px(36.))
+                            .h(px(36.))
+                            .rounded(px(9.)),
+                    )
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(pal.text)
+                            .whitespace_nowrap()
+                            .child("Yadirust"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("url-wrap")
+                    .w(px(390.))
+                    .min_w_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                    )
+                    .child(Input::new(&self.url_input)),
+            )
+            .child(
+                Button::new("dest-browse")
+                    .label("Куда сохранить…")
+                    .tooltip("Папка, куда скачается следующая ссылка. По умолчанию — папка из настроек. Сбросить выбор — крестик рядом с путём.")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                        this.pick_folder(PickKind::TaskDest);
+                        cx.notify();
+                    })),
+            );
+        if let Some(d) = &self.dest_choice {
+            header = header.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .max_w(px(220.))
+                    .child(
+                        div()
+                            .id("dest-path")
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .tooltip({
+                                let full = d.display().to_string();
+                                move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                        .build(window, cx)
+                                }
+                            })
+                            .child(format!(
+                                "→ {}",
+                                ellipsize_start(&d.display().to_string(), 30)
+                            )),
+                    )
+                    .child(
+                        Button::new("dest-reset")
+                            .ghost()
+                            .label("×")
+                            .tooltip("Сбросить выбранную папку — скачивать в папку по умолчанию")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.dest_choice = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        header
+            .child(
+                Button::new("add")
+                    .primary()
+                    .label("Скачать")
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
+                        this.on_add(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("upload")
+                    .label("Выгрузить на Диск…")
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                        this.open_upload(None, cx);
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("settings")
+                    .ghost()
+                    .label("Настройки")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.open_settings(window, cx)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// Сворачиваемый журнал действий внизу окна (новые записи сверху).
+    /// В его полоске — информация о подключении; перепроверка и показ IP —
+    /// по правой кнопке мыши, чтобы не мешать клику по полоске (свернуть/развернуть).
+    pub(crate) fn render_log(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = palette(Theme::global(cx).mode.is_dark());
+        let open = self.log_open;
+        let conn_text = match self.conn.lock().unwrap().as_ref() {
+            None => "Подключение к ЯД: проверка…".to_string(),
+            Some(Ok(c)) => {
+                let mut t = c.summary_ru();
+                if self.show_ip.get() {
+                    t.push_str(&format!(" · IP {}", c.ip));
+                }
+                t
+            }
+            Some(Err(_)) => "Подключение к ЯД: не удалось определить".to_string(),
+        };
+        let show_ip_cell = self.show_ip.clone();
+        let show_ip_label = if self.show_ip.get() {
+            "Скрыть IP"
+        } else {
+            "Показать IP"
+        };
+        let conn_entity = cx.entity();
+        let header = div()
+            .id("log-header")
+            .cursor_pointer()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .hover(|s| s.bg(pal.card))
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.toggle_log(cx)))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.muted)
+                    .child(format!("ЖУРНАЛ · {}", self.log.len())),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("conn")
+                    .px_2()
+                    .py_1()
+                    .rounded(px(8.))
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .max_w(px(520.))
+                    .truncate()
+                    .hover(|s| s.text_color(pal.text))
+                    .child(conn_text)
+                    .context_menu(move |menu, _, _| {
+                        let ent = conn_entity.clone();
+                        let cell = show_ip_cell.clone();
+                        menu.item(
+                            PopupMenuItem::new("Проверить подключение").on_click(
+                                move |_, _window, cx: &mut App| {
+                                    ent.update(cx, |this, cx| {
+                                        this.request_connection();
+                                        cx.notify();
+                                    });
+                                },
+                            ),
+                        )
+                        .item(
+                            PopupMenuItem::new(show_ip_label).on_click(move |_, _, _| {
+                                cell.set(!cell.get());
+                            }),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .child(if open { "Свернуть" } else { "Развернуть" }),
+            );
+        let mut panel = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .bg(pal.panel)
+            .border_t_1()
+            .border_color(pal.border)
+            .child(header);
+        if open {
+            let mut list = div()
+                .id("log-list")
+                .flex()
+                .flex_col()
+                .h(px(150.))
+                .w_full()
+                .overflow_y_scroll()
+                .px_4()
+                .pb_2();
+            if self.log.is_empty() {
+                list = list.child(div().text_xs().text_color(pal.muted).child("Пока пусто."));
+            }
+            for e in &self.log {
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap_2()
+                        .py_1()
+                        .child(
+                            div()
+                                .w(px(56.))
+                                .flex_none()
+                                .font_family("Consolas")
+                                .text_xs()
+                                .text_color(pal.muted)
+                                .child(e.time.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .whitespace_normal()
+                                .text_color(if e.error { pal.err } else { pal.text })
+                                .child(e.text.clone()),
+                        ),
+                );
+            }
+            panel = panel.child(list);
+        }
+        panel.into_any_element()
+    }
+}
