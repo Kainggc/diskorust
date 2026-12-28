@@ -9,6 +9,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::{Icon, IconName, Sizable as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
@@ -1211,7 +1212,8 @@ impl Root {
     }
 
     fn render_master(&self, cx: &mut Context<Self>) -> AnyElement {
-        let pal = palette(Theme::global(cx).mode.is_dark());
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
         let tf = self.total_fmt;
         let mut list = div()
             .id("task-list")
@@ -1224,57 +1226,57 @@ impl Root {
                 div()
                     .p_4()
                     .text_color(pal.muted)
-                    .child("Задач пока нет. Вставьте ссылку выше и нажмите «Скачать»."),
+                    .child("Задач пока нет. Вставьте ссылку в шапке и нажмите «Скачать»."),
             );
         }
         for (i, t) in self.tasks.iter().enumerate() {
-            let id = t.id.clone();
+            let sel_id = t.id.clone();
             let selected = self.selected.as_deref() == Some(t.id.as_str());
             let pct = (t.progress_fraction() * 100.0) as f32;
             let status = t.status;
             let sc = task_status_color(status, pal);
-            let click = cx.listener(move |this, _: &ClickEvent, _w, cx| this.select(id.clone(), cx));
-            let mut row = div()
-                .id(SharedString::from(format!("task-row-{i}")))
-                .cursor_pointer()
-                .p_2()
-                .rounded(px(9.))
+            let title = task_title(t);
+            let click = cx.listener(move |this, _: &ClickEvent, _w, cx| this.select(sel_id.clone(), cx));
+
+            // Строка 1: текст статуса — только там, где он не читается по кнопке
+            // (у «качается» и «паузы» состояние показывает иконка ⏸/▶).
+            let show_status = !matches!(status, TaskStatus::Running | TaskStatus::Paused);
+            let mut line = div().flex().flex_row().items_center().gap_2();
+            if show_status {
+                line = line.child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .whitespace_nowrap()
+                        .text_color(sc)
+                        .child(task_status_text(status)),
+                );
+            }
+            line = line
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child(title.clone()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.muted)
+                        .child(format!("{}%", pct as i32)),
+                );
+
+            let body = div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .hover(|s| s.bg(pal.card))
-                .on_click(click)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .whitespace_nowrap()
-                                .text_color(sc)
-                                .child(task_status_text(status)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.text)
-                                .child(task_title(t)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(pal.muted)
-                                .child(format!("{}%", pct as i32)),
-                        ),
-                )
+                .flex_1()
+                .min_w_0()
+                .child(line)
                 .child(
                     Progress::new(SharedString::from(format!("p-{i}")))
                         .value(pct)
@@ -1293,6 +1295,90 @@ impl Root {
                             tf.format_counter(t.total_bytes)
                         )),
                 );
+
+            let mut row = div()
+                .id(SharedString::from(format!("task-row-{i}")))
+                .cursor_pointer()
+                .p_2()
+                .rounded(px(9.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .hover(|s| s.bg(pal.card))
+                .on_click(click)
+                .child(body);
+
+            // Круглая кнопка «пауза / продолжить» (утверждённый вариант B):
+            // тёмная тема — жёлтая заливка с тёмной иконкой, светлая — белая с рамкой.
+            let is_active = matches!(
+                status,
+                TaskStatus::Queued
+                    | TaskStatus::Scanning
+                    | TaskStatus::Running
+                    | TaskStatus::Verifying
+            );
+            if is_active || status == TaskStatus::Paused {
+                let tid = t.id.clone();
+                let tname = title.clone();
+                let resume = status == TaskStatus::Paused;
+                let icon = if resume {
+                    IconName::Play
+                } else {
+                    IconName::Pause
+                };
+                let (btn_bg, btn_border, icon_fg, hover_bg, hover_border) = if dark {
+                    (
+                        pal.accent,
+                        pal.accent,
+                        pal.accent_fg,
+                        pal.accent.opacity(0.85),
+                        pal.accent,
+                    )
+                } else {
+                    (
+                        pal.button_bg,
+                        pal.field_border,
+                        pal.text,
+                        pal.button_hover,
+                        pal.accent,
+                    )
+                };
+                let toggle = div()
+                    .id(SharedString::from(format!("task-toggle-{i}")))
+                    .cursor_pointer()
+                    .flex_none()
+                    .w(px(30.))
+                    .h(px(30.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(btn_border)
+                    .bg(btn_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                    .child(Icon::new(icon).with_size(px(14.)).text_color(icon_fg))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        cx.stop_propagation();
+                        let tid = tid.clone();
+                        let ok = if resume {
+                            format!("Продолжено: {tname}")
+                        } else {
+                            format!("Пауза: {tname}")
+                        };
+                        this.act(ok, move |svc| async move {
+                            if resume {
+                                svc.resume(&tid).await.map_err(|e| e.to_string())
+                            } else {
+                                svc.pause(&tid).await.map_err(|e| e.to_string())
+                            }
+                        });
+                        cx.notify();
+                    }));
+                row = row.child(toggle);
+            }
+
             row = if selected {
                 row.bg(pal.detail).border_1().border_color(pal.border)
             } else {

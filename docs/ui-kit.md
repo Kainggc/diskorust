@@ -161,10 +161,19 @@ border_color(pal.card_border) rounded(px(10.)) px_3 py_2` → значение `
 ### Список задач (`render_master`)
 - Панель `bg(pal.panel)`, заголовок «ЗАДАЧИ · N» (`px_4 pt_3 pb_2 text_xs SEMIBOLD muted`),
   прокрутка `id("task-list") flex().flex_col().gap_1().overflow_y_scroll()`.
-- Строка задачи: `id(format!("task-row-{i}")).cursor_pointer().p_2().rounded(px(9.)).flex().flex_col().gap_1()
-  .hover(|s| s.bg(pal.card)).on_click(select)`; выбранная — `bg(pal.detail).border_1().border_color(pal.border)`.
-  Содержимое: строка статуса (цвет `task_status_color`), название (`task_title(t)` — title или «Задача <8>»),
-  справа `{pct}%`; полоса `Progress`; мета `{done}/{total} файлов · {done} / {total}` (в единицах счётчика).
+- Строка задачи: `id(format!("task-row-{i}")).cursor_pointer().p_2().rounded(px(9.)).flex().flex_row()
+  .items_center().gap_2() .hover(|s| s.bg(pal.card)).on_click(select)`; выбранная — `bg(pal.detail).border_1()
+  .border_color(pal.border)`. Тело — колонка `flex().flex_col().gap_1().flex_1().min_w_0()`:
+  строка 1 — [текст статуса, только если статус не Running/Paused] + название (`task_title(t)` — title или
+  «Задача <8>») + справа `{pct}%`; полоса `Progress`; мета `{done}/{total} файлов · {done} / {total}` (в единицах счётчика).
+- **Кнопка «пауза / продолжить» (утверждённый вариант B):** круглая 30×30 справа по центру карточки
+  (`div().id(format!("task-toggle-{i}")).cursor_pointer().flex_none().w(px(30.)).h(px(30.)).rounded_full()
+  .border_1()…`), иконки `gpui_kit::component::{Icon, IconName, Sizable as _}` — `IconName::Pause` (идёт)
+  / `IconName::Play` (пауза), `Icon::new(icon).with_size(px(14.)).text_color(icon_fg)`. Цвета: светлая —
+  `bg(pal.button_bg)`, рамка `pal.field_border`, иконка `pal.text`, hover — `pal.button_hover` + рамка `pal.accent`;
+  тёмная — жёлтая заливка `pal.accent`, иконка `pal.accent_fg`, hover `pal.accent.opacity(0.85)`. Показывается
+  только для статусов Queued/Scanning/Running/Verifying/`Paused`; `on_click` начинается с `cx.stop_propagation()`
+  (чтобы не выбирать задачу), действие — `this.act("Пауза: …" / "Продолжено: …", …)`.
 
 ### Таблица файлов (`render_detail`)
 Шапка внутри прокручиваемой карточки (`id("files") overflow_y_scroll()`):
