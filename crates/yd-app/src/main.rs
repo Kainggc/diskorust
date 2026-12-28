@@ -53,6 +53,10 @@ struct Root {
     dest_choice: Option<PathBuf>,
     /// Настройка «проверять хэши при скачивании» (общая, из AppSettings).
     verify_setting: bool,
+    /// Курсор над строкой «Одновременных загрузок» (всплывающая подсказка).
+    conc_hover: bool,
+    /// Текущее значение настройки «одновременных загрузок» (из AppSettings).
+    concurrency_setting: usize,
     /// Курсор над строкой переключателя проверки хэшей (для подсказки).
     verify_hover: bool,
     tasks: Vec<Task>,
@@ -86,6 +90,8 @@ struct Root {
     settings_open: bool,
     /// Поле «Папка по умолчанию» в «Настройках».
     settings_dir_input: Entity<InputState>,
+    /// Поле «Одновременных загрузок» в настройках.
+    conc_input: Entity<InputState>,
     /// Состояние подвижного разделителя между списком задач и деталью.
     resizable_state: Entity<ResizableState>,
     /// Результат выбора папки в системном диалоге (заполняется из фонового потока).
@@ -192,6 +198,7 @@ impl Root {
         let log_open = settings.log_open;
         let total_fmt = settings.total_format;
         let files_fmt = settings.files_format;
+        let concurrency_setting = settings.concurrency;
         let updates_on_start = settings.check_updates_on_start;
         let oauth_id_val = settings.oauth_client_id.clone().unwrap_or_default();
         let oauth_secret_val = settings.oauth_client_secret.clone().unwrap_or_default();
@@ -220,6 +227,17 @@ impl Root {
         let settings_dir_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
         });
+        let conc_input = cx.new(|cx| InputState::new(window, cx).placeholder("от 1 до 128"));
+        conc_input.update(cx, |st, cx| {
+            st.set_value(settings.concurrency.to_string(), window, cx)
+        });
+        // Enter в поле «Одновременных загрузок» = нажать «Сохранить».
+        cx.subscribe_in(&conc_input, window, |this, _input, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.apply_concurrency(cx);
+            }
+        })
+        .detach();
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Название задачи"));
         let upload_new_input = cx.new(|cx| InputState::new(window, cx).placeholder("Название новой папки"));
         let token_input = cx.new(|cx| {
@@ -249,6 +267,8 @@ impl Root {
             url_input,
             dest_choice: None,
             verify_setting,
+            conc_hover: false,
+            concurrency_setting,
             verify_hover: false,
             tasks: Vec::new(),
             selected: None,
@@ -269,6 +289,7 @@ impl Root {
             show_ip: Rc::new(Cell::new(false)),
             settings_open: false,
             settings_dir_input,
+            conc_input,
             resizable_state,
             browsed: Arc::new(Mutex::new(None)),
             token_input,
@@ -445,6 +466,7 @@ impl Root {
         self.total_fmt = st.total_format;
         self.files_fmt = st.files_format;
         self.verify_setting = st.verify_after_download;
+        self.concurrency_setting = st.concurrency;
         self.updates_on_start = st.check_updates_on_start;
         // Результат фоновой проверки обновлений.
         let ures = self.update_slot.lock().unwrap().take();

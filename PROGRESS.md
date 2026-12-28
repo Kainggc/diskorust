@@ -1,5 +1,10 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — настройка «Одновременные загрузки» в GUI с подсказкой (сессия 8, доп. 74)
+- `yd-app`: в «Настройках» новая секция «Одновременные загрузки» (перед «Целостность файлов»): поле `conc_input` (96 px, Enter = «Сохранить»), кнопка «Сохранить», подпись «сейчас: N (допустимо 1–128)»; при наведении на строку (`id("conc-row")`, `conc_hover`) — всплывающая подсказка (560 px, `bottom(36)`): 16 оптимально для быстрого интернета и SSD/NVMe; 4–8 — для HDD или таймаутов/429; больше 16 смысла нет; действует на новые и возобновлённые задачи. `Root`: поля `conc_input`, `concurrency_setting`, `conc_hover`, `apply_concurrency` (валидация 1..=128 → `SettingsPatch{concurrency}` в фоне, итог в журнал), значение обновляется в `refresh`.
+- Движок/сервис: `Engine.default_concurrency: AtomicUsize` (`Engine::concurrency()/set_concurrency(n)`; три места `unwrap_or(self.config.concurrency)` → `self.concurrency()`), `AppService::update_settings` вызывает `engine.set_concurrency(cur.concurrency)` после сохранения — меняется на лету (новые/возобновлённые задачи), тест в `settings_persist_and_default_dir_applies` (`svc.engine().concurrency() == 4`).
+- README/CHANGELOG обновлены («меняется в Настройки → Одновременные загрузки, там же подсказка»). Тесты воркспейса зелёные; GUI пересобран и перезапущен (PID 38332), живьём `yadirust-cli settings --concurrency 12` → `status` показывает «одновременных загрузок: 12», вернул 16.
+
 ## 28.12.2026 — README для пользователей (сессия 8, доп. 73)
 - `README.md` переписан под обычных пользователей (был список крейтов для разработки): что за программа, возможности (скачивание, выгрузка, публикация, аккаунт/вход по коду, дерево и «не скачивать», докачка, хэши), как запустить и где данные (`state.db`, `control.json`, `YADIRUST_DATA_DIR`, портативность), состав архива (yadirust.exe / yadirust-cli.exe / yadirust-mcp.exe), раздел для продвинутых (CLI-команды, 17 MCP-инструментов — без `yd_publish`, публикация в GUI/CLI), требования, ссылки на доки разработки. Коммит `6dac3e4`; архив `dist/yadirust-0.9.0-win64.zip` пересобран с новым README.
 

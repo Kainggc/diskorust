@@ -240,6 +240,8 @@ impl AppService {
         }
         let json = serde_json::to_string(&*cur)?;
         self.store.set_setting(SETTINGS_KEY, &json)?;
+        // Число одновременных загрузок меняется на лету (новые/возобновлённые задачи).
+        self.engine.set_concurrency(cur.concurrency);
         let snapshot = cur.clone();
         drop(cur);
         Ok(self.settings_view(snapshot))
@@ -859,6 +861,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp.settings.concurrency, 4);
         assert_eq!(resp.default_dest_dir, custom);
+        assert_eq!(svc.engine().concurrency(), 4);
 
         drop(svc);
         let svc2 = AppService::new(paths).unwrap();

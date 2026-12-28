@@ -446,6 +446,9 @@ enum RunOutcome {
 /// Движок загрузок/выгрузки. Владелец — процесс приложения (GUI).
 pub struct Engine {
     pub(crate) config: EngineConfig,
+    /// Текущее число одновременных загрузок по умолчанию (настройка меняется
+    /// на лету; задача берёт значение при старте/возобновлении).
+    default_concurrency: std::sync::atomic::AtomicUsize,
     pub(crate) store: Arc<Store>,
     pub(crate) api: DiskClient,
     pub(crate) mailru: MailRuClient,
@@ -467,8 +470,10 @@ impl Engine {
         config: EngineConfig,
     ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let default_concurrency = std::sync::atomic::AtomicUsize::new(config.concurrency.max(1));
         Self {
             config,
+            default_concurrency,
             store,
             api,
             mailru,
@@ -479,6 +484,19 @@ impl Engine {
 
     pub fn config(&self) -> &EngineConfig {
         &self.config
+    }
+
+    /// Текущее число одновременных загрузок по умолчанию.
+    pub fn concurrency(&self) -> usize {
+        self.default_concurrency
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Задать число одновременных загрузок (действует на новые и
+    /// возобновляемые задачи; уже идущая продолжает с прежним числом).
+    pub fn set_concurrency(&self, n: usize) {
+        self.default_concurrency
+            .store(n.max(1), std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn api(&self) -> &DiskClient {
@@ -1496,7 +1514,7 @@ impl Engine {
             .task_base()
             .options
             .concurrency
-            .unwrap_or(self.config.concurrency)
+            .unwrap_or(self.concurrency())
             .max(1);
 
         let stop_ticker = CancellationToken::new();
@@ -1653,7 +1671,7 @@ impl Engine {
             .task_base()
             .options
             .concurrency
-            .unwrap_or(self.config.concurrency)
+            .unwrap_or(self.concurrency())
             .max(1);
 
         let stop_ticker = CancellationToken::new();
@@ -1713,7 +1731,7 @@ impl Engine {
             .task_base()
             .options
             .concurrency
-            .unwrap_or(self.config.concurrency)
+            .unwrap_or(self.concurrency())
             .max(1);
         // Проверяем только файлы, которые были готовы (Done); недокачанные
         // (Pending/пауза/ошибка) не трогаем — они появятся после докачки.

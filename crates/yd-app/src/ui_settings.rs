@@ -180,6 +180,42 @@ impl Root {
         cx.notify();
     }
 
+    /// Применить число одновременных загрузок из поля настроек (кнопка и Enter).
+    pub(crate) fn apply_concurrency(&mut self, cx: &mut Context<Self>) {
+        let raw = self.conc_input.read(cx).value().trim().to_string();
+        let n = match raw.parse::<usize>() {
+            Ok(n) => n,
+            Err(_) => {
+                self.push_log("Одновременных загрузок: впишите целое число от 1 до 128.");
+                cx.notify();
+                return;
+            }
+        };
+        if n == 0 || n > 128 {
+            self.push_log("Одновременных загрузок: допустимо от 1 до 128.");
+            cx.notify();
+            return;
+        }
+        self.concurrency_setting = n;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                concurrency: Some(n),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(r) => format!(
+                    "Одновременных загрузок: {} (новые и возобновлённые задачи учтут сразу).",
+                    r.settings.concurrency
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn on_save_default_dir(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let dest = self.settings_dir_input.read(cx).value().trim().to_string();
         if dest.is_empty() {
@@ -248,6 +284,17 @@ impl Root {
             hover_entity.update(cx_app, |this, cx| {
                 if this.verify_hover != hovered {
                     this.verify_hover = hovered;
+                    cx.notify();
+                }
+            });
+        };
+        // Наведение на строку «Одновременных загрузок» — подсказка, когда сколько ставить.
+        let conc_entity = cx.entity();
+        let conc_hover_in = move |hovered: &bool, _w: &mut Window, cx_app: &mut App| {
+            let hovered = *hovered;
+            conc_entity.update(cx_app, |this, cx| {
+                if this.conc_hover != hovered {
+                    this.conc_hover = hovered;
                     cx.notify();
                 }
             });
@@ -781,6 +828,82 @@ impl Root {
                                             .text_color(pal.muted)
                                             .child(format!("сейчас: {}", self.files_fmt.label())),
                                     ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Одновременные загрузки"),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .child(
+                                        div()
+                                            .id("conc-row")
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap_2()
+                                            .on_hover(conc_hover_in)
+                                            .child(
+                                                div()
+                                                    .id("conc-wrap")
+                                                    .w(px(96.))
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|_, _: &MouseDownEvent, _w, cx| {
+                                                            cx.stop_propagation()
+                                                        }),
+                                                    )
+                                                    .child(Input::new(&self.conc_input)),
+                                            )
+                                            .child(
+                                                Button::new("settings-save-concurrency")
+                                                    .label("Сохранить")
+                                                    .on_click(cx.listener(
+                                                        |this, _: &ClickEvent, _w, cx| {
+                                                            this.apply_concurrency(cx)
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(pal.muted)
+                                                    .child(format!(
+                                                        "сейчас: {} (допустимо 1–128)",
+                                                        self.concurrency_setting
+                                                    )),
+                                            ),
+                                    )
+                                    .child(if self.conc_hover {
+                                        div()
+                                            .absolute()
+                                            .left(px(0.))
+                                            .bottom(px(36.))
+                                            .w(px(560.))
+                                            .max_w(relative(0.95))
+                                            .bg(pal.button_bg)
+                                            .border_1()
+                                            .border_color(pal.border)
+                                            .rounded(px(8.))
+                                            .px_3()
+                                            .py_2()
+                                            .text_xs()
+                                            .text_color(pal.text)
+                                            .whitespace_normal()
+                                            .child("Один поток — отдельное соединение на файл. 16 (по умолчанию) оптимально для быстрого интернета и SSD/NVMe: после ~16 прироста почти нет — упираешься в сервер и лимиты соединений. 4–8 — если качаете на HDD (16 параллельных записей замедляют диск) или ловите таймауты/ответы 429. Больше 16 смысла нет. Изменение действует на новые и возобновлённые задачи; уже идущая продолжает с прежним числом.")
+                                            .into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }),
                             ),
                     )
                     .child(
