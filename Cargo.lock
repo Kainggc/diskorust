@@ -9046,7 +9046,7 @@ checksum = "ac366ea532fa8ee6a992cec9dea525b1dc284e69702f36c2ab5fbebadc81ec86"
 
 [[package]]
 name = "yd-api"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "reqwest 0.13.5",
  "serde",
@@ -9060,7 +9060,7 @@ dependencies = [
 
 [[package]]
 name = "yd-app"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "chrono",
  "gpui-kit",
@@ -9076,7 +9076,7 @@ dependencies = [
 
 [[package]]
 name = "yd-cli"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -9088,7 +9088,7 @@ dependencies = [
 
 [[package]]
 name = "yd-core"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "directories",
  "redb",
@@ -9100,7 +9100,7 @@ dependencies = [
 
 [[package]]
 name = "yd-engine"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "axum",
  "bytes",
@@ -9125,7 +9125,7 @@ dependencies = [
 
 [[package]]
 name = "yd-mcp"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -9141,7 +9141,7 @@ dependencies = [
 
 [[package]]
 name = "yd-service"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "axum",
  "hex",

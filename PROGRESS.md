@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — версия 0.9.4 (сессия 8, доп. 86)
+- Версия воркспейса поднята 0.9.3 → **0.9.4** (по просьбе автора после аудит-фикса п.4); `Cargo.lock` обновлён.
+- `CHANGELOG.md`: в конец добавлен раздел «0.9.4 — Понятные ошибки запуска и один экземпляр».
+- Release-сборка успешна; `yadirust-cli --version` и `yadirust-mcp --version` → 0.9.4. Архив `dist/yadirust-0.9.4-win64.zip` (7 файлов, `testzip` ок); старый `yadirust-0.9.3-win64.zip` удалён; `TASKS.md`/`REQUIREMENTS.md` — имя архива обновлено.
+- Git: коммит «Версия 0.9.4: понятные ошибки запуска и один экземпляр» и тег `v0.9.4` (фича — `b1026ac`).
+
 ## 29.12.2026 — аудит, п.4: видимые ошибки запуска в release, один экземпляр, crash.log (сессия 8, доп. 85)
 - Новый модуль `crates/yd-app/src/startup.rs`: `acquire_instance` — именованный мьютекс `Local\YadirustData_<fnv64>` (FNV-1a 64 от абсолютного пути папки данных в нижнем регистре), `InstanceGuard` держит `HANDLE` до конца процесса, `Drop` → `CloseHandle`; `InstanceError::{AlreadyRunning, Os}`. `MessageBoxW` (окна ошибки/информации, `MB_OK|MB_SETFOREGROUND|MB_ICONERROR/INFORMATION`), `YADIRUST_NO_DIALOG=1` подавляет окна для автотестов. `fail_startup` — окно + запись в `logs\startup.log`; `already_running` — окно «Yadirust уже запущен» + запись; `install_panic_hook` — `logs\crash.log` (время, поток, `файл:строка:колонка`, текст паники), затем прежний хук.
 - `crates/yd-app/src/main.rs`: `mod startup`; в начале `main` ставится хук паники и захватывается мьютекс до `AppService::new` (второй экземпляр выходит без касания `state.db`/`control.json`); ошибки `AppService::new`, `CreateMutexW` и сборки tokio-рантайма → окно «Ошибка запуска Yadirust» с подсказкой + `startup.log` вместо беззвучного `eprintln!`; ошибка контрольного API пишется в `startup.log` + stderr (GUI продолжает работу). `logs_dir` сохраняется до передачи `paths` в `AppService::new`.
