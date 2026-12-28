@@ -97,7 +97,11 @@ pub type ConnectionResponse = ConnectionInfo;
 /// Ответ `GET/POST/DELETE /api/v1/account`: подключён ли аккаунт Яндекс.Диска.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AccountResponse {
+    /// Токен есть и Яндекс его принимает.
     pub connected: bool,
+    /// В программе (память/диспетчер учётных данных Windows) сохранён токен.
+    #[serde(default)]
+    pub token_present: bool,
     /// Данные аккаунта (`GET /v1/disk`), если подключён.
     #[serde(default)]
     pub account: Option<yd_api::DiskInfo>,

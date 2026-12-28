@@ -1,5 +1,10 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — удаление токена Яндекс.Диска из Windows (сессия 8, доп. 2)
+- `AccountResponse.token_present: bool` (`dto.rs`, `service.rs::token_present()`, `server.rs`), тесты control_api обновлены.
+- GUI «Настройки»: если токен в Windows сохранён, а аккаунт не подключён — предупреждение и кнопка «Удалить токен из Windows»; «Выйти» удаляет токен и сообщает об этом.
+- CLI `yd logout` печатает «Аккаунт отключён, токен удалён из Windows.»
+
 ## 28.12.2026 — фикс скачивания по ссылкам Яндекса: public_key = полная ссылка (сессия 8, доп. 2)
 - Причина «не работает» на ссылке `https://disk.yandex.ru/d/AbCdEfGhIjKlMn`: API Яндекса (2026) не принимает короткий ключ — `public_key=AbCdEfGhIjKlMn` → 404 `DiskNotFoundError`; работает `public_key=<полная ссылка>` или «непрозрачный» ключ из ответа (`…==`).
 - `yd-api::link::extract_public_key` возвращает нормализованный URL ссылки (схема+хост+путь, без query/fragment); «голый» короткий ключ → `https://disk.yandex.ru/d/<ключ>`. Тесты link.rs обновлены.

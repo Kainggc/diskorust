@@ -290,7 +290,7 @@ async fn main() -> Result<()> {
         },
         Cmd::Logout => {
             client.logout().await?;
-            println!("Аккаунт отключён.");
+            println!("Аккаунт отключён, токен удалён из Windows.");
         }
         Cmd::Remote { path, limit, offset } => {
             let meta = client.list_remote(&path, limit, offset).await?;

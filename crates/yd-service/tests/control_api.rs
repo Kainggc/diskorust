@@ -355,6 +355,7 @@ async fn account_token_flow_and_remote_listing() {
     // Пока токена нет — аккаунт не подключён, список своего диска недоступен.
     let acc = client.account().await.unwrap();
     assert!(!acc.connected);
+    assert!(!acc.token_present);
     assert!(acc.account.is_none());
     match client.list_remote("/", 100, 0).await.unwrap_err() {
         ControlError::Api { status, body } => {
@@ -377,6 +378,7 @@ async fn account_token_flow_and_remote_listing() {
     // Верный токен подключает аккаунт.
     let acc = client.set_token("  goodtoken  ").await.unwrap();
     assert!(acc.connected);
+    assert!(acc.token_present);
     let info = acc.account.expect("данные аккаунта");
     assert_eq!(info.user.as_ref().and_then(|u| u.login.as_deref()), Some("tester"));
     assert_eq!(info.total_space, 10_737_418_240);
@@ -395,7 +397,10 @@ async fn account_token_flow_and_remote_listing() {
     // Выход — токен убран, аккаунт отключён.
     let out = client.logout().await.unwrap();
     assert!(!out.connected);
-    assert!(!client.account().await.unwrap().connected);
+    assert!(!out.token_present);
+    let acc = client.account().await.unwrap();
+    assert!(!acc.connected);
+    assert!(!acc.token_present);
 
     server.stop().await;
 }

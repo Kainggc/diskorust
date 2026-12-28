@@ -242,6 +242,11 @@ impl AppService {
 
     // ---------- Аккаунт Яндекс.Диска (OAuth) ----------
 
+    /// Есть ли сейчас токен (в памяти/диспетчере учётных данных).
+    pub fn token_present(&self) -> bool {
+        self.api.has_token()
+    }
+
     fn no_token_error() -> ApiError {
         ApiError::Api {
             status: 401,

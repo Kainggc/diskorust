@@ -136,6 +136,8 @@ struct Root {
     /// Результат фонового запроса об аккаунте: Ok(Some) — подключён, Ok(None) — нет токена.
     account_slot: Arc<Mutex<Option<Result<Option<DiskInfo>, String>>>>,
     account_connected: bool,
+    /// Токен сохранён (в памяти/диспетчере учётных данных Windows).
+    account_token_present: bool,
     account_info: Option<DiskInfo>,
     account_err: Option<String>,
 }
@@ -186,6 +188,7 @@ impl Root {
             token_input,
             account_slot: Arc::new(Mutex::new(None)),
             account_connected: false,
+            account_token_present: false,
             account_info: None,
             account_err: None,
         };
@@ -234,6 +237,7 @@ impl Root {
                 Err(e) => self.account_err = Some(e),
             }
         }
+        self.account_token_present = self.svc.token_present();
         self.default_dir = self.svc.settings().default_download_dir();
         if self.selected.is_none() {
             if let Some(t) = self.tasks.first() {
@@ -339,7 +343,8 @@ impl Root {
         self.account_connected = false;
         self.account_info = None;
         self.account_err = None;
-        self.msg = Some("Аккаунт Яндекс.Диска отключён.".into());
+        self.account_token_present = false;
+        self.msg = Some("Аккаунт отключён, токен удалён из Windows.".into());
         cx.notify();
     }
 
@@ -1020,7 +1025,7 @@ impl Root {
             if let Some(e) = &self.account_err {
                 col = col.child(div().text_xs().text_color(rgb(0xe5484d)).child(e.clone()));
             }
-            col.child(
+            col = col.child(
                 div()
                     .flex()
                     .flex_row()
@@ -1035,8 +1040,32 @@ impl Root {
                                 this.on_save_token(ev, window, cx)
                             })),
                     ),
-            )
-            .child(
+            );
+            if self.account_token_present {
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(rgb(0xd99a1c))
+                                .child("В Windows сохранён токен, но аккаунт сейчас не подключён."),
+                        )
+                        .child(
+                            Button::new("account-delete-token")
+                                .label("Удалить токен из Windows")
+                                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                    this.on_logout(ev, window, cx)
+                                })),
+                        ),
+                );
+            }
+            col.child(
                 div()
                     .text_xs()
                     .text_color(colors.muted_foreground)

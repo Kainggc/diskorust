@@ -199,13 +199,19 @@ async fn h_account(State(st): State<ApiState>) -> Result<Json<AccountResponse>, 
     match st.svc.account_info().await {
         Ok(info) => Ok(Json(AccountResponse {
             connected: true,
+            token_present: true,
             account: Some(info),
         })),
         Err(e) if e.status() == Some(401) => Ok(Json(AccountResponse {
             connected: false,
+            token_present: st.svc.token_present(),
             account: None,
         })),
-        Err(e) => Err(ApiErr::new(StatusCode::BAD_GATEWAY, "yandex_api", e.to_string())),
+        Err(_e) => Ok(Json(AccountResponse {
+            connected: false,
+            token_present: st.svc.token_present(),
+            account: None,
+        })),
     }
 }
 
@@ -216,6 +222,7 @@ async fn h_set_token(
     match st.svc.set_token(&req.token).await {
         Ok(info) => Ok(Json(AccountResponse {
             connected: true,
+            token_present: true,
             account: Some(info),
         })),
         Err(e) => Err(ApiErr::new(StatusCode::BAD_REQUEST, "bad_token", e.to_string())),
@@ -226,6 +233,7 @@ async fn h_logout(State(st): State<ApiState>) -> Result<Json<AccountResponse>, A
     st.svc.logout();
     Ok(Json(AccountResponse {
         connected: false,
+        token_present: false,
         account: None,
     }))
 }
