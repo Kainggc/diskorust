@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — переименование задачи (сессия 8, доп. 6)
+- `Engine::rename_task`, `AppService::rename_task`, `PATCH /api/v1/tasks/{id}/title` (`RenameTaskRequest`), `ControlClient::rename_task`, CLI `yd rename <id> [название]`, MCP `yd_rename_task`; GUI: кнопка «Переименовать» у заголовка → инлайн-поле «Сохранить/Отмена» (пустое — сброс названия).
+
 ## 28.12.2026 — название задачи из имени корня публичной ссылки (сессия 8, доп. 6)
 - `Task.title: Option<String>` (`#[serde(default)]`), `ScanResult::Done { root_name, files }` (Яндекс: `public_meta.name`, Mail.ru: `meta.name`); движок задаёт название после обхода и подтягивает имя корня для старых задач без названия при возобновлении; `TaskRuntime.title` (Mutex), `snapshot()` его отдаёт; `yd list` печатает название; GUI показывает название (иначе «Задача …»).
 

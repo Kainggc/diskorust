@@ -45,6 +45,12 @@ enum Cmd {
         #[arg(long)]
         no_verify: bool,
     },
+    /// Переименовать задачу (пустое название — вернуть название по умолчанию).
+    Rename {
+        task_id: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        title: Vec<String>,
+    },
     /// Пауза задачи.
     Pause { task_id: String },
     /// Продолжить задачу.
@@ -201,6 +207,19 @@ async fn main() -> Result<()> {
                 })
                 .await?;
             println!("{}", accepted.task_id);
+        }
+        Cmd::Rename { task_id, title } => {
+            let joined = title.join(" ");
+            let title = if joined.trim().is_empty() {
+                None
+            } else {
+                Some(joined)
+            };
+            let d = client.rename_task(&task_id, title).await?;
+            match d.task.title.as_deref() {
+                Some(t) => println!("Название задачи: {t}"),
+                None => println!("Название задачи сброшено (по умолчанию)."),
+            }
         }
         Cmd::Pause { task_id } => {
             client.pause_task(&task_id).await?;

@@ -54,6 +54,14 @@ pub struct SettingsPatch {
     pub files_format: Option<ByteFormat>,
 }
 
+/// Тело `PATCH /api/v1/tasks/{id}/title`: новое название задачи (`null` или
+/// пустая строка — вернуть название по умолчанию).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct RenameTaskRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskAccepted {
     pub task_id: TaskId,

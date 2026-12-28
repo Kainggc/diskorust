@@ -508,6 +508,26 @@ impl Engine {
         self.store.get_task(id)
     }
 
+    /// Переименовать задачу (пустое имя — вернуть название по умолчанию).
+    pub fn rename_task(&self, id: &str, title: Option<String>) -> CoreResult<Task> {
+        let clean = title
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(rt) = self.runtime(id) {
+            rt.set_title(clean);
+            let snap = rt.snapshot();
+            self.store.upsert_task(&snap)?;
+            return Ok(snap);
+        }
+        let Some(mut t) = self.store.get_task(id)? else {
+            return Err(CoreError::NotFound(format!("задача {id}")));
+        };
+        t.title = clean;
+        t.updated_at = now_ms();
+        self.store.upsert_task(&t)?;
+        Ok(t)
+    }
+
     /// Список файлов задачи (память или Store).
     pub fn snapshot_files(&self, id: &str) -> CoreResult<Vec<FileEntry>> {
         if let Some(rt) = self.runtime(id) {

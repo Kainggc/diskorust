@@ -85,6 +85,15 @@ struct GetTaskParams {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct RenameTaskParams {
+    /// Идентификатор задачи.
+    task_id: String,
+    /// Новое название (пустое — вернуть название по умолчанию).
+    #[serde(default)]
+    title: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct AddDownloadParams {
     /// Публичная ссылка Яндекс.Диска (disk.yandex.ru/d/…, yadi.sk/d/…).
     url: String,
@@ -206,6 +215,22 @@ impl YadiskMcp {
     }
 
     /// Поставить задачу на паузу (in-flight запросы прерываются, .part сохраняется).
+    /// Переименовать задачу (пустое название — вернуть название по умолчанию).
+    #[tool(name = "yd_rename_task")]
+    async fn yd_rename_task(
+        &self,
+        Parameters(RenameTaskParams { task_id, title }): Parameters<RenameTaskParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        let t = if title.trim().is_empty() {
+            None
+        } else {
+            Some(title)
+        };
+        let d = c.rename_task(&task_id, t).await.map_err(mcp_err)?;
+        to_json(&d.task)
+    }
+
     #[tool(name = "yd_pause_task")]
     async fn yd_pause_task(
         &self,

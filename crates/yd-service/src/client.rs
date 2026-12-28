@@ -122,6 +122,23 @@ impl ControlClient {
         }
     }
 
+    /// Переименовать задачу (`None`/пусто — вернуть название по умолчанию).
+    pub async fn rename_task(
+        &self,
+        task_id: &str,
+        title: Option<String>,
+    ) -> Result<TaskDetail, ControlError> {
+        let resp = self
+            .req(
+                reqwest::Method::PATCH,
+                &format!("/api/v1/tasks/{task_id}/title"),
+            )
+            .json(&RenameTaskRequest { title })
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
     pub async fn get_settings(&self) -> Result<SettingsResponse, ControlError> {
         let resp = self.req(reqwest::Method::GET, "/api/v1/settings").send().await?;
         Self::parse(resp).await

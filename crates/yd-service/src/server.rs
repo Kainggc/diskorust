@@ -10,7 +10,7 @@ use axum::extract::{Path as AxPath, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -138,6 +138,14 @@ async fn h_get_task(
         Some("true") | Some("1")
     );
     Ok(Json(st.svc.task_detail(&id, only_failed)?))
+}
+
+async fn h_rename(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+    Json(req): Json<RenameTaskRequest>,
+) -> Result<Json<TaskDetail>, ApiErr> {
+    Ok(Json(st.svc.rename_task(&id, req.title)?))
 }
 
 async fn h_create_download(
@@ -271,6 +279,7 @@ fn router(st: ApiState) -> Router {
         .route("/api/v1/status", get(h_status))
         .route("/api/v1/tasks", get(h_list_tasks))
         .route("/api/v1/tasks/{id}", get(h_get_task).delete(h_delete_task))
+        .route("/api/v1/tasks/{id}/title", patch(h_rename))
         .route("/api/v1/tasks/{id}/pause", post(h_pause))
         .route("/api/v1/tasks/{id}/resume", post(h_resume))
         .route("/api/v1/tasks/{id}/cancel", post(h_cancel))

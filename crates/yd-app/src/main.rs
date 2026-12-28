@@ -265,6 +265,10 @@ struct Root {
     selected: Option<String>,
     detail: Option<TaskDetail>,
     speed: Option<SpeedCalc>,
+    /// Открыта строка переименования задачи (для `rename_target`).
+    rename_open: bool,
+    rename_target: Option<String>,
+    rename_input: Entity<InputState>,
     /// `None` — идёт проверка; `Some(Ok)` / `Some(Err)` — результат.
     conn: Arc<Mutex<Option<Result<ConnectionInfo, String>>>>,
     pending_msg: Arc<Mutex<Option<String>>>,
@@ -315,6 +319,7 @@ impl Root {
         let settings_dir_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
         });
+        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Название задачи"));
         let token_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
@@ -332,6 +337,9 @@ impl Root {
             selected: None,
             detail: None,
             speed: None,
+            rename_open: false,
+            rename_target: None,
+            rename_input,
             conn: Arc::new(Mutex::new(None)),
             pending_msg: Arc::new(Mutex::new(None)),
             msg: None,
@@ -466,6 +474,38 @@ impl Root {
             return None;
         }
         Some(s.bps * 8.0 / 1_000_000.0)
+    }
+
+    /// Начать переименование задачи: поле заполняется текущим названием.
+    fn open_rename(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.rename_input
+            .update(cx, |st, cx| st.set_value(title, window, cx));
+        self.rename_target = Some(id);
+        self.rename_open = true;
+        cx.notify();
+    }
+
+    fn on_rename_save(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.rename_target.clone() else {
+            return;
+        };
+        let text = self.rename_input.read(cx).value().trim().to_string();
+        let title = if text.is_empty() { None } else { Some(text) };
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let m = match svc.rename_task(&id, title) {
+                Ok(d) => match d.task.title {
+                    Some(t) => format!("Задача переименована: {t}"),
+                    None => "Название сброшено (по умолчанию).".to_string(),
+                },
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            *pending.lock().unwrap() = Some(m);
+        });
+        self.rename_open = false;
+        self.rename_target = None;
+        cx.notify();
     }
 
     /// Открыть папку в проводнике Windows (если её ещё нет — сообщить).
@@ -1159,7 +1199,8 @@ impl Root {
                 div()
                     .flex()
                     .flex_row()
-                    .items_start()
+                    .items_center()
+                    .gap_2()
                     .child(
                         div()
                             .flex()
@@ -1202,8 +1243,46 @@ impl Root {
                                         tf.format_counter(t.total_bytes)
                                     )),
                             ),
+                    )
+                    .child({
+                        let id = t.id.clone();
+                        let title = title_text.clone();
+                        Button::new("rename-task")
+                            .ghost()
+                            .label("Переименовать")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.open_rename(id.clone(), title.clone(), window, cx)
+                            }))
+                    }),
+            );
+        if self.rename_open && self.rename_target.as_deref() == Some(t.id.as_str()) {
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.rename_input)))
+                    .child(
+                        Button::new("rename-save")
+                            .primary()
+                            .label("Сохранить")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_rename_save(ev, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("rename-cancel")
+                            .label("Отмена")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.rename_open = false;
+                                this.rename_target = None;
+                                cx.notify();
+                            })),
                     ),
-            )
+            );
+        }
+        col = col
             .child(Progress::new("detail-progress").value(pct).color(sc))
             .child(
                 div()

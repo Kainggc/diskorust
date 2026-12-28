@@ -223,6 +223,12 @@ impl AppService {
         Ok(tasks)
     }
 
+    /// Переименовать задачу (пустое имя — вернуть название по умолчанию).
+    pub fn rename_task(&self, id: &str, title: Option<String>) -> CoreResult<TaskDetail> {
+        self.engine.rename_task(id, title)?;
+        self.task_detail(id, false)
+    }
+
     pub fn task_detail(&self, id: &str, only_failed: bool) -> CoreResult<TaskDetail> {
         let task = self
             .engine
