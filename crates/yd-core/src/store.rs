@@ -248,6 +248,7 @@ mod tests {
             size: 100,
             md5: Some("0".into()),
             sha256: None,
+            mrcloud_hash: None,
             status: crate::model::FileStatus::Pending,
             bytes_done: 0,
             error: None,

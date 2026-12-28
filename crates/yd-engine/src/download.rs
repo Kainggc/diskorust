@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
-use yd_api::{ApiError, DiskClient};
+use yd_api::{ApiError, DiskClient, MailRuClient, MailRuMeta, PublicSource, detect_public_link};
 use yd_core::{FileStatus, HashAlgo, TaskOptions, TaskSource};
 
 /// Число элементов на страницу при обходе публичной папки.
@@ -40,6 +40,8 @@ pub struct RemoteFile {
     pub size: u64,
     pub md5: Option<String>,
     pub sha256: Option<String>,
+    /// Хэш «mrCloud» Облака Mail.ru.
+    pub mrcloud_hash: Option<String>,
 }
 
 /// Результат обхода публичной ссылки.
@@ -89,6 +91,7 @@ pub async fn scan_public(
             size: root.size.unwrap_or(0),
             md5: root.md5.clone(),
             sha256: root.sha256.clone(),
+            mrcloud_hash: None,
         }]));
     }
 
@@ -151,6 +154,7 @@ pub async fn scan_public(
                         size,
                         md5: item.md5.clone(),
                         sha256: item.sha256.clone(),
+                        mrcloud_hash: None,
                     });
                     total_files += 1;
                     total_bytes += size;
@@ -162,6 +166,141 @@ pub async fn scan_public(
                 if offset >= list.total {
                     break;
                 }
+            }
+        }
+    }
+
+    Ok(ScanResult::Done(files))
+}
+
+/// Уникальный локальный путь: если имя уже занято (после санитизации или
+/// совпадения), добавляет « (1)», « (2)»…
+fn unique_local(prefix: &Path, name: &str, seen: &mut HashSet<PathBuf>) -> PathBuf {
+    let mut local_rel = prefix.join(name);
+    let mut n = 1u32;
+    while !seen.insert(local_rel.clone()) {
+        let stem = local_rel
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file")
+            .to_string();
+        let ext = local_rel
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+        let parent = local_rel
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_default();
+        local_rel = parent.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    local_rel
+}
+
+/// Полный weblink элемента листинга Mail.ru (у файлов/папок он иерархический:
+/// `<корень>/<путь>/<имя>`). Некоторые ответы отдают weblink без имени —
+/// дописываем, как в известных скриптах сообщества.
+fn mailru_child_weblink(parent: &str, item: &MailRuMeta) -> String {
+    let mut wl = item
+        .weblink
+        .clone()
+        .filter(|w| !w.is_empty())
+        .unwrap_or_else(|| format!("{parent}/{}", item.name));
+    if !wl.ends_with(&format!("/{}", item.name)) {
+        wl = format!("{wl}/{}", item.name);
+    }
+    wl
+}
+
+/// Рекурсивный обход публичной ссылки Облака Mail.ru (BFS по папкам).
+///
+/// У файлов `remote_path` — полный weblink (по нему потом берётся ссылка на
+/// скачивание), `mrcloud_hash` — хэш из листинга (для проверки целостности).
+pub async fn scan_mailru(
+    client: &MailRuClient,
+    weblink: &str,
+    preserve_root: bool,
+    cancel: &tokio_util::sync::CancellationToken,
+    mut on_progress: impl FnMut(usize, u64),
+) -> Result<ScanResult, ApiError> {
+    let root = client.meta(weblink).await?;
+    let root_name = sanitize_name(if root.name.is_empty() {
+        "download"
+    } else {
+        &root.name
+    });
+
+    if root.is_file() {
+        return Ok(ScanResult::Done(vec![RemoteFile {
+            remote_path: weblink.to_string(),
+            local_rel: PathBuf::from(root_name),
+            size: root.size.unwrap_or(0),
+            md5: None,
+            sha256: None,
+            mrcloud_hash: root.hash.clone(),
+        }]));
+    }
+    if !root.is_dir() {
+        return Err(ApiError::Decode(format!(
+            "неизвестный тип объекта Облака Mail.ru: {:?}",
+            root.kind
+        )));
+    }
+
+    let base_prefix = if preserve_root {
+        PathBuf::from(root_name)
+    } else {
+        PathBuf::new()
+    };
+
+    let mut dirs: VecDeque<(String, PathBuf)> = VecDeque::new();
+    dirs.push_back((weblink.to_string(), base_prefix));
+
+    let mut files: Vec<RemoteFile> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut total_files = 0usize;
+    let mut total_bytes = 0u64;
+
+    while let Some((folder_wl, prefix)) = dirs.pop_front() {
+        let mut offset: u32 = 0;
+        loop {
+            if cancel.is_cancelled() {
+                return Ok(ScanResult::Canceled);
+            }
+            let page = client.list_folder(&folder_wl, offset, PAGE_LIMIT).await?;
+            if page.items.is_empty() {
+                break;
+            }
+            for item in &page.items {
+                let name = sanitize_name(if item.name.is_empty() {
+                    "unnamed"
+                } else {
+                    &item.name
+                });
+                let child_wl = mailru_child_weblink(&folder_wl, item);
+                if item.is_dir() {
+                    dirs.push_back((child_wl, prefix.join(&name)));
+                } else if item.is_file() {
+                    let size = item.size.unwrap_or(0);
+                    let local_rel = unique_local(&prefix, &name, &mut seen);
+                    files.push(RemoteFile {
+                        remote_path: child_wl,
+                        local_rel,
+                        size,
+                        md5: None,
+                        sha256: None,
+                        mrcloud_hash: item.hash.clone(),
+                    });
+                    total_files += 1;
+                    total_bytes += size;
+                }
+            }
+            offset += page.items.len() as u32;
+            on_progress(total_files, total_bytes);
+            if offset >= page.total {
+                break;
             }
         }
     }
@@ -393,8 +532,15 @@ async fn stream_body(
 async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSlot) -> FileOutcome {
     let cfg = &engine.config;
     let opts = &rt.task.options;
-    let key = match &rt.task.source {
-        TaskSource::PublicLink { public_key, .. } => public_key.clone(),
+    // Провайдер определяем по исходной ссылке задачи.
+    let source = match &rt.task.source {
+        TaskSource::PublicLink { url, public_key } => match detect_public_link(url) {
+            Ok(s) => s,
+            // Старые задачи / ключ без ссылки — считаем ссылкой Яндекса.
+            Err(_) => PublicSource::Yandex {
+                key: public_key.clone(),
+            },
+        },
         _ => return FileOutcome::Failed("задача не является публичной ссылкой".into()),
     };
 
@@ -494,11 +640,17 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
         attempts += 1;
 
         // 1) Свежая ссылка перед каждой попыткой (href живёт ограниченно).
-        let href = match engine
-            .api
-            .public_download_href(&key, path_param(&slot.remote_path))
-            .await
-        {
+        let href_res = match &source {
+            PublicSource::Yandex { key } => {
+                engine
+                    .api
+                    .public_download_href(key, path_param(&slot.remote_path))
+                    .await
+            }
+            // Облако Mail.ru: `remote_path` — полный weblink файла.
+            PublicSource::MailRu { .. } => engine.mailru().file_url(&slot.remote_path).await,
+        };
+        let href = match href_res {
             Ok(h) => h,
             Err(e) => {
                 last_err = format!("ссылка на скачивание: {e}");

@@ -58,3 +58,10 @@
 ## 12. Финал
 - [x] (опц.) тонкий `yd-cli` — готово: `yd` (clap) через `ControlClient`: status/list/task/download/pause/resume/cancel/verify/remove/settings/connection; `yd --help` и понятная ошибка при закрытом приложении проверены.
 - [ ] Release-сборка `yadisk.exe` + `yadisk-mcp.exe`, иконка, README — готово когда бинари запускаются вне каталога сборки.
+
+## Облако Mail.ru — только скачивание (решение автора, 28.12.2026)
+- [x] Клиент публичного API v2 (`yd-api::mailru`): мета (`/api/v2/file?weblink=`), листинг папки (`/api/v2/folder?weblink=&offset=&limit=`), диспетчер хранилища (`/api/v2/dispatcher?api=2`), ссылка на файл `<weblink_get>/<weblink>` (UTF-8 percent-encoding); ошибки (`not_exists`/`invalid`) → `ApiError::Api` — готово (wiremock-тесты; формат проверен на живом сервисе 28.12.2026: листинг, скачивание, 301→206 Range, хэш).
+- [x] Распознавание ссылок: `detect_public_link` → `Yandex | MailRu` (cloud.mail.ru/public/… с вложенными путями и кириллицей, «голый» weblink) — готово (юнит-тесты).
+- [x] Хэш «mrCloud» в движке (`Hasher::MrCloud`, `HashAlgo::MrCloud`, `FileEntry.mrcloud_hash`): SHA1("mrCloud"+данные+размер), для <21 байт — hex с нулями до 20; проверка при скачивании и verify-only, докачка дохеширует префикс — готово (эталон `F76ACEA3…` и формула подтверждены на реальном файле Mail.ru).
+- [x] Обход и скачивание в движке (`scan_mailru`, выбор провайдера по URL задачи, ссылки через диспетчер на каждую попытку, Range-докачка, ретраи 503) — готово (5 интеграционных тестов на mock: дерево+пагинация+verify-only, одиночный файл, докачка с `.part` Range bytes=150000-, порча хэша + 503-ретраи, 404 без ретраев).
+- [x] Отказ от выгрузки на Mail.ru (решение автора): в плане не реализуем.

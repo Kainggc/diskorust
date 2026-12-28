@@ -34,7 +34,7 @@
 - Да, возможно: API Яндекс.Диска `PUT /v1/disk/resources/publish?path=...` (OAuth владельца) возвращает `Link` → `GET href` → у ресурса `public_url` (`https://yadi.sk/...`) и `public_key`; закрыть доступ — `PUT /v1/disk/resources/unpublish?path=...`. В этапе 10 — кнопка «Опубликовать» после загрузки и копирование ссылки.
 
 ### Облако Mail.ru (идея автора, 28.12.2026)
-- Пока только анализ: `docs/analysis-mailru-cloud.md` (публичное скачивание — реально; выгрузка — через неофициальный веб-API с cookie-сессией, хрупко). В план v1 не входит, решение за автором.
+- Решение автора (28.12.2026): **скачивание по публичной ссылке делаем, выгрузку не делаем.** Анализ — `docs/analysis-mailru-cloud.md`. Реализовано: `yd-api::mailru` (api v2: file/folder/dispatcher), `detect_public_link` (Яндекс | MailRu), хэш «mrCloud» (SHA1("mrCloud"+данные+размер); <21 байта — hex с нулями до 20 байт), `scan_mailru`, Range-докачка (проверено на живом сервисе: 206), ретраи. Ссылка: `https://cloud.mail.ru/public/<weblink>` или «голый» weblink.
 
 ### MCP
 - ИИ-агент взаимодействует с программой по MCP.

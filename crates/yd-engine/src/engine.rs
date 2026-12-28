@@ -20,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use yd_api::{extract_public_key, DiskClient};
+use yd_api::{DiskClient, MailRuClient, PublicSource, detect_public_link};
 use yd_core::{
     CoreError, CoreResult, FileEntry, FileStatus, HashAlgo, Store, Task, TaskId, TaskKind,
     TaskOptions, TaskSource, TaskStatus,
@@ -164,6 +164,8 @@ pub struct FileSlot {
     pub size: u64,
     pub md5: Option<String>,
     pub sha256: Option<String>,
+    /// Хэш «mrCloud» Облака Mail.ru.
+    pub mrcloud_hash: Option<String>,
     pub bytes_done: AtomicU64,
     pub status: AtomicU8,
     pub error: Mutex<Option<String>>,
@@ -178,19 +180,23 @@ impl FileSlot {
             size: e.size,
             md5: e.md5.clone(),
             sha256: e.sha256.clone(),
+            mrcloud_hash: e.mrcloud_hash.clone(),
             bytes_done: AtomicU64::new(e.bytes_done),
             status: AtomicU8::new(file_status_to_u8(force_status.unwrap_or(e.status))),
             error: Mutex::new(e.error.clone()),
         }
     }
 
-    /// Хэш для проверки: SHA-256 предпочтительно, MD5 — fallback.
+    /// Хэш для проверки: SHA-256 → MD5 → mrCloud (Mail.ru).
     pub fn best_hash(&self) -> Option<(HashAlgo, &str)> {
         if let Some(s) = self.sha256.as_deref() {
             return Some((HashAlgo::Sha256, s));
         }
         if let Some(s) = self.md5.as_deref() {
             return Some((HashAlgo::Md5, s));
+        }
+        if let Some(s) = self.mrcloud_hash.as_deref() {
+            return Some((HashAlgo::MrCloud, s));
         }
         None
     }
@@ -223,6 +229,7 @@ impl FileSlot {
             size: self.size,
             md5: self.md5.clone(),
             sha256: self.sha256.clone(),
+            mrcloud_hash: self.mrcloud_hash.clone(),
             status: self.status(),
             bytes_done: self.bytes_done.load(Ordering::Relaxed),
             error: self.error(),
@@ -405,17 +412,30 @@ pub struct Engine {
     pub(crate) config: EngineConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) api: DiskClient,
+    pub(crate) mailru: MailRuClient,
     tasks: RwLock<HashMap<TaskId, Arc<TaskRuntime>>>,
     events: broadcast::Sender<EngineEvent>,
 }
 
 impl Engine {
     pub fn new(store: Arc<Store>, api: DiskClient, config: EngineConfig) -> Self {
+        Self::with_clients(store, api, MailRuClient::new(), config)
+    }
+
+    /// Движок с явными клиентами (Облако Mail.ru — со своим базовым адресом,
+    /// например на мок-сервер в тестах).
+    pub fn with_clients(
+        store: Arc<Store>,
+        api: DiskClient,
+        mailru: MailRuClient,
+        config: EngineConfig,
+    ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
             config,
             store,
             api,
+            mailru,
             tasks: RwLock::new(HashMap::new()),
             events,
         }
@@ -427,6 +447,11 @@ impl Engine {
 
     pub fn api(&self) -> &DiskClient {
         &self.api
+    }
+
+    /// Клиент публичного API Облака Mail.ru.
+    pub fn mailru(&self) -> &MailRuClient {
+        &self.mailru
     }
 
     pub fn store(&self) -> &Arc<Store> {
@@ -489,8 +514,11 @@ impl Engine {
         dest_dir: std::path::PathBuf,
         mut options: TaskOptions,
     ) -> CoreResult<TaskId> {
-        let public_key = extract_public_key(url)
-            .map_err(|e| CoreError::InvalidInput(format!("ссылка не распознана: {e}")))?;
+        let public_key = match detect_public_link(url) {
+            Ok(PublicSource::Yandex { key }) => key,
+            Ok(PublicSource::MailRu { weblink }) => weblink,
+            Err(e) => return Err(CoreError::InvalidInput(format!("ссылка не распознана: {e}"))),
+        };
         if options.verify {
             options.verify = true;
         }
@@ -799,29 +827,34 @@ impl Engine {
         // Фаза 1: обход публичной ссылки (если список файлов ещё неизвестен).
         if rt.slots.get().is_none() {
             let _ = self.set_status(rt, TaskStatus::Scanning);
-            let public_key = match &rt.task_base().source {
-                TaskSource::PublicLink { public_key, .. } => public_key.clone(),
+            let (link_url, public_key) = match &rt.task_base().source {
+                TaskSource::PublicLink { url, public_key } => (url.clone(), public_key.clone()),
                 _ => return RunOutcome::Failed("задача не является публичной ссылкой".into()),
+            };
+            let source = match detect_public_link(&link_url) {
+                Ok(s) => s,
+                Err(_) => PublicSource::Yandex { key: public_key },
             };
             let preserve_root = rt.task_base().options.preserve_root_folder;
             let mut last_emit = Instant::now();
-            let scan = download::scan_public(
-                &self.api,
-                &public_key,
-                preserve_root,
-                &rt.cancel,
-                |files, bytes| {
-                    let _ = rt.total_files.store(files as u64, Ordering::Relaxed);
-                    let _ = rt.total_bytes.store(bytes, Ordering::Relaxed);
-                    if last_emit.elapsed() >= Duration::from_millis(500) {
-                        last_emit = Instant::now();
-                        self.emit(EngineEvent::TaskChanged {
-                            task_id: rt.task_id().to_string(),
-                        });
-                    }
-                },
-            )
-            .await;
+            let on_progress = |files: usize, bytes: u64| {
+                let _ = rt.total_files.store(files as u64, Ordering::Relaxed);
+                let _ = rt.total_bytes.store(bytes, Ordering::Relaxed);
+                if last_emit.elapsed() >= Duration::from_millis(500) {
+                    last_emit = Instant::now();
+                    self.emit(EngineEvent::TaskChanged {
+                        task_id: rt.task_id().to_string(),
+                    });
+                }
+            };
+            let scan = match &source {
+                PublicSource::Yandex { key } => {
+                    download::scan_public(&self.api, key, preserve_root, &rt.cancel, on_progress).await
+                }
+                PublicSource::MailRu { weblink } => {
+                    download::scan_mailru(&self.mailru, weblink, preserve_root, &rt.cancel, on_progress).await
+                }
+            };
 
             let remote = match scan {
                 Ok(download::ScanResult::Canceled) => return stop_outcome(rt),
@@ -846,6 +879,7 @@ impl Engine {
                     size: f.size,
                     md5: f.md5.clone(),
                     sha256: f.sha256.clone(),
+                    mrcloud_hash: f.mrcloud_hash.clone(),
                     status: FileStatus::Pending,
                     bytes_done: 0,
                     error: None,

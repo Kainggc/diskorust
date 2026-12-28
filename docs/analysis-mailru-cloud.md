@@ -1,5 +1,17 @@
 # Облако Mail.ru: анализ возможности скачивания и выгрузки
 
+> **Решение автора (28.12.2026): скачивание по публичной ссылке — делаем (уже реализовано в `yd-api::mailru` + `yd-engine`), выгрузку — не делаем.**
+
+## Проверено на живом сервисе (28.12.2026)
+
+- `GET https://cloud.mail.ru/api/v2/folder?weblink=example&limit=5&offset=0&api=2` → 200: `body.name`, `body.count.{folders,files}`, `body.list[]` (`name, type: file|folder, size, hash, weblink, mtime`). Weblink элемента иерархический: `<корень>/<путь>/<имя>`.
+- `GET .../api/v2/file?weblink=<weblink>&api=2` → 200 для файла (name/size/hash/weblink) и для папки (`type: folder`); для несуществующего — 404 `{"weblink":{"error":"not_exists"}}`; кривая ссылка — 400 `invalid`.
+- `weblink` в query нужно передавать в UTF-8 percent-encoding (кириллица работает: `%D0%9F...`); в URL-пути скачивания — тоже UTF-8 percent-encoding, `/` сохраняется.
+- `GET .../api/v2/dispatcher?api=2&email=<любой>&_=<ts>` → `body.weblink_get[0].url` (например `https://cloclo59.cloud.mail.ru/public/<token>/g/no`). Ссылка на файл: `<этот url>/<weblink>`. `tokens/download` теперь 403 (не нужен).
+- Скачивание: `GET <url>/<weblink>` → **301** на подписанный `clocloNN.datacloudmail.ru/public/get/...`, **Range поддерживается**: `206 Partial Content`, `Content-Range: bytes 100-199/86527`, `Accept-Ranges: bytes`. Полный файл 86527 байт скачан без ошибок.
+- Хэш «mrCloud» подтверждён: `SHA1("mrCloud" + содержимое + "86527")` совпал с `hash` из листинга (`D70465EB5132A86DFC5563C93F42A40C231D11BB`). Для файлов < 21 байта — содержимое, дополненное нулями до 20 байт, в hex.
+- Не проверено: лимиты/капчи при массовом скачивании, срок жизни weblink_get-URL, поведение при 429.
+
 Дата: 28.12.2026. Только анализ, кода нет.
 
 ## Коротко

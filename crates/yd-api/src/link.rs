@@ -48,6 +48,86 @@ pub fn extract_public_key(input: &str) -> Result<String, ApiError> {
     }
 }
 
+/// Куда указывает публичная ссылка.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PublicSource {
+    Yandex { key: String },
+    /// `weblink` Облака Mail.ru (например `1111/AbCdEfGhIj` или с вложенным путём).
+    MailRu { weblink: String },
+}
+
+/// Определить провайдера публичной ссылки: Яндекс.Диск или Облако Mail.ru.
+///
+/// Понимает ссылки `cloud.mail.ru/public/<weblink>` (в т.ч. с percent-encoding
+/// и вложенными путями), «голые» weblink вида `Ab12/Xy34/...`, а также все
+/// форматы Яндекс.Диска (см. [`extract_public_key`]).
+pub fn detect_public_link(input: &str) -> Result<PublicSource, ApiError> {
+    let s = input.trim();
+    if s.is_empty() {
+        return Err(ApiError::BadLink(input.to_string()));
+    }
+    if let Ok(url) = Url::parse(s) {
+        let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+        if host == "cloud.mail.ru" || host == "www.cloud.mail.ru" {
+            if let Some(pos) = url.path().find("/public/") {
+                let rest = url.path()[pos + "/public/".len()..].trim_matches('/');
+                if !rest.is_empty() {
+                    return Ok(PublicSource::MailRu {
+                        weblink: percent_decode(rest),
+                    });
+                }
+            }
+            return Err(ApiError::BadLink(s.to_string()));
+        }
+    }
+    match extract_public_key(s) {
+        Ok(key) => Ok(PublicSource::Yandex { key }),
+        Err(e) => {
+            if looks_like_mailru_weblink(s) {
+                Ok(PublicSource::MailRu {
+                    weblink: s.to_string(),
+                })
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(hex) = std::str::from_utf8(&b[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Голый weblink Mail.ru: `XXXX/YYYY[/...]` (первый сегмент 3–6 alnum).
+fn looks_like_mailru_weblink(s: &str) -> bool {
+    if s.contains(char::is_whitespace) || s.contains("://") {
+        return false;
+    }
+    let mut parts = s.split('/');
+    let (Some(a), Some(b)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    (3..=6).contains(&a.len())
+        && a.chars().all(|c| c.is_ascii_alphanumeric())
+        && !b.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,5 +163,50 @@ mod tests {
         assert!(extract_public_key("https://example.com/d/abc").is_err());
         assert!(extract_public_key("https://disk.yandex.ru/client/disk").is_err());
         assert!(extract_public_key("две ссылки вместе").is_err());
+    }
+
+    #[test]
+    fn detects_mailru_links() {
+        assert_eq!(
+            detect_public_link("https://cloud.mail.ru/public/1111/AbCdEfGhIj").unwrap(),
+            PublicSource::MailRu { weblink: "1111/AbCdEfGhIj".into() }
+        );
+        assert_eq!(
+            detect_public_link("https://cloud.mail.ru/public/1111/AbCdEfGhIj/").unwrap(),
+            PublicSource::MailRu { weblink: "1111/AbCdEfGhIj".into() }
+        );
+        // вложенный путь с кириллицей в percent-encoding
+        assert_eq!(
+            detect_public_link("https://cloud.mail.ru/public/1111/AbCdEfGhIj/%D0%9F%D0%97_2026.docx?x=1").unwrap(),
+            PublicSource::MailRu { weblink: "1111/AbCdEfGhIj/ПЗ_2026.docx".into() }
+        );
+        // «голый» weblink
+        assert_eq!(
+            detect_public_link("1111/AbCdEfGhIj").unwrap(),
+            PublicSource::MailRu { weblink: "1111/AbCdEfGhIj".into() }
+        );
+    }
+
+    #[test]
+    fn detects_yandex_links() {
+        assert_eq!(
+            detect_public_link("https://disk.yandex.ru/d/AbC123_xY").unwrap(),
+            PublicSource::Yandex { key: "AbC123_xY".into() }
+        );
+        assert_eq!(
+            detect_public_link("https://yadi.sk/i/AbC123_xY").unwrap(),
+            PublicSource::Yandex { key: "AbC123_xY".into() }
+        );
+        assert_eq!(
+            detect_public_link("AbC123_xYz9=").unwrap(),
+            PublicSource::Yandex { key: "AbC123_xYz9=".into() }
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_hosts() {
+        assert!(detect_public_link("https://example.com/public/abc").is_err());
+        assert!(detect_public_link("https://cloud.mail.ru/client/disk").is_err());
+        assert!(detect_public_link("").is_err());
     }
 }

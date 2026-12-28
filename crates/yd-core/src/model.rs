@@ -156,6 +156,9 @@ pub struct FileEntry {
     pub size: u64,
     pub md5: Option<String>,
     pub sha256: Option<String>,
+    /// Хэш «mrCloud» Облака Mail.ru (SHA1-производный, верхний регистр hex).
+    #[serde(default)]
+    pub mrcloud_hash: Option<String>,
     pub status: FileStatus,
     pub bytes_done: u64,
     pub error: Option<String>,
@@ -173,16 +176,21 @@ impl FileEntry {
 pub enum HashAlgo {
     Sha256,
     Md5,
+    /// Хэш «mrCloud» Облака Mail.ru: `SHA1("mrCloud" + данные + размер)`.
+    MrCloud,
 }
 
 impl FileEntry {
-    /// Какой хэш можно проверить: SHA-256 предпочтительно, MD5 — fallback.
+    /// Какой хэш можно проверить: SHA-256 → MD5 → mrCloud (Mail.ru).
     pub fn best_hash(&self) -> Option<(HashAlgo, &str)> {
         if let Some(s) = self.sha256.as_deref() {
             return Some((HashAlgo::Sha256, s));
         }
         if let Some(s) = self.md5.as_deref() {
             return Some((HashAlgo::Md5, s));
+        }
+        if let Some(s) = self.mrcloud_hash.as_deref() {
+            return Some((HashAlgo::MrCloud, s));
         }
         None
     }
@@ -228,6 +236,7 @@ mod tests {
             size: 1,
             md5: Some("m".into()),
             sha256: Some("s".into()),
+            mrcloud_hash: None,
             status: FileStatus::Pending,
             bytes_done: 0,
             error: None,
