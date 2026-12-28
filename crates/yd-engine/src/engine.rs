@@ -14,7 +14,7 @@ use crate::download;
 use crate::events::EngineEvent;
 use crate::verify;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
@@ -268,6 +268,8 @@ pub struct TaskRuntime {
     pub(crate) error: Mutex<Option<String>>,
     /// Название задачи (переименование без пересоздания рантайма).
     title: Mutex<Option<String>>,
+    /// Задачу удаляют из списка: в базу больше не пишем.
+    removed: AtomicBool,
     pub cancel: CancellationToken,
     stop_reason: AtomicU8,
     pub slots: OnceLock<Arc<Vec<FileSlot>>>,
@@ -286,6 +288,7 @@ impl TaskRuntime {
             done_bytes: AtomicU64::new(task.done_bytes),
             error: Mutex::new(task.error.clone()),
             title: Mutex::new(task.title.clone()),
+            removed: AtomicBool::new(false),
             cancel: CancellationToken::new(),
             stop_reason: AtomicU8::new(StopReason::None as u8),
             slots: OnceLock::new(),
@@ -342,6 +345,16 @@ impl TaskRuntime {
         self.stop_reason
             .store(StopReason::Canceled as u8, Ordering::Relaxed);
         self.cancel.cancel();
+    }
+
+    /// Задачу удаляют из списка: останавливаем воркеры и запрещаем запись в Store.
+    fn request_remove(&self) {
+        self.removed.store(true, Ordering::Relaxed);
+        self.request_cancel();
+    }
+
+    fn is_removed(&self) -> bool {
+        self.removed.load(Ordering::Relaxed)
     }
 
     fn stop_reason(&self) -> StopReason {
@@ -809,7 +822,18 @@ impl Engine {
             .unwrap_or_else(|e| e.into_inner())
             .remove(task_id);
         if let Some(rt) = rt {
-            rt.request_cancel();
+            rt.request_remove();
+        }
+        // Недокачанные `.part` этой задачи удаляем; готовые файлы на диске
+        // остаются — из списка убирается только задача.
+        if let Some(t) = self.store.get_task(task_id)? {
+            let files = self.store.list_files(task_id)?;
+            for f in files {
+                if f.status != FileStatus::Done {
+                    let target = t.dest_dir.join(&f.local_rel);
+                    let _ = std::fs::remove_file(verify::part_path(&target));
+                }
+            }
         }
         self.store.delete_task(task_id)?;
         self.emit(EngineEvent::TaskChanged {
@@ -1157,6 +1181,14 @@ impl Engine {
     }
 
     async fn finish(&self, rt: &Arc<TaskRuntime>, outcome: RunOutcome) {
+        if rt.is_removed() {
+            // Задачу удалили из списка — в базу ничего не пишем.
+            self.tasks
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(rt.task_id());
+            return;
+        }
         let (status, error) = match outcome {
             RunOutcome::Completed => (TaskStatus::Completed, None),
             RunOutcome::Failed(msg) => (TaskStatus::Failed, Some(msg)),
@@ -1229,6 +1261,9 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
         tokio::select! {
             _ = stop.cancelled() => break,
             _ = tick.tick() => {
+                if rt.is_removed() {
+                    break;
+                }
                 let now = Instant::now();
                 let done_bytes = rt.done_bytes.load(Ordering::Relaxed);
                 let dt = now.duration_since(last_t).as_secs_f64().max(0.001);
