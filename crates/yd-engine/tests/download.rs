@@ -1031,6 +1031,7 @@ async fn recover_on_startup_marks_active_paused_and_resumes_from_part() {
             md5: Some(md5),
             sha256: None,
             mrcloud_hash: None,
+            local_mtime_ms: None,
             status: FileStatus::Downloading,
             bytes_done: 90_000,
             error: None,

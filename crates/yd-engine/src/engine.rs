@@ -60,6 +60,9 @@ pub struct EngineConfig {
     pub retry_base_delay: Duration,
     /// Максимальная задержка между попытками.
     pub retry_max_delay: Duration,
+    /// Размер чанка докачки при выгрузке (файлы больше — режутся на части
+    /// с `Content-Range`); по умолчанию 16 МиБ.
+    pub upload_chunk_bytes: u64,
 }
 
 impl Default for EngineConfig {
@@ -71,6 +74,7 @@ impl Default for EngineConfig {
             retries: 5,
             retry_base_delay: Duration::from_millis(1500),
             retry_max_delay: Duration::from_secs(30),
+            upload_chunk_bytes: 16 * 1024 * 1024,
         }
     }
 }
@@ -174,6 +178,8 @@ pub struct FileSlot {
     pub sha256: Option<String>,
     /// Хэш «mrCloud» Облака Mail.ru.
     pub mrcloud_hash: Option<String>,
+    /// Время изменения локального файла на момент обхода (мс Unix).
+    pub local_mtime_ms: Option<u64>,
     pub bytes_done: AtomicU64,
     pub status: AtomicU8,
     pub error: Mutex<Option<String>>,
@@ -189,6 +195,7 @@ impl FileSlot {
             md5: e.md5.clone(),
             sha256: e.sha256.clone(),
             mrcloud_hash: e.mrcloud_hash.clone(),
+            local_mtime_ms: e.local_mtime_ms,
             bytes_done: AtomicU64::new(e.bytes_done),
             status: AtomicU8::new(file_status_to_u8(force_status.unwrap_or(e.status))),
             error: Mutex::new(e.error.clone()),
@@ -238,6 +245,7 @@ impl FileSlot {
             md5: self.md5.clone(),
             sha256: self.sha256.clone(),
             mrcloud_hash: self.mrcloud_hash.clone(),
+            local_mtime_ms: self.local_mtime_ms,
             status: self.status(),
             bytes_done: self.bytes_done.load(Ordering::Relaxed),
             error: self.error(),
@@ -1509,6 +1517,7 @@ impl Engine {
                     md5: f.md5.clone(),
                     sha256: f.sha256.clone(),
                     mrcloud_hash: f.mrcloud_hash.clone(),
+                    local_mtime_ms: None,
                     status: FileStatus::Pending,
                     bytes_done: 0,
                     error: None,
@@ -1698,6 +1707,7 @@ impl Engine {
                     md5: None,
                     sha256: None,
                     mrcloud_hash: None,
+                    local_mtime_ms: f.mtime_ms,
                     status: FileStatus::Pending,
                     bytes_done: 0,
                     error: None,

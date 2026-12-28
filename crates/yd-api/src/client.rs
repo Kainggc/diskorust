@@ -255,23 +255,60 @@ impl DiskClient {
         Self::parse(resp).await
     }
 
-    /// Загрузить файл на свой диск по upload-href (тело — поток байт).
+    /// Загрузить файл целиком по upload-href (тело — поток байт).
     /// `size` уходит как `Content-Length`; не-2xx → `ApiError::Api`.
     pub async fn upload_put(&self, href: &str, size: u64, body: reqwest::Body) -> ApiResult<()> {
-        let resp = self
+        self.upload_put_chunk(href, 0, size, size, false, body)
+            .await
+            .map(|_| ())
+    }
+
+    /// Загрузить часть файла по upload-href. `ranged=true` добавляет заголовок
+    /// `Content-Range: bytes <offset>-<end>/<total>` (докачка чанками).
+    /// Возвращает HTTP-код успешного ответа (`200`/`201`/`202`), чтобы
+    /// вызывающий различал «файл создан» и `202 Accepted` (ещё не перенесён).
+    pub async fn upload_put_chunk(
+        &self,
+        href: &str,
+        offset: u64,
+        len: u64,
+        total: u64,
+        ranged: bool,
+        body: reqwest::Body,
+    ) -> ApiResult<u16> {
+        let mut rb = self
             .http
             .put(href)
-            .header(reqwest::header::CONTENT_LENGTH, size)
-            .body(body)
-            .send()
-            .await?;
+            .header(reqwest::header::CONTENT_LENGTH, len);
+        if ranged {
+            let end = offset.saturating_add(len.max(1)) - 1;
+            rb = rb.header(
+                reqwest::header::CONTENT_RANGE,
+                format!("bytes {offset}-{end}/{total}"),
+            );
+        }
+        let resp = rb.body(body).send().await?;
         let status = resp.status();
         if status.is_success() {
-            return Ok(());
+            return Ok(status.as_u16());
         }
         let retry_after = Self::retry_after_secs(&resp);
         let bytes = resp.bytes().await?;
         Err(Self::error_from_body(status.as_u16(), &bytes, retry_after))
+    }
+
+    /// Метаданные файла на своём Диске для проверки выгрузки: размер и md5
+    /// (`GET /v1/disk/resources?path=…&fields=size,md5`).
+    pub async fn resource_size_md5(&self, path: &str) -> ApiResult<PublicMeta> {
+        let resp = self
+            .auth(
+                self.http
+                    .get(self.url("/v1/disk/resources"))
+                    .query(&[("path", path), ("fields", "size,md5")]),
+            )
+            .send()
+            .await?;
+        Self::parse(resp).await
     }
 
     /// Опубликовать ресурс на своём диске (открыть публичный доступ).
@@ -495,6 +532,27 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.status(), Some(409));
         assert!(err.to_string().contains("DiskPathExistsError"));
+    }
+
+    #[tokio::test]
+    async fn upload_put_chunk_sends_content_range_and_returns_202() {
+        let server = MockServer::start().await;
+        Mock::given(method("PUT"))
+            .and(path("/up/range"))
+            .and(wiremock::matchers::header("content-range", "bytes 5-9/20"))
+            .and(wiremock::matchers::header("content-length", "5"))
+            .respond_with(ResponseTemplate::new(202))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = DiskClient::with_base(server.uri(), None);
+        let href = format!("{}/up/range", server.uri());
+        let code = client
+            .upload_put_chunk(&href, 5, 5, 20, true, reqwest::Body::from("world"))
+            .await
+            .unwrap();
+        assert_eq!(code, 202);
     }
 
     #[tokio::test]

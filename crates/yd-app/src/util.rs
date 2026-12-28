@@ -320,6 +320,7 @@ mod tests {
             md5: None,
             sha256: None,
             mrcloud_hash: None,
+            local_mtime_ms: None,
             status: FileStatus::Pending,
             bytes_done: 0,
             error: None,

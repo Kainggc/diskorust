@@ -106,7 +106,7 @@ async fn m_disk(State(_st): State<MockState>, headers: HeaderMap) -> Response {
 }
 
 async fn m_remote(
-    State(_st): State<MockState>,
+    State(st): State<MockState>,
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
@@ -114,6 +114,24 @@ async fn m_remote(
         return (StatusCode::UNAUTHORIZED, "no").into_response();
     }
     let path = q.get("path").cloned().unwrap_or_else(|| "/".to_string());
+    if q.get("fields").map(|s| s == "size,md5").unwrap_or(false) {
+        // Проверка результата выгрузки: размер и md5 загруженного файла.
+        let m = st.uploaded.lock().unwrap();
+        if let Some(data) = m.get(&path) {
+            let mut h = Md5::new();
+            h.update(data);
+            return axum::Json(serde_json::json!({
+                "size": data.len(),
+                "md5": hex::encode(h.finalize())
+            }))
+            .into_response();
+        }
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({"error": "DiskNotFoundError", "description": "нет"})),
+        )
+            .into_response();
+    }
     if q.contains_key("fields") {
         // Запрос публичных атрибутов ресурса (public_key/public_url).
         let key = format!("PUB{}", path.len());

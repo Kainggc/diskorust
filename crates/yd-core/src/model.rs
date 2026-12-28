@@ -176,6 +176,10 @@ pub struct FileEntry {
     /// Хэш «mrCloud» Облака Mail.ru (SHA1-производный, верхний регистр hex).
     #[serde(default)]
     pub mrcloud_hash: Option<String>,
+    /// Время изменения локального файла на момент обхода (мс Unix) — для
+    /// выгрузки: перед отправкой сверяем, что файл не изменился.
+    #[serde(default)]
+    pub local_mtime_ms: Option<u64>,
     pub status: FileStatus,
     pub bytes_done: u64,
     pub error: Option<String>,
@@ -257,6 +261,7 @@ mod tests {
             md5: Some("m".into()),
             sha256: Some("s".into()),
             mrcloud_hash: None,
+            local_mtime_ms: None,
             status: FileStatus::Pending,
             bytes_done: 0,
             error: None,
