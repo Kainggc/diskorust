@@ -165,6 +165,14 @@ async fn h_create_upload(
     Ok((StatusCode::ACCEPTED, Json(TaskAccepted { task_id })))
 }
 
+async fn h_device_start(State(st): State<ApiState>) -> Result<Json<DeviceState>, ApiErr> {
+    Ok(Json(st.svc.device_start().await?))
+}
+
+async fn h_device_status(State(st): State<ApiState>) -> Result<Json<DeviceState>, ApiErr> {
+    Ok(Json(st.svc.device_state()))
+}
+
 async fn h_publish(
     State(st): State<ApiState>,
     AxPath(id): AxPath<String>,
@@ -304,6 +312,7 @@ fn router(st: ApiState) -> Router {
         .route("/api/v1/connection", get(h_connection))
         .route("/api/v1/account", get(h_account).delete(h_logout))
         .route("/api/v1/account/token", post(h_set_token))
+        .route("/api/v1/account/device", post(h_device_start).get(h_device_status))
         .route("/api/v1/remote", get(h_remote))
         .with_state(st)
         .layer(middleware::from_fn_with_state(auth_state, require_auth))

@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 
 pub const AUTHORIZE_URL: &str = "https://oauth.yandex.ru/authorize";
 pub const TOKEN_URL: &str = "https://oauth.yandex.ru/token";
+/// Device flow: запрос кодов подтверждения и страница ввода кода.
+pub const DEVICE_CODE_URL: &str = "https://oauth.yandex.ru/device/code";
+pub const DEVICE_VERIFICATION_URL: &str = "https://oauth.yandex.ru/device";
 
 /// Данные приложения OAuth, которые вводит/хранит пользователь.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,6 +58,152 @@ pub struct OAuthToken {
     pub expires_in: Option<u64>,
 }
 
+/// Ответ `POST /device/code`: коды для устройства и пользователя.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeviceCode {
+    pub device_code: String,
+    pub user_code: String,
+    #[serde(default)]
+    pub verification_url: Option<String>,
+    #[serde(default = "default_interval")]
+    pub interval: u64,
+    #[serde(default)]
+    pub expires_in: Option<u64>,
+}
+
+fn default_interval() -> u64 {
+    5
+}
+
+impl DeviceCode {
+    /// Адрес страницы, где пользователь вводит код.
+    pub fn verify_url(&self) -> String {
+        self.verification_url
+            .clone()
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| DEVICE_VERIFICATION_URL.to_string())
+    }
+}
+
+/// Результат опроса токена по device flow.
+#[derive(Clone, Debug)]
+pub enum TokenPoll {
+    /// Пользователь ещё не ввёл код/не подтвердил (`authorization_pending`).
+    Pending,
+    Token(OAuthToken),
+}
+
+/// Клиент Яндекс OAuth для device flow (ввод кода на странице Яндекса).
+#[derive(Clone)]
+pub struct OAuthClient {
+    http: reqwest::Client,
+    base: String,
+}
+
+impl OAuthClient {
+    pub fn new(http: reqwest::Client) -> Self {
+        Self {
+            http,
+            base: "https://oauth.yandex.ru".to_string(),
+        }
+    }
+
+    /// Для тестов/мок-сервера: произвольный базовый адрес OAuth.
+    pub fn with_base(http: reqwest::Client, base: impl Into<String>) -> Self {
+        Self {
+            http,
+            base: base.into().trim_end_matches('/').to_string(),
+        }
+    }
+
+    fn err_from(status: u16, body: &str) -> String {
+        #[derive(Deserialize)]
+        struct ErrBody {
+            error: Option<String>,
+            error_description: Option<String>,
+        }
+        match serde_json::from_str::<ErrBody>(body) {
+            Ok(e) => {
+                let code = e.error.unwrap_or_else(|| format!("HTTP {status}"));
+                match e.error_description {
+                    Some(d) if !d.is_empty() => format!("{code}: {d}"),
+                    _ => code,
+                }
+            }
+            Err(_) => format!("HTTP {status}: {body}"),
+        }
+    }
+
+    /// Запросить коды подтверждения (device_code + user_code).
+    pub async fn request_device_code(
+        &self,
+        app: &OAuthApp,
+        device_id: Option<&str>,
+        device_name: Option<&str>,
+    ) -> Result<DeviceCode, String> {
+        let mut form: Vec<(String, String)> = vec![("client_id".into(), app.client_id.clone())];
+        if let Some(d) = device_id {
+            form.push(("device_id".into(), d.to_string()));
+        }
+        if let Some(n) = device_name {
+            form.push(("device_name".into(), n.to_string()));
+        }
+        let resp = self
+            .http
+            .post(format!("{}/device/code", self.base))
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| format!("сеть: {e}"))?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if status.is_success() {
+            serde_json::from_str::<DeviceCode>(&body)
+                .map_err(|e| format!("разбор ответа: {e}; {body}"))
+        } else {
+            Err(Self::err_from(status.as_u16(), &body))
+        }
+    }
+
+    /// Один запрос токена по `device_code` (`grant_type=device_code`).
+    pub async fn poll_token(
+        &self,
+        app: &OAuthApp,
+        device_code: &str,
+    ) -> Result<TokenPoll, String> {
+        let mut form: Vec<(&str, String)> = vec![
+            ("grant_type", "device_code".to_string()),
+            ("code", device_code.to_string()),
+            ("client_id", app.client_id.clone()),
+        ];
+        if let Some(s) = app.client_secret.as_deref() {
+            if !s.is_empty() {
+                form.push(("client_secret", s.to_string()));
+            }
+        }
+        let resp = self
+            .http
+            .post(format!("{}/token", self.base))
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| format!("сеть: {e}"))?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if status.is_success() {
+            let tok: OAuthToken = serde_json::from_str(&body)
+                .map_err(|e| format!("разбор токена: {e}; {body}"))?;
+            return Ok(TokenPoll::Token(tok));
+        }
+        let err = Self::err_from(status.as_u16(), &body);
+        if err.contains("authorization_pending") {
+            Ok(TokenPoll::Pending)
+        } else {
+            Err(err)
+        }
+    }
+}
+
 fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -71,6 +220,64 @@ fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn device_flow_request_and_poll() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/device/code"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "device_code": "dev123",
+                "user_code": "h5nbcr6c",
+                "verification_url": "https://oauth.yandex.ru/device",
+                "interval": 5,
+                "expires_in": 300
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": "authorization_pending",
+                "error_description": "пользователь ещё не ввёл код"
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "AQAAA_token",
+                "token_type": "bearer",
+                "expires_in": 31536000
+            })))
+            .mount(&server)
+            .await;
+
+        let oc = OAuthClient::with_base(reqwest::Client::new(), server.uri());
+        let app = OAuthApp {
+            client_id: "cid".into(),
+            client_secret: Some("sec".into()),
+        };
+        let dc = oc
+            .request_device_code(&app, Some("device-1"), Some("Yadirust"))
+            .await
+            .unwrap();
+        assert_eq!(dc.user_code, "h5nbcr6c");
+        assert_eq!(dc.device_code, "dev123");
+        assert_eq!(dc.verify_url(), "https://oauth.yandex.ru/device");
+        let first = oc.poll_token(&app, "dev123").await.unwrap();
+        assert!(matches!(first, TokenPoll::Pending));
+        let second = oc.poll_token(&app, "dev123").await.unwrap();
+        match second {
+            TokenPoll::Token(t) => assert_eq!(t.access_token, "AQAAA_token"),
+            TokenPoll::Pending => panic!("ожидали токен"),
+        }
+    }
 
     #[test]
     fn authorize_url_encoded() {

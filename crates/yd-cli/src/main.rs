@@ -73,13 +73,19 @@ enum Cmd {
         /// Единицы размеров файлов: gb или mb.
         #[arg(long, value_parser = ["gb", "mb"])]
         files_format: Option<String>,
+        /// ClientID приложения Яндекс OAuth (для входа по коду).
+        #[arg(long)]
+        oauth_client_id: Option<String>,
+        /// Секрет приложения Яндекс OAuth (если включён).
+        #[arg(long)]
+        oauth_client_secret: Option<String>,
     },
     /// Подключение к Яндекс.Диску: из какой страны и через какой IP виден трафик (VPN или напрямую).
     Connection,
     /// Аккаунт Яндекс.Диска: подключён ли, логин, занято/всего.
     Account,
-    /// Подключить аккаунт по OAuth-токену (хранится в диспетчере учётных данных Windows).
-    Login { token: String },
+    /// Подключить аккаунт: с токеном — сразу, без него — вход по коду на странице Яндекса.
+    Login { token: Option<String> },
     /// Отключить аккаунт (удалить сохранённый токен).
     Logout,
     /// Содержимое папки на своём Диске.
@@ -249,11 +255,15 @@ async fn main() -> Result<()> {
             concurrency,
             total_format,
             files_format,
+            oauth_client_id,
+            oauth_client_secret,
         } => {
             if default_dest.is_none()
                 && concurrency.is_none()
                 && total_format.is_none()
                 && files_format.is_none()
+                && oauth_client_id.is_none()
+                && oauth_client_secret.is_none()
             {
                 let s = client.get_settings().await?;
                 println!("одновременных загрузок: {}", s.settings.concurrency);
@@ -264,6 +274,14 @@ async fn main() -> Result<()> {
                 println!("папка по умолчанию: {}", s.default_dest_dir.display());
                 println!("единицы общего счётчика: {}", s.settings.total_format.label());
                 println!("единицы размеров файлов: {}", s.settings.files_format.label());
+                println!(
+                    "OAuth ClientID для входа по коду: {}",
+                    if s.settings.oauth_client_id.is_some() { "задан" } else { "не задан" }
+                );
+                println!(
+                    "OAuth секрет: {}",
+                    if s.settings.oauth_client_secret.is_some() { "задан" } else { "не задан" }
+                );
             } else {
                 let parse_fmt = |v: &Option<String>| -> Result<Option<ByteFormat>, String> {
                     match v.as_deref() {
@@ -281,6 +299,8 @@ async fn main() -> Result<()> {
                         concurrency,
                         total_format,
                         files_format,
+                        oauth_client_id,
+                        oauth_client_secret,
                         ..Default::default()
                     })
                     .await?;
@@ -329,21 +349,57 @@ async fn main() -> Result<()> {
                 println!("Аккаунт не подключён. Подключить: yd login <OAuth-токен>");
             }
         }
-        Cmd::Login { token } => match client.set_token(&token).await {
-            Ok(acc) => {
-                let login = acc
-                    .account
-                    .as_ref()
-                    .and_then(|i| i.user.as_ref())
-                    .and_then(|u| u.login.clone().or_else(|| u.display_name.clone()))
-                    .unwrap_or_else(|| "аккаунт".into());
-                println!("Аккаунт подключён: {login}");
+        Cmd::Login { token } => {
+            if let Some(token) = token {
+                match client.set_token(&token).await {
+                    Ok(acc) => {
+                        let login = acc
+                            .account
+                            .as_ref()
+                            .and_then(|i| i.user.as_ref())
+                            .and_then(|u| u.login.clone().or_else(|| u.display_name.clone()))
+                            .unwrap_or_else(|| "аккаунт".into());
+                        println!("Аккаунт подключён: {login}");
+                    }
+                    Err(e) => {
+                        eprintln!("Токен не принят: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            } else {
+                // Вход по коду (device flow): показываем код и ждём подтверждения.
+                let st = client.device_start().await?;
+                println!(
+                    "Откройте {} и введите код: {}",
+                    st.verification_url.as_deref().unwrap_or("https://oauth.yandex.ru/device"),
+                    st.user_code.as_deref().unwrap_or("—")
+                );
+                if let Some(m) = &st.message {
+                    println!("{m}");
+                }
+                let t0 = std::time::Instant::now();
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let s = client.device_status().await?;
+                    match s.state.as_str() {
+                        "done" => {
+                            println!("{}", s.message.unwrap_or_else(|| "Аккаунт подключён.".into()));
+                            break;
+                        }
+                        "error" => {
+                            eprintln!("Ошибка: {}", s.message.unwrap_or_else(|| "вход не удался".into()));
+                            std::process::exit(1);
+                        }
+                        _ => {
+                            if t0.elapsed().as_secs() > 330 {
+                                eprintln!("Ошибка: код устарел, попробуйте ещё раз.");
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                }
             }
-            Err(e) => {
-                eprintln!("Токен не принят: {e}");
-                std::process::exit(1);
-            }
-        },
+        }
         Cmd::Logout => {
             client.logout().await?;
             println!("Аккаунт отключён, токен удалён из Windows.");

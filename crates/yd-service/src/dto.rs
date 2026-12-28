@@ -43,6 +43,32 @@ pub struct PublicLink {
     pub public_key: Option<String>,
 }
 
+/// Состояние входа по коду (device flow) для `POST/GET /api/v1/account/device`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeviceState {
+    /// `idle` | `pending` | `done` | `error`.
+    pub state: String,
+    /// Код, который пользователь вводит на странице Яндекса.
+    #[serde(default)]
+    pub user_code: Option<String>,
+    /// Страница ввода кода (`https://oauth.yandex.ru/device`).
+    #[serde(default)]
+    pub verification_url: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+impl Default for DeviceState {
+    fn default() -> Self {
+        Self {
+            state: "idle".to_string(),
+            user_code: None,
+            verification_url: None,
+            message: None,
+        }
+    }
+}
+
 /// Ответ `POST /api/v1/tasks/{id}/publish`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PublishResponse {
@@ -71,6 +97,12 @@ pub struct SettingsPatch {
     pub files_format: Option<ByteFormat>,
     #[serde(default)]
     pub log_open: Option<bool>,
+    /// ClientID приложения Яндекс OAuth (device flow); пустая строка — очистить.
+    #[serde(default)]
+    pub oauth_client_id: Option<String>,
+    /// Секрет приложения Яндекс OAuth (device flow); пустая строка — очистить.
+    #[serde(default)]
+    pub oauth_client_secret: Option<String>,
 }
 
 /// Тело `PATCH /api/v1/tasks/{id}/title`: новое название задачи (`null` или

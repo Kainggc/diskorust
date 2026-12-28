@@ -22,3 +22,4 @@ pub use mailru::{
 };
 pub use models::{DiskInfo, Link, PublicMeta, ResourceList, User};
 pub use netcheck::ConnectionInfo;
+pub use oauth::{DeviceCode, OAuthApp, OAuthClient, OAuthToken, TokenPoll};

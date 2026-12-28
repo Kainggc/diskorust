@@ -65,7 +65,7 @@ impl DiskClient {
     }
 
     /// Внутренний HTTP-клиент (для гео-проверки подключения в `netcheck`).
-    pub(crate) fn http_client(&self) -> &reqwest::Client {
+    pub fn http_client(&self) -> &reqwest::Client {
         &self.http
     }
 

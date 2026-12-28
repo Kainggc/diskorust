@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — вход по коду (device flow): API, сервис, CLI (сессия 8, доп. 35)
+- `yd-api::oauth`: `OAuthClient::request_device_code` (`POST /device/code` → `DeviceCode {device_code,user_code,verification_url,interval,expires_in}`), `poll_token` (`POST /token`, `grant_type=device_code`, `Authorization`/`client_secret` — если задан; `authorization_pending` → `TokenPoll::Pending`); wiremock-тест `device_flow_request_and_poll`; в workspace добавлена фича reqwest `form`.
+- Настройки: `oauth_client_id`, `oauth_client_secret`, `oauth_device_id` (AppSettings + SettingsPatch; пустая строка очищает). `AppService::device_start`/`device_state`: запрос кодов, фоновая проверка каждые `interval` сек (до `expires_in`), при токене — `set_token` (диспетчер учётных данных Windows) и состояние `done`; `POST/GET /api/v1/account/device`; `ControlClient::device_start/device_status`.
+- CLI: `yd login` без аргумента — вход по коду (печатает ссылку и код, ждёт подтверждения); `yd login <токен>` — как раньше; `yd settings --oauth-client-id <id> [--oauth-client-secret <секрет>]`.
+- Осталось: GUI-блок в «Настройках» (по макету) и живая проверка с ClientID/секретом приложения автора `OAuth-приложение`.
+
 ## 28.12.2026 — этап 10: публичная ссылка в GUI + живая проверка (сессия 8, доп. 34)
 - GUI (деталь завершённой задачи выгрузки): кнопка «Получить ссылку» → `AppService::publish_task` в фоне (`publish_slot`), ссылка копируется в буфер, пишется в журнал, показывается строкой (клик — открыть в браузере, ПКМ — скопировать); кнопка «Снять с публикации» (`unpublish_slot`) → «Публичный доступ закрыт». Пока задачи нет ссылок — подсказка.
 - Живая проверка: `yd upload publ_probe.txt --dest /Yadirust-test` → «готово» → `yd publish` → `/Yadirust-test/publ_probe.txt	https://yadi.sk/i/ZzYyXxWwVvUuTt` → `yd unpublish` → «Публичный доступ закрыт»; после снятия `cloud-api …/public/resources?public_key=…` → 404 (доступ закрыт). Тестовая задача удалена; публикация временная (снята). GUI пересобран (PID 59436).

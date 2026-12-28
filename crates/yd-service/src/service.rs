@@ -27,6 +27,8 @@ pub struct AppService {
     settings: RwLock<AppSettings>,
     /// Сохранять ли токен в диспетчер учётных данных (в тестах — нет).
     persist_token: bool,
+    /// Состояние входа по коду (device flow).
+    device: Arc<RwLock<DeviceState>>,
 }
 
 impl AppService {
@@ -76,6 +78,7 @@ impl AppService {
             api,
             settings: RwLock::new(settings),
             persist_token,
+            device: Arc::new(RwLock::new(DeviceState::default())),
         }))
     }
 
@@ -138,6 +141,14 @@ impl AppService {
         }
         if let Some(v) = patch.log_open {
             cur.log_open = v;
+        }
+        if let Some(v) = &patch.oauth_client_id {
+            let v = v.trim();
+            cur.oauth_client_id = if v.is_empty() { None } else { Some(v.to_string()) };
+        }
+        if let Some(v) = &patch.oauth_client_secret {
+            let v = v.trim();
+            cur.oauth_client_secret = if v.is_empty() { None } else { Some(v.to_string()) };
         }
         if let Some(d) = &patch.default_dest_dir {
             if d.as_os_str().is_empty() {
@@ -352,6 +363,118 @@ impl AppService {
         if self.persist_token {
             crate::account::delete_token();
         }
+    }
+
+    // ---------- Вход по коду (device flow) ----------
+
+    fn oauth_app(&self) -> CoreResult<yd_api::OAuthApp> {
+        let s = self.settings();
+        let cid = s.oauth_client_id.clone().unwrap_or_default().trim().to_string();
+        if cid.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "не задан ClientID приложения Яндекс OAuth: укажите oauth_client_id в настройках".into(),
+            ));
+        }
+        Ok(yd_api::OAuthApp {
+            client_id: cid,
+            client_secret: s
+                .oauth_client_secret
+                .clone()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
+        })
+    }
+
+    /// Текущее состояние входа по коду.
+    pub fn device_state(&self) -> DeviceState {
+        self.device.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Начать вход по коду: запросить у Яндекса `user_code`, показать его
+    /// пользователю и в фоне опрашивать токен (`device_flow`).
+    pub async fn device_start(self: &Arc<Self>) -> CoreResult<DeviceState> {
+        let app = self.oauth_app()?;
+        let oc = yd_api::OAuthClient::new(self.api.http_client().clone());
+        // Один раз генерируем device_id и сохраняем в настройках.
+        let device_id = {
+            let cur = self.settings();
+            match cur.oauth_device_id.clone().filter(|v| v.len() >= 6) {
+                Some(id) => id,
+                None => {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let mut w = self.settings.write().expect("settings lock");
+                    w.oauth_device_id = Some(id.clone());
+                    let json = serde_json::to_string(&*w)?;
+                    self.store.set_setting(SETTINGS_KEY, &json)?;
+                    id
+                }
+            }
+        };
+        let dc = oc
+            .request_device_code(&app, Some(&device_id), Some("Yadirust"))
+            .await
+            .map_err(CoreError::Api)?;
+        let state = DeviceState {
+            state: "pending".to_string(),
+            user_code: Some(dc.user_code.clone()),
+            verification_url: Some(dc.verify_url()),
+            message: Some(
+                "Введите код на странице Яндекса и нажмите «Разрешить» — аккаунт подключится сам."
+                    .to_string(),
+            ),
+        };
+        *self.device.write().unwrap_or_else(|e| e.into_inner()) = state.clone();
+
+        let svc = self.clone();
+        let device_code = dc.device_code.clone();
+        let interval = dc.interval.max(1);
+        let expires = dc.expires_in.unwrap_or(300).max(30);
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+                if started.elapsed().as_secs() >= expires {
+                    *svc.device.write().unwrap_or_else(|e| e.into_inner()) = DeviceState {
+                        state: "error".to_string(),
+                        message: Some("Код устарел — нажмите «Подключить аккаунт» ещё раз.".into()),
+                        ..Default::default()
+                    };
+                    return;
+                }
+                let Some(app) = svc.oauth_app().ok() else {
+                    return;
+                };
+                let oc = yd_api::OAuthClient::new(svc.api.http_client().clone());
+                match oc.poll_token(&app, &device_code).await {
+                    Ok(yd_api::TokenPoll::Pending) => continue,
+                    Ok(yd_api::TokenPoll::Token(tok)) => {
+                        let res = svc.set_token(&tok.access_token).await;
+                        *svc.device.write().unwrap_or_else(|e| e.into_inner()) = match res {
+                            Ok(info) => DeviceState {
+                                state: "done".to_string(),
+                                message: Some(format!("Аккаунт подключён: {}", info.user.as_ref().and_then(|u| u.login.clone().or_else(|| u.display_name.clone())).unwrap_or_else(|| "аккаунт".into()))),
+                                ..Default::default()
+                            },
+                            Err(e) => DeviceState {
+                                state: "error".to_string(),
+                                message: Some(format!("токен получен, но Яндекс его не принял: {e}")),
+                                ..Default::default()
+                            },
+                        };
+                        return;
+                    }
+                    Err(e) => {
+                        *svc.device.write().unwrap_or_else(|e| e.into_inner()) = DeviceState {
+                            state: "error".to_string(),
+                            message: Some(e),
+                            ..Default::default()
+                        };
+                        return;
+                    }
+                }
+            }
+        });
+        Ok(state)
     }
 
     /// Список папки на своём Диске.

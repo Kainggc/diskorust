@@ -202,6 +202,24 @@ impl ControlClient {
     }
 
     /// Отключить аккаунт (удалить токен).
+    /// Начать вход по коду (device flow).
+    pub async fn device_start(&self) -> Result<DeviceState, ControlError> {
+        let resp = self
+            .req(reqwest::Method::POST, "/api/v1/account/device")
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Текущее состояние входа по коду.
+    pub async fn device_status(&self) -> Result<DeviceState, ControlError> {
+        let resp = self
+            .req(reqwest::Method::GET, "/api/v1/account/device")
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
     pub async fn logout(&self) -> Result<AccountResponse, ControlError> {
         let resp = self.req(reqwest::Method::DELETE, "/api/v1/account").send().await?;
         Self::parse(resp).await

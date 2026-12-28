@@ -187,6 +187,15 @@ pub struct AppSettings {
     /// запоминается между запусками).
     #[serde(default)]
     pub log_open: bool,
+    /// ClientID приложения Яндекс OAuth (для входа по коду — device flow).
+    #[serde(default)]
+    pub oauth_client_id: Option<String>,
+    /// Секрет приложения Яндекс OAuth (если включён в кабинете OAuth).
+    #[serde(default)]
+    pub oauth_client_secret: Option<String>,
+    /// Идентификатор устройства для device flow (генерируется один раз).
+    #[serde(default)]
+    pub oauth_device_id: Option<String>,
 }
 
 pub const DEFAULT_CONCURRENCY: usize = 16;
@@ -203,6 +212,9 @@ impl Default for AppSettings {
             total_format: default_total_format(),
             files_format: default_files_format(),
             log_open: false,
+            oauth_client_id: None,
+            oauth_client_secret: None,
+            oauth_device_id: None,
         }
     }
 }
