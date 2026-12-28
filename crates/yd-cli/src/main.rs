@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use yd_core::{AppPaths, TaskStatus};
 use yd_core::ByteFormat;
-use yd_service::{ControlClient, CreateDownloadRequest, SettingsPatch};
+use yd_service::{ControlClient, CreateDownloadRequest, CreateUploadRequest, SettingsPatch};
 
 #[derive(Parser, Debug)]
 #[command(name = "yd", version, about = "CLI для Yadirust (через запущенное приложение)")]
@@ -92,11 +92,16 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         offset: u32,
     },
-    /// Выгрузить локальные пути на свой Диск (пока не реализовано).
+    /// Выгрузить локальные файлы/папки на свой Диск (нужен OAuth-токен).
     Upload {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
-        dest_dir: String,
+        /// Папка на Диске (по умолчанию «/»).
+        #[arg(long, default_value = "/")]
+        dest: String,
+        /// Перезаписывать существующие файлы на Диске.
+        #[arg(long)]
+        overwrite: bool,
     },
 }
 
@@ -356,8 +361,23 @@ async fn main() -> Result<()> {
                 None => println!("Путь: {path} (не папка)"),
             }
         }
-        Cmd::Upload { .. } => {
-            anyhow::bail!("выгрузка на Диск в CLI пока не реализована (идёт этап 10; используйте GUI)");
+        Cmd::Upload { paths, dest, overwrite } => {
+            // Относительные пути превращаем в абсолютные здесь (GUI-процесс
+            // работает в другой рабочей папке).
+            let cwd = std::env::current_dir()?;
+            let paths: Vec<PathBuf> = paths
+                .into_iter()
+                .map(|p| if p.is_absolute() { p } else { cwd.join(p) })
+                .collect();
+            let accepted = client
+                .add_upload(&CreateUploadRequest {
+                    paths,
+                    dest_dir: dest,
+                    overwrite: if overwrite { Some(true) } else { None },
+                    concurrency: None,
+                })
+                .await?;
+            println!("{}", accepted.task_id);
         }
     }
     Ok(())

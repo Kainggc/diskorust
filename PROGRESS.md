@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — этап 10: `yd upload` в CLI (сессия 8, доп. 24)
+- `yd upload <пути>... --dest <папка на Диске> [--overwrite]` (по умолчанию `--dest /`): относительные пути превращаются в абсолютные, запрос `POST /api/v1/uploads`, печатается id задачи.
+
 ## 28.12.2026 — этап 10: выгрузка через контрольный API и сервис (сессия 8, доп. 24)
 - `AppService::create_upload` (требует токен; `overwrite` из запроса или настройки `overwrite_uploads`; `concurrency` из запроса или настроек) → `Engine::create_upload_task` + `Command::StartUpload`; `POST /api/v1/uploads` вместо заглушки 501 → 202 `{task_id}`.
 - Тест `control_api::upload_file_via_control_api`: без токена 400 «не подключён», с токеном выгрузка → `Completed`, файл `/backups/upl.txt` `Done` 8 байт; ожидание 501 в старом тесте заменено на 400. `yd-service` 3 + 4 теста зелёные.
