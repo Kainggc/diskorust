@@ -321,7 +321,7 @@ async fn main() -> Result<()> {
                 );
                 println!(
                     "OAuth секрет: {}",
-                    if s.settings.oauth_client_secret.is_some() { "задан" } else { "не задан" }
+                    if s.oauth_client_secret_set { "задан" } else { "не задан" }
                 );
                 println!(
                     "проверять обновления при запуске: {}",

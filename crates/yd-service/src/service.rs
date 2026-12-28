@@ -105,11 +105,24 @@ impl AppService {
 
     /// Ответ для API: настройки + действующая папка скачивания по умолчанию.
     pub fn settings_response(&self) -> SettingsResponse {
-        let s = self.settings();
+        self.settings_view(self.settings())
+    }
+
+    /// Настройки для ответа API/MCP: секрет OAuth-приложения вырезается
+    /// (наружу отдаётся только признак `oauth_client_secret_set`), чтобы
+    /// `client_secret` не попадал в ответы loopback API и в контекст ИИ-агента.
+    fn settings_view(&self, mut s: AppSettings) -> SettingsResponse {
         let default_dest_dir = s.default_download_dir();
+        let secret_set = s
+            .oauth_client_secret
+            .as_deref()
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        s.oauth_client_secret = None;
         SettingsResponse {
             settings: s,
             default_dest_dir,
+            oauth_client_secret_set: secret_set,
         }
     }
 
@@ -166,11 +179,9 @@ impl AppService {
         }
         let json = serde_json::to_string(&*cur)?;
         self.store.set_setting(SETTINGS_KEY, &json)?;
-        let default_dest_dir = cur.default_download_dir();
-        Ok(SettingsResponse {
-            settings: cur.clone(),
-            default_dest_dir,
-        })
+        let snapshot = cur.clone();
+        drop(cur);
+        Ok(self.settings_view(snapshot))
     }
 
     // ---------- Задачи ----------

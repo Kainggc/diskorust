@@ -599,3 +599,60 @@ async fn update_check_via_control_api() {
     assert!(!s.settings.check_updates_on_start);
     server.stop().await;
 }
+
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_api_does_not_leak_oauth_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_data_dir(dir.path().join("data"));
+    let svc = AppService::new(paths.clone()).unwrap();
+    let server = svc.start_control().await.unwrap();
+    let client = ControlClient::discover(&paths.control_json()).unwrap();
+
+    let r = client
+        .patch_settings(&SettingsPatch {
+            oauth_client_id: Some("cid".into()),
+            oauth_client_secret: Some("s3cr3t-value".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    // В ответе PATCH и в GET секрета нет — только признак.
+    assert!(r.settings.oauth_client_secret.is_none());
+    assert!(r.oauth_client_secret_set);
+    let s = client.get_settings().await.unwrap();
+    assert!(s.settings.oauth_client_secret.is_none());
+    assert!(s.oauth_client_secret_set);
+    assert_eq!(s.settings.oauth_client_id.as_deref(), Some("cid"));
+    // В самом сервисе секрет сохранён (его использует вход по коду).
+    assert_eq!(
+        svc.settings().oauth_client_secret.as_deref(),
+        Some("s3cr3t-value")
+    );
+    // Сырой JSON ответа не содержит значения секрета.
+    let http = reqwest::Client::new();
+    let info: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(paths.control_json()).unwrap()).unwrap();
+    let tok = info["token"].as_str().unwrap().to_string();
+    let raw = http
+        .get(format!("http://127.0.0.1:{}/api/v1/settings", server.port()))
+        .bearer_auth(tok)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!raw.contains("s3cr3t-value"), "секрет в сыром ответе API: {raw}");
+    // Пустая строка очищает секрет — признак сбрасывается.
+    let r = client
+        .patch_settings(&SettingsPatch {
+            oauth_client_secret: Some(String::new()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(!r.oauth_client_secret_set);
+    assert!(r.settings.oauth_client_secret.is_none());
+    server.stop().await;
+}
