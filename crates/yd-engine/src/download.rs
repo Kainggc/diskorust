@@ -46,7 +46,12 @@ pub struct RemoteFile {
 
 /// Результат обхода публичной ссылки.
 pub enum ScanResult {
-    Done(Vec<RemoteFile>),
+    /// Обход завершён: `root_name` — имя корня публичной ссылки (для названия
+    /// задачи), `files` — список файлов.
+    Done {
+        root_name: Option<String>,
+        files: Vec<RemoteFile>,
+    },
     Canceled,
 }
 
@@ -83,16 +88,24 @@ pub async fn scan_public(
 ) -> Result<ScanResult, ApiError> {
     let root = api.public_meta(public_key, None, 1, 0).await?;
     let root_name = sanitize_name(root.name.as_deref().unwrap_or("download"));
+    let root_title = root
+        .name
+        .clone()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty());
 
     if root.is_file() {
-        return Ok(ScanResult::Done(vec![RemoteFile {
-            remote_path: "/".to_string(),
-            local_rel: PathBuf::from(root_name),
-            size: root.size.unwrap_or(0),
-            md5: root.md5.clone(),
-            sha256: root.sha256.clone(),
-            mrcloud_hash: None,
-        }]));
+        return Ok(ScanResult::Done {
+            root_name: root_title,
+            files: vec![RemoteFile {
+                remote_path: "/".to_string(),
+                local_rel: PathBuf::from(root_name),
+                size: root.size.unwrap_or(0),
+                md5: root.md5.clone(),
+                sha256: root.sha256.clone(),
+                mrcloud_hash: None,
+            }],
+        });
     }
 
     let base_prefix = if preserve_root {
@@ -170,7 +183,10 @@ pub async fn scan_public(
         }
     }
 
-    Ok(ScanResult::Done(files))
+    Ok(ScanResult::Done {
+        root_name: root_title,
+        files,
+    })
 }
 
 /// Уникальный локальный путь: если имя уже занято (после санитизации или
@@ -231,16 +247,23 @@ pub async fn scan_mailru(
     } else {
         &root.name
     });
+    let root_title = {
+        let n = root.name.trim().to_string();
+        if n.is_empty() { None } else { Some(n) }
+    };
 
     if root.is_file() {
-        return Ok(ScanResult::Done(vec![RemoteFile {
-            remote_path: weblink.to_string(),
-            local_rel: PathBuf::from(root_name),
-            size: root.size.unwrap_or(0),
-            md5: None,
-            sha256: None,
-            mrcloud_hash: root.hash.clone(),
-        }]));
+        return Ok(ScanResult::Done {
+            root_name: root_title,
+            files: vec![RemoteFile {
+                remote_path: weblink.to_string(),
+                local_rel: PathBuf::from(root_name),
+                size: root.size.unwrap_or(0),
+                md5: None,
+                sha256: None,
+                mrcloud_hash: root.hash.clone(),
+            }],
+        });
     }
     if !root.is_dir() {
         return Err(ApiError::Decode(format!(
@@ -305,7 +328,10 @@ pub async fn scan_mailru(
         }
     }
 
-    Ok(ScanResult::Done(files))
+    Ok(ScanResult::Done {
+        root_name: root_title,
+        files,
+    })
 }
 
 /// Итог по одному файлу.

@@ -867,6 +867,7 @@ async fn recover_on_startup_marks_active_paused_and_resumes_from_part() {
                 url: "https://disk.yandex.ru/d/K".into(),
                 public_key: "K".into(),
             },
+            title: None,
             dest_dir: dest.clone(),
             total_files: 1,
             done_files: 0,

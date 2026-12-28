@@ -227,6 +227,7 @@ mod tests {
                 url: "https://disk.yandex.ru/d/abc".into(),
                 public_key: "abc".into(),
             },
+            title: None,
             dest_dir: PathBuf::from("C:/tmp/out"),
             total_files: 0,
             done_files: 0,

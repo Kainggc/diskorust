@@ -266,6 +266,8 @@ pub struct TaskRuntime {
     pub(crate) total_bytes: AtomicU64,
     pub(crate) done_bytes: AtomicU64,
     pub(crate) error: Mutex<Option<String>>,
+    /// Название задачи (переименование без пересоздания рантайма).
+    title: Mutex<Option<String>>,
     pub cancel: CancellationToken,
     stop_reason: AtomicU8,
     pub slots: OnceLock<Arc<Vec<FileSlot>>>,
@@ -283,6 +285,7 @@ impl TaskRuntime {
             total_bytes: AtomicU64::new(task.total_bytes),
             done_bytes: AtomicU64::new(task.done_bytes),
             error: Mutex::new(task.error.clone()),
+            title: Mutex::new(task.title.clone()),
             cancel: CancellationToken::new(),
             stop_reason: AtomicU8::new(StopReason::None as u8),
             slots: OnceLock::new(),
@@ -299,12 +302,22 @@ impl TaskRuntime {
         &self.task
     }
 
+    /// Сменить название задачи (пустое — вернуться к названию по умолчанию).
+    pub fn set_title(&self, title: Option<String>) {
+        *self.title.lock().unwrap_or_else(|e| e.into_inner()) = title;
+    }
+
     pub fn status(&self) -> TaskStatus {
         u8_to_task_status(self.status.load(Ordering::Relaxed))
     }
 
     pub fn snapshot(&self) -> Task {
         let mut t = self.task.clone();
+        t.title = self
+            .title
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         t.status = self.status();
         t.total_files = self.total_files.load(Ordering::Relaxed);
         t.done_files = self.done_files.load(Ordering::Relaxed);
@@ -532,6 +545,7 @@ impl Engine {
                 url: url.to_string(),
                 public_key,
             },
+            title: None,
             dest_dir,
             total_files: 0,
             done_files: 0,
@@ -856,11 +870,18 @@ impl Engine {
                 }
             };
 
-            let remote = match scan {
+            let (root_name, remote) = match scan {
                 Ok(download::ScanResult::Canceled) => return stop_outcome(rt),
-                Ok(download::ScanResult::Done(files)) => files,
+                Ok(download::ScanResult::Done { root_name, files }) => (root_name, files),
                 Err(e) => return RunOutcome::Failed(format!("обход ссылки: {e}")),
             };
+            // Название задачи — имя корня публичной ссылки (если ещё не задано).
+            if let Some(name) = root_name {
+                let cur = rt.title.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if cur.is_none() && rt.task_base().title.is_none() {
+                    rt.set_title(Some(name));
+                }
+            }
 
             if rt.cancel.is_cancelled() {
                 return stop_outcome(rt);
@@ -909,6 +930,38 @@ impl Engine {
             self.emit(EngineEvent::TaskChanged {
                 task_id: task_id.clone(),
             });
+        }
+
+        // Старые задачи без названия (список файлов уже есть, обход не нужен):
+        // берём имя корня ссылки одним запросом метаданных.
+        let has_title = rt.title.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+            || rt.task_base().title.is_some();
+        if rt.slots.get().is_some() && !has_title {
+            if let TaskSource::PublicLink { url, public_key } = &rt.task_base().source {
+                let source = detect_public_link(url)
+                    .unwrap_or(PublicSource::Yandex { key: public_key.clone() });
+                let name = match &source {
+                    PublicSource::Yandex { key } => self
+                        .api
+                        .public_meta(key, None, 1, 0)
+                        .await
+                        .ok()
+                        .and_then(|r| r.name),
+                    PublicSource::MailRu { weblink } => self
+                        .mailru
+                        .meta(weblink)
+                        .await
+                        .ok()
+                        .map(|m| m.name)
+                        .filter(|n| !n.trim().is_empty()),
+                };
+                if let Some(name) = name {
+                    rt.set_title(Some(name.trim().to_string()));
+                    if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
+                        tracing::warn!("не удалось сохранить название задачи: {e}");
+                    }
+                }
+            }
         }
 
         let Some(slots) = rt.slots.get().cloned() else {

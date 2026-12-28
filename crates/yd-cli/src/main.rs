@@ -153,9 +153,10 @@ async fn main() -> Result<()> {
                 println!("Задач нет.");
             }
             for t in tasks {
-                println!("{}  [{}]  {}/{} файлов, {} / {}  → {}  {}",
+                println!("{}  [{}]  {}  {}/{} файлов, {} / {}  → {}  {}",
                     t.id,
                     human_status(t.status),
+                    t.title.as_deref().unwrap_or("(без названия)"),
                     t.done_files, t.total_files,
                     human_bytes(t.done_bytes), human_bytes(t.total_bytes),
                     t.dest_dir.display(),

@@ -218,6 +218,15 @@ fn source_short(url: &str) -> String {
     s.trim_end_matches('/').to_string()
 }
 
+/// Отображаемое название задачи: переименованное или из публичной ссылки,
+/// иначе «Задача 654a35b0».
+fn task_title(t: &Task) -> String {
+    match t.title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => name.to_string(),
+        None => format!("Задача {}", short_id(&t.id)),
+    }
+}
+
 fn task_url(t: &Task) -> String {
     match &t.source {
         yd_core::TaskSource::PublicLink { url, .. } => url.clone(),
@@ -967,7 +976,7 @@ impl Root {
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text)
-                                .child(source_short(&task_url(t))),
+                                .child(task_title(t)),
                         )
                         .child(
                             div()
@@ -1134,6 +1143,7 @@ impl Root {
             None => "—".to_string(),
         };
         let dest = t.dest_dir.clone();
+        let title_text = task_title(t);
 
         let mut col = div()
             .w_full()
@@ -1164,15 +1174,18 @@ impl Root {
                                     .gap_2()
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .truncate()
                                             .text_lg()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(pal.text)
-                                            .child(format!("Задача {}", short_id(&t.id))),
+                                            .child(title_text.clone()),
                                     )
                                     .child(
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
+                                            .whitespace_nowrap()
                                             .text_color(sc)
                                             .child(task_status_text(status)),
                                     ),

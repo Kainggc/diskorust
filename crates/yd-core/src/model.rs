@@ -104,6 +104,10 @@ pub struct Task {
     pub kind: TaskKind,
     pub status: TaskStatus,
     pub source: TaskSource,
+    /// Название задачи: по умолчанию имя корня публичной ссылки;
+    /// пользователь может переименовать (`None` — название по умолчанию).
+    #[serde(default)]
+    pub title: Option<String>,
     pub dest_dir: PathBuf,
     pub total_files: u64,
     pub done_files: u64,
@@ -210,6 +214,7 @@ mod tests {
                 url: "https://disk.yandex.ru/d/x".into(),
                 public_key: "x".into(),
             },
+            title: None,
             dest_dir: PathBuf::from("C:/tmp"),
             total_files: 10,
             done_files: 5,
