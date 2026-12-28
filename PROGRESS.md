@@ -1,5 +1,10 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — аудит: убрано блокирующее чтение redb с UI-потока GUI (сессия 8, доп. 64)
+- Добавлен фоновый поток снимков `snapshot_loop` (`std::thread` + канал-будильник `snap_tx`, таймаут 250 мс): читает `AppService::list_tasks`, `task_detail(выбранной)` и флаги для ПКМ-меню, кладёт `UiSnapshot { tasks, selected, detail, flags }` в `snap_slot`; `selected_shared` — выбор, обновляется из UI (`sync_selected_and_wake`). Флаги `has_done`/`can_resume` для Completed-скачиваний считаются там же и кэшируются по `(done_files, total_files)`.
+- `Root::refresh()` больше не вызывает `list_tasks()`/`task_detail()` — только забирает готовый снимок из `snap_slot` (и применяет detail, если `snap.selected == self.selected`). `select()`: `detail = None`, будит поток и делает ранний `refresh` через 30 мс; `act()` будит поток снимков после действий; `render_detail` при выбранной задаче без детали показывает «Загрузка…».
+- ПКМ-меню задачи: `has_done`/`can_resume` берутся из `task_flags` (снимок), синхронный `svc.task_detail` в UI-потоке убран (`m_svc` удалён). Версия осталась 0.9.0 (архив `dist/yadirust-0.9.0-win64.zip` собран до этой правки). GUI пересобран (PID 38768).
+
 ## 28.12.2026 — версия 0.9.0, CHANGELOG для пользователей (сессия 8, доп. 63)
 - Версия воркспейса поднята `0.1.0` → `0.9.0` (`Cargo.toml`, `Cargo.lock`), без публикации на GitHub.
 - `CHANGELOG.md` (по-русски, для пользователей): 0.9.0 — первый предрелиз, разделы «Скачивание», «Выгрузка на свой Диск», «Аккаунт», «Программа», «Ограничения 0.9.0». Ссылка из `README.md`; `dist/` в `.gitignore`.

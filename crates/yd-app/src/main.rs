@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yd_api::{ConnectionInfo, DiskInfo};
-use yd_core::{AppPaths, ByteFormat, FileStatus, Task, TaskStatus};
+use yd_core::{AppPaths, ByteFormat, FileStatus, Task, TaskKind, TaskStatus};
 use yd_service::{
     AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, DeviceState, PublicLink,
     SettingsPatch, TaskDetail, UpdateStatus,
@@ -493,6 +493,80 @@ struct LogEntry {
     error: bool,
 }
 
+/// Флаги задачи для ПКМ-меню (считаются в фоновом потоке снимков).
+#[derive(Clone, Copy, Default)]
+struct TaskFlags {
+    /// Есть хотя бы один готовый файл (для «Проверить хэши»).
+    has_done: bool,
+    /// Есть недокачанные файлы (для «Докачать» у завершённой задачи).
+    can_resume: bool,
+}
+
+/// Снимок состояния для GUI, подготовленный вне UI-потока.
+struct UiSnapshot {
+    tasks: Vec<Task>,
+    /// Выбор, для которого прочитана деталь.
+    selected: Option<String>,
+    detail: Option<TaskDetail>,
+    flags: HashMap<String, TaskFlags>,
+}
+
+/// Фоновый поток снимков: раз в 250 мс (или по будильнику) читает redb/движок —
+/// список задач, файлы выбранной задачи, флаги для меню — и кладёт готовый
+/// снимок в слот. UI-поток только забирает снимок; диск в UI-потоке не читается.
+fn snapshot_loop(
+    svc: Arc<AppService>,
+    selected_shared: Arc<Mutex<Option<String>>>,
+    slot: Arc<Mutex<Option<UiSnapshot>>>,
+    rx: std::sync::mpsc::Receiver<()>,
+) {
+    // Флаги завершённых задач кэшируются, пока не изменились счётчики файлов.
+    let mut cache: HashMap<String, ((u64, u64), TaskFlags)> = HashMap::new();
+    loop {
+        let _ = rx.recv_timeout(Duration::from_millis(250));
+        let selected = selected_shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let tasks = svc.list_tasks().unwrap_or_default();
+        let detail = selected
+            .as_ref()
+            .and_then(|id| svc.task_detail(id, false).ok());
+        let mut flags = HashMap::new();
+        let mut next_cache = HashMap::new();
+        for t in &tasks {
+            if t.kind == TaskKind::Upload || t.status != TaskStatus::Completed {
+                continue;
+            }
+            let key = (t.done_files, t.total_files);
+            let f = match cache.get(&t.id) {
+                Some((k, f)) if *k == key => *f,
+                _ => match svc.task_detail(&t.id, false) {
+                    Ok(d) => TaskFlags {
+                        has_done: d.files.iter().any(|x| x.status == FileStatus::Done),
+                        can_resume: d.files.iter().any(|x| {
+                            matches!(
+                                x.status,
+                                FileStatus::Pending | FileStatus::Paused | FileStatus::Failed
+                            )
+                        }),
+                    },
+                    Err(_) => TaskFlags::default(),
+                },
+            };
+            next_cache.insert(t.id.clone(), (key, f));
+            flags.insert(t.id.clone(), f);
+        }
+        cache = next_cache;
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(UiSnapshot {
+            tasks,
+            selected,
+            detail,
+            flags,
+        });
+    }
+}
+
 struct Root {
     svc: Arc<AppService>,
     rt: tokio::runtime::Handle,
@@ -611,6 +685,14 @@ struct Root {
     auto_update_done: bool,
     /// Слот фоновой проверки обновлений.
     update_slot: Arc<Mutex<Option<Result<UpdateStatus, String>>>>,
+    /// Общий выбор (какая задача в детали) — читает фоновый поток снимков.
+    selected_shared: Arc<Mutex<Option<String>>>,
+    /// Слот готового снимка (задачи + деталь + флаги) от фонового потока.
+    snap_slot: Arc<Mutex<Option<UiSnapshot>>>,
+    /// Будильник фонового потока снимков (обновить снимок пораньше).
+    snap_tx: std::sync::mpsc::Sender<()>,
+    /// Флаги задач для ПКМ-меню (из снимка).
+    task_flags: HashMap<String, TaskFlags>,
 }
 
 impl Root {
@@ -672,6 +754,9 @@ impl Root {
         });
         oauth_secret_input.update(cx, |st, cx| st.set_value(oauth_secret_val, window, cx));
         let resizable_state = cx.new(|_| ResizableState::default());
+        let selected_shared: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let snap_slot: Arc<Mutex<Option<UiSnapshot>>> = Arc::new(Mutex::new(None));
+        let (snap_tx, snap_rx) = std::sync::mpsc::channel::<()>();
 
         let mut root = Self {
             svc,
@@ -741,7 +826,20 @@ impl Root {
             update_checking: false,
             auto_update_done: false,
             update_slot: Arc::new(Mutex::new(None)),
+            selected_shared,
+            snap_slot,
+            snap_tx,
+            task_flags: HashMap::new(),
         };
+        // Фоновый поток снимков: redb (задачи, файлы выбранной задачи) читается
+        // вне UI-потока; UI раз в тик забирает готовый снимок.
+        {
+            let svc_w = root.svc.clone();
+            let sel_w = root.selected_shared.clone();
+            let slot_w = root.snap_slot.clone();
+            std::thread::spawn(move || snapshot_loop(svc_w, sel_w, slot_w, snap_rx));
+        }
+        let _ = root.snap_tx.send(());
         root.refresh();
         root.request_connection();
         root.request_account();
@@ -823,8 +921,14 @@ impl Root {
     }
 
     fn refresh(&mut self) {
-        if let Ok(tasks) = self.svc.list_tasks() {
-            self.tasks = tasks;
+        // Снимок задач/деталей от фонового потока: UI-поток диск (redb) не читает.
+        let snap = self.snap_slot.lock().unwrap().take();
+        if let Some(s) = snap {
+            self.tasks = s.tasks;
+            self.task_flags = s.flags;
+            if s.selected == self.selected {
+                self.detail = s.detail;
+            }
         }
         let msgs: Vec<String> = {
             let mut g = self.pending_msg.lock().unwrap();
@@ -881,15 +985,18 @@ impl Root {
                 }
             }
         }
+        // Автовыбор первой задачи — в UI-потоке, по уже готовому снимку.
         if self.selected.is_none() {
             if let Some(t) = self.tasks.first() {
                 self.selected = Some(t.id.clone());
+                self.sync_selected_and_wake();
             }
         }
         if let Some(id) = self.selected.clone() {
-            self.detail = self.svc.task_detail(&id, false).ok();
             if self.detail.is_none() && !self.tasks.iter().any(|t| t.id == id) {
+                // Задачу удалили — снимаем выбор.
                 self.selected = None;
+                self.sync_selected_and_wake();
             }
         }
         self.update_speed();
@@ -1174,11 +1281,30 @@ impl Root {
         });
     }
 
+    /// Сообщить фоновому потоку снимков новый выбор и разбудить его.
+    fn sync_selected_and_wake(&self) {
+        *self
+            .selected_shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = self.selected.clone();
+        let _ = self.snap_tx.send(());
+    }
+
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = Some(id);
-        if let Some(id) = self.selected.clone() {
-            self.detail = self.svc.task_detail(&id, false).ok();
-        }
+        self.detail = None;
+        self.sync_selected_and_wake();
+        // Применить снимок выбранной задачи, не дожидаясь тика 250 мс.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(30))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.refresh();
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1567,6 +1693,7 @@ impl Root {
                 Err(e) => pending.lock().unwrap().push(format!("Ошибка: {e}")),
             }
         });
+        let _ = self.snap_tx.send(());
     }
 
     /// Свернуть/развернуть журнал и запомнить состояние (в настройках).
@@ -2263,7 +2390,7 @@ impl Root {
                     .and_then(|v| v.first())
                     .map(|l| l.url.clone());
                 let m_dir = t.dest_dir.clone();
-                let m_svc = self.svc.clone();
+                let m_flags = self.task_flags.get(&t.id).copied().unwrap_or_default();
                 let m_status = status;
                 row.context_menu(move |mut menu, _, _| {
                     let e = menu_ent.clone();
@@ -2285,21 +2412,7 @@ impl Root {
                     }
                     let menu_resume = (m_status == TaskStatus::Paused
                         || m_status == TaskStatus::Failed)
-                        || (m_status == TaskStatus::Completed
-                            && !m_upload
-                            && m_svc
-                                .task_detail(&id, false)
-                                .map(|d| {
-                                    d.files.iter().any(|f| {
-                                        matches!(
-                                            f.status,
-                                            FileStatus::Pending
-                                                | FileStatus::Paused
-                                                | FileStatus::Failed
-                                        )
-                                    })
-                                })
-                                .unwrap_or(false));
+                        || (m_status == TaskStatus::Completed && !m_upload && m_flags.can_resume);
                     if menu_resume {
                         let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
                         let resume_label = if m_status == TaskStatus::Completed {
@@ -2334,10 +2447,7 @@ impl Root {
                             },
                         ));
                     }
-                    let has_done = m_svc
-                        .task_detail(&id, false)
-                        .map(|d| d.files.iter().any(|f| f.status == FileStatus::Done))
-                        .unwrap_or(false);
+                    let has_done = m_flags.has_done;
                     if !m_status.is_active() && !m_upload && has_done {
                         let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
                         menu = menu.item(PopupMenuItem::new("Проверить хэши").on_click(
@@ -2622,7 +2732,11 @@ impl Root {
                 .child(
                     div()
                         .text_color(pal.muted)
-                        .child("Выберите задачу слева или добавьте новую ссылку."),
+                        .child(if self.selected.is_some() {
+                            "Загрузка…"
+                        } else {
+                            "Выберите задачу слева или добавьте новую ссылку."
+                        }),
                 )
                 .into_any_element();
         };
