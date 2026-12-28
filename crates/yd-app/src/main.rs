@@ -3919,6 +3919,55 @@ impl Root {
                 col = col.child(div().text_xs().text_color(pal.err).child(e.clone()));
             }
             // Вариант 1 — вход по коду (device flow).
+            col = col.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text)
+                    .child("Вариант 1 — вход по коду (рекомендуется)"),
+            );
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("oauth-id-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                            )
+                            .child(Input::new(&self.oauth_id_input)),
+                    )
+                    .child(
+                        div()
+                            .id("oauth-secret-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                            )
+                            .child(Input::new(&self.oauth_secret_input)),
+                    )
+                    .child(
+                        Button::new("oauth-app-save")
+                            .label("Сохранить")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_save_oauth_app(ev, window, cx)
+                            })),
+                    ),
+            );
+            col = col.child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("ClientID и Client secret приложения с oauth.yandex.ru (секрет — только если он включён в приложении; не обязателен)."),
+            );
             let device_ui: AnyElement = match &self.device_state {
                 Some(st) if st.state == "pending" && st.user_code.is_some() => div()
                     .flex()
@@ -3933,7 +3982,7 @@ impl Root {
                         div()
                             .text_xs()
                             .text_color(pal.muted)
-                            .child("Вариант 1 — вход по коду. Введите этот код на странице Яндекса:"),
+                            .child("Введите этот код на странице Яндекса:"),
                     )
                     .child(
                         div()
@@ -3973,19 +4022,12 @@ impl Root {
                     .flex_col()
                     .gap_1()
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("device-start")
-                                    .primary()
-                                    .label("Подключить по коду")
-                                    .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                                        this.on_device_start(ev, window, cx)
-                                    })),
-                            ),
+                        Button::new("device-start")
+                            .primary()
+                            .label("Подключить по коду")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_device_start(ev, window, cx)
+                            })),
                     )
                     .child(if let Some(st) = &self.device_state {
                         if st.state == "error" {
@@ -3999,18 +4041,26 @@ impl Root {
                                 .text_xs()
                                 .text_color(pal.muted)
                                 .whitespace_normal()
-                                .child("Вариант 1: подключение без ручного копирования токена — нужны ClientID (и секрет) приложения в секции ниже.")
+                                .child("Появится код из 7 символов и ссылка oauth.yandex.ru/device.")
                         }
                     } else {
                         div()
                             .text_xs()
                             .text_color(pal.muted)
                             .whitespace_normal()
-                            .child("Вариант 1: подключение без ручного копирования токена — нужны ClientID (и секрет) приложения в секции ниже.")
+                            .child("Появится код из 7 символов и ссылка oauth.yandex.ru/device.")
                     })
                     .into_any_element(),
             };
             col = col.child(device_ui);
+            // Вариант 2 — токен вручную.
+            col = col.child(
+                div()
+                    .mt_1()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text)
+                    .child("Вариант 2 — токен вручную (запасной)"),
+            );
             col = col.child(
                 div()
                     .flex()
@@ -4088,63 +4138,9 @@ impl Root {
                 div()
                     .text_xs()
                     .text_color(pal.muted)
-                    .child("Не подключено. Вариант 1 — «Подключить по коду» (нужны ClientID и секрет приложения ниже); вариант 2 — вставить OAuth-токен вручную. Токен хранится в диспетчере учётных данных Windows."),
+                    .child("Не подключено. Токен хранится в диспетчере учётных данных Windows."),
             )
         };
-        // Секция «Приложение OAuth» — ClientID и секрет для входа по коду.
-        let oauth_app_section = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(pal.muted)
-                    .child("Приложение OAuth (для входа по коду)"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("oauth-id-wrap")
-                            .flex_1()
-                            .min_w_0()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
-                            )
-                            .child(Input::new(&self.oauth_id_input)),
-                    )
-                    .child(
-                        div()
-                            .id("oauth-secret-wrap")
-                            .flex_1()
-                            .min_w_0()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
-                            )
-                            .child(Input::new(&self.oauth_secret_input)),
-                    )
-                    .child(
-                        Button::new("oauth-app-save")
-                            .label("Сохранить")
-                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                                this.on_save_oauth_app(ev, window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(pal.muted)
-                    .whitespace_normal()
-                    .child("ClientID и Client secret приложения с oauth.yandex.ru — чтобы подключать аккаунт входом по коду (без ручного копирования токена). Секрет можно не заполнять, если в приложении он не включён."),
-            );
         div()
             .id("settings-backdrop")
             .absolute()
@@ -4440,8 +4436,7 @@ impl Root {
                                     .child(format!("Сейчас: {}", self.default_dir.display())),
                             ),
                     )
-                    .child(account_section)
-                    .child(oauth_app_section),
+                    .child(account_section),
             )
             .into_any_element()
     }
