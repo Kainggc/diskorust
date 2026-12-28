@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 use yd_api::{ConnectionInfo, DiskInfo};
 use yd_core::{AppPaths, ByteFormat, FileStatus, Task, TaskStatus};
 use yd_service::{
-    AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, SettingsPatch, TaskDetail,
+    AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, PublicLink,
+    SettingsPatch, TaskDetail,
 };
 
 // ---------- вспомогательные функции ----------
@@ -440,6 +441,12 @@ struct Root {
     upload_folders_big: bool,
     /// Скорость задач в списке: id → (прошлые байты, время, байт/с).
     list_spec: HashMap<String, (u64, Instant, f64)>,
+    /// Публичные ссылки выгруженных задач: id → ссылки.
+    public_links: HashMap<String, Vec<PublicLink>>,
+    /// Результат фоновой публикации: (id задачи, ссылки или ошибка).
+    publish_slot: Arc<Mutex<Option<(String, Result<Vec<PublicLink>, String>)>>>,
+    /// Результат фонового снятия с публикации: (id, результат).
+    unpublish_slot: Arc<Mutex<Option<(String, Result<(), String>)>>>,
 }
 
 impl Root {
@@ -532,6 +539,9 @@ impl Root {
             upload_remote_slot: Arc::new(Mutex::new(None)),
             upload_folders_big: false,
             list_spec: HashMap::new(),
+            public_links: HashMap::new(),
+            publish_slot: Arc::new(Mutex::new(None)),
+            unpublish_slot: Arc::new(Mutex::new(None)),
         };
         root.refresh();
         root.request_connection();
@@ -548,6 +558,7 @@ impl Root {
                     .update_in(cx, |this, window, cx| {
                         this.apply_browsed(window, cx);
                         this.refresh();
+                        this.apply_publish(cx);
                         cx.notify();
                     })
                     .is_err()
@@ -1021,6 +1032,72 @@ impl Root {
             .map_err(|e| e.to_string())
         });
         cx.notify();
+    }
+
+    /// Опубликовать выгруженную задачу (в фоне; ссылка попадёт в буфер и журнал).
+    fn request_publish(&mut self, id: String, cx: &mut Context<Self>) {
+        let svc = self.svc.clone();
+        let slot = self.publish_slot.clone();
+        self.rt.spawn(async move {
+            let res = svc
+                .publish_task(&id)
+                .await
+                .map(|r| r.links)
+                .map_err(|e| e.to_string());
+            *slot.lock().unwrap() = Some((id, res));
+        });
+        self.push_log("Публикую на Диске…");
+        cx.notify();
+    }
+
+    /// Закрыть публичный доступ к выгруженной задаче.
+    fn request_unpublish(&mut self, id: String, cx: &mut Context<Self>) {
+        let svc = self.svc.clone();
+        let slot = self.unpublish_slot.clone();
+        self.rt.spawn(async move {
+            let res = svc.unpublish_task(&id).await.map_err(|e| e.to_string());
+            *slot.lock().unwrap() = Some((id, res));
+        });
+        cx.notify();
+    }
+
+    /// Подхватить результаты публикации/снятия (вызывается тикером).
+    fn apply_publish(&mut self, cx: &mut Context<Self>) {
+        let pub_res = self.publish_slot.lock().unwrap().take();
+        if let Some((id, res)) = pub_res {
+            match res {
+                Ok(links) => {
+                    if let Some(first) = links.first() {
+                        let text = if links.len() == 1 {
+                            first.url.clone()
+                        } else {
+                            links
+                                .iter()
+                                .map(|l| l.url.clone())
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        };
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        self.push_log(format!(
+                            "Публичная ссылка скопирована в буфер: {}",
+                            first.url
+                        ));
+                    }
+                    self.public_links.insert(id, links);
+                }
+                Err(e) => self.push_log(format!("Ошибка: публикация не удалась: {e}")),
+            }
+        }
+        let unp_res = self.unpublish_slot.lock().unwrap().take();
+        if let Some((id, res)) = unp_res {
+            match res {
+                Ok(()) => {
+                    self.public_links.remove(&id);
+                    self.push_log("Публичный доступ закрыт");
+                }
+                Err(e) => self.push_log(format!("Ошибка: снять с публикации не удалось: {e}")),
+            }
+        }
     }
 
     /// Фоновая проверка подключения (страна/IP/провайдер).
@@ -2121,6 +2198,93 @@ impl Root {
         let has_done = !is_upload
             && detail.files.iter().any(|f| f.status == FileStatus::Done);
         col = col.child(self.render_actions(status, &t.id, &title_text, has_done, cx));
+        // Публичная ссылка для завершённой выгрузки: «Получить ссылку» (в буфер) /
+        // «Снять с публикации»; ссылки кликабельны, ПКМ — скопировать.
+        if is_upload && status == TaskStatus::Completed {
+            let mut pblock = div().flex().flex_col().gap_1();
+            let mut row = div().flex().flex_row().items_center().gap_2();
+            row = row.child(
+                Button::new("publish-task")
+                    .label("Получить ссылку")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                        if let Some(id) = this.selected.clone() {
+                            this.request_publish(id, cx);
+                        }
+                    })),
+            );
+            if self.public_links.contains_key(&t.id) {
+                row = row.child(
+                    Button::new("unpublish-task")
+                        .label("Снять с публикации")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                            if let Some(id) = this.selected.clone() {
+                                this.request_unpublish(id, cx);
+                            }
+                        })),
+                );
+            }
+            pblock = pblock.child(row);
+            if let Some(links) = self.public_links.get(&t.id) {
+                for (i, l) in links.iter().enumerate() {
+                    let url = l.url.clone();
+                    pblock = pblock.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .text_color(pal.muted)
+                                    .child(l.path.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("publink-{i}")))
+                                    .cursor_pointer()
+                                    .text_color(pal.accent)
+                                    .hover(|s| s.underline())
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(l.url.clone())
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                        this.open_url(url.clone(), cx)
+                                    }))
+                                    .context_menu({
+                                        let u = l.url.clone();
+                                        move |menu, _, _| {
+                                            let u = u.clone();
+                                            menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
+                                                move |_, _window, cx: &mut App| {
+                                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                                        u.clone(),
+                                                    ));
+                                                },
+                                            ))
+                                        }
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .text_color(pal.muted)
+                                    .child("клик — открыть, ПКМ — скопировать"),
+                            ),
+                    );
+                }
+            } else {
+                pblock = pblock.child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.muted)
+                        .whitespace_normal()
+                        .child("Публичная ссылка на выгруженную папку или файл: нажмите «Получить ссылку» — она скопируется в буфер."),
+                );
+            }
+            col = col.child(pblock);
+        }
         // Файлы: карточка-таблица (путь, размер, прогресс, скорость, статус).
         let mut rows = div()
             .id("files")
