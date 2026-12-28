@@ -404,6 +404,9 @@ struct Root {
     browsed: Arc<Mutex<Option<(PickKind, PathBuf)>>>,
     /// Поле ввода OAuth-токена Яндекс.Диска в «Настройках».
     token_input: Entity<InputState>,
+    /// Поля ClientID и Client secret приложения OAuth (вход по коду).
+    oauth_id_input: Entity<InputState>,
+    oauth_secret_input: Entity<InputState>,
     /// Результат фонового запроса об аккаунте: Ok(Some) — подключён, Ok(None) — нет токена.
     account_slot: Arc<Mutex<Option<Result<Option<DiskInfo>, String>>>>,
     account_connected: bool,
@@ -464,6 +467,8 @@ impl Root {
         let log_open = settings.log_open;
         let total_fmt = settings.total_format;
         let files_fmt = settings.files_format;
+        let oauth_id_val = settings.oauth_client_id.clone().unwrap_or_default();
+        let oauth_secret_val = settings.oauth_client_secret.clone().unwrap_or_default();
 
         let url_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -490,6 +495,16 @@ impl Root {
                 .masked(true)
                 .placeholder("OAuth-токен Яндекс.Диска (право «Доступ к Диску»)")
         });
+        let oauth_id_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("ClientID приложения с oauth.yandex.ru")
+        });
+        oauth_id_input.update(cx, |st, cx| st.set_value(oauth_id_val, window, cx));
+        let oauth_secret_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Client secret (если включён в приложении)")
+        });
+        oauth_secret_input.update(cx, |st, cx| st.set_value(oauth_secret_val, window, cx));
         let resizable_state = cx.new(|_| ResizableState::default());
 
         let mut root = Self {
@@ -521,6 +536,8 @@ impl Root {
             resizable_state,
             browsed: Arc::new(Mutex::new(None)),
             token_input,
+            oauth_id_input,
+            oauth_secret_input,
             account_slot: Arc::new(Mutex::new(None)),
             account_connected: false,
             account_token_present: false,
@@ -1172,6 +1189,33 @@ impl Root {
             }
         });
         self.token_input.update(cx, |st, cx| st.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Сохранить ClientID и Client secret приложения OAuth (вход по коду).
+    fn on_save_oauth_app(
+        &mut self,
+        _ev: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.oauth_id_input.read(cx).value().trim().to_string();
+        let secret = self.oauth_secret_input.read(cx).value().trim().to_string();
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                oauth_client_id: Some(id.clone()),
+                oauth_client_secret: Some(secret.clone()),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) if id.is_empty() => "Данные OAuth-приложения очищены.".to_string(),
+                Ok(_) => "Данные OAuth-приложения сохранены.".to_string(),
+                Err(e) => format!("Ошибка: не удалось сохранить данные приложения: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
         cx.notify();
     }
 
@@ -3574,6 +3618,60 @@ impl Root {
                     .child("Не подключено. Нужен OAuth-токен с правом «Доступ к Диску» (oauth.yandex.ru); хранится в диспетчере учётных данных Windows."),
             )
         };
+        // Секция «Приложение OAuth» — ClientID и секрет для входа по коду.
+        let oauth_app_section = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .child("Приложение OAuth (для входа по коду)"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("oauth-id-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                            )
+                            .child(Input::new(&self.oauth_id_input)),
+                    )
+                    .child(
+                        div()
+                            .id("oauth-secret-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                            )
+                            .child(Input::new(&self.oauth_secret_input)),
+                    )
+                    .child(
+                        Button::new("oauth-app-save")
+                            .label("Сохранить")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_save_oauth_app(ev, window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("ClientID и Client secret приложения с oauth.yandex.ru — чтобы подключать аккаунт входом по коду (без ручного копирования токена). Секрет можно не заполнять, если в приложении он не включён."),
+            );
         div()
             .id("settings-backdrop")
             .absolute()
@@ -3869,7 +3967,8 @@ impl Root {
                                     .child(format!("Сейчас: {}", self.default_dir.display())),
                             ),
                     )
-                    .child(account_section),
+                    .child(account_section)
+                    .child(oauth_app_section),
             )
             .into_any_element()
     }
