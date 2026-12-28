@@ -170,6 +170,13 @@ pub struct AccountResponse {
     pub account: Option<yd_api::DiskInfo>,
 }
 
+/// Тело `PUT /api/v1/remote`: создать папку на своём Диске.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CreateFolderRequest {
+    /// Путь новой папки на Диске (например `/backups/2026`).
+    pub path: String,
+}
+
 /// Тело `POST /api/v1/account/token`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SetTokenRequest {

@@ -427,8 +427,9 @@ async fn upload_file_via_control_api() {
         other => panic!("ожидали 400, получили {other:?}"),
     }
 
-    // Подключаем аккаунт и выгружаем файл.
+    // Подключаем аккаунт, создаём папку на Диске и выгружаем файл.
     client.set_token("goodtoken").await.unwrap();
+    client.create_remote_folder("/backups/подпапка").await.unwrap();
     let accepted = client.add_upload(&req()).await.unwrap();
     let d = wait_done(&client, &accepted.task_id).await;
     assert_eq!(d.task.status, yd_core::TaskStatus::Completed);

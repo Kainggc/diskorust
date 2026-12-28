@@ -447,6 +447,8 @@ struct Root {
     publish_slot: Arc<Mutex<Option<(String, Result<Vec<PublicLink>, String>)>>>,
     /// Результат фонового снятия с публикации: (id, результат).
     unpublish_slot: Arc<Mutex<Option<(String, Result<(), String>)>>>,
+    /// Результат фонового создания папки на Диске: (путь, результат).
+    upload_mkdir_slot: Arc<Mutex<Option<(String, Result<(), String>)>>>,
 }
 
 impl Root {
@@ -542,6 +544,7 @@ impl Root {
             public_links: HashMap::new(),
             publish_slot: Arc::new(Mutex::new(None)),
             unpublish_slot: Arc::new(Mutex::new(None)),
+            upload_mkdir_slot: Arc::new(Mutex::new(None)),
         };
         root.refresh();
         root.request_connection();
@@ -673,7 +676,8 @@ impl Root {
             }
         }
         // Результат листинга папки на Диске (только для текущей папки браузера).
-        if let Some((dir, res)) = self.upload_remote_slot.lock().unwrap().take() {
+        let rem = self.upload_remote_slot.lock().unwrap().take();
+        if let Some((dir, res)) = rem {
             if dir == self.upload_cur_dir {
                 match res {
                     Ok(dirs) => {
@@ -685,6 +689,22 @@ impl Root {
                         self.upload_folders_err = Some(e);
                     }
                 }
+            }
+        }
+        // Результат создания папки на Диске: заходим в неё и грузим список.
+        let mk = self.upload_mkdir_slot.lock().unwrap().take();
+        if let Some((dir, res)) = mk {
+            match res {
+                Ok(()) => {
+                    self.upload_new_open = false;
+                    self.upload_cur_dir = dir.clone();
+                    self.upload_picker_open = true;
+                    self.upload_folders = None;
+                    self.upload_folders_err = None;
+                    self.request_upload_dir(&dir);
+                    self.push_log(format!("Папка создана на Диске: {dir}"));
+                }
+                Err(e) => self.push_log(format!("Ошибка: не удалось создать папку: {e}")),
             }
         }
     }
@@ -973,8 +993,8 @@ impl Root {
         cx.notify();
     }
 
-    /// Создать (выбрать) новую папку внутри текущей — на Диске она создастся
-    /// при выгрузке (движок создаёт папки назначения сам).
+    /// Создать новую папку внутри текущей на Диске (реальный `create_folder`),
+    /// после успеха войти в неё.
     fn create_upload_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.upload_new_input.read(cx).value().trim().to_string();
         let name: String = raw
@@ -992,12 +1012,17 @@ impl Root {
         } else {
             format!("{}/{name}", self.upload_cur_dir)
         };
-        self.upload_new_open = false;
-        self.upload_cur_dir = dir;
-        self.upload_folders = Some(Vec::new());
-        self.upload_folders_err = None;
         self.upload_new_input
             .update(cx, |st, cx| st.set_value("", window, cx));
+        let svc = self.svc.clone();
+        let slot = self.upload_mkdir_slot.clone();
+        self.rt.spawn(async move {
+            let res = svc
+                .create_remote_folder(&dir)
+                .await
+                .map_err(|e| e.to_string());
+            *slot.lock().unwrap() = Some((dir, res));
+        });
         cx.notify();
     }
 
@@ -3011,7 +3036,7 @@ impl Root {
                 .text_xs()
                 .text_color(pal.muted)
                 .whitespace_normal()
-                .child("Папки берутся из твоего Диска. Зайди в нужную папку и нажми «Выбрать эту папку» — или создай новую (на Диске она появится при выгрузке)."),
+                .child("Папки берутся из твоего Диска. Зайди в нужную папку и нажми «Выбрать эту папку» — или создай новую (папка создаётся на Диске сразу)."),
         );
         panel = panel.child(dest_block);
 

@@ -165,6 +165,14 @@ async fn h_create_upload(
     Ok((StatusCode::ACCEPTED, Json(TaskAccepted { task_id })))
 }
 
+async fn h_create_folder(
+    State(st): State<ApiState>,
+    Json(req): Json<CreateFolderRequest>,
+) -> Result<Json<OkResponse>, ApiErr> {
+    st.svc.create_remote_folder(&req.path).await?;
+    Ok(Json(OkResponse::new()))
+}
+
 async fn h_device_start(State(st): State<ApiState>) -> Result<Json<DeviceState>, ApiErr> {
     Ok(Json(st.svc.device_start().await?))
 }
@@ -313,7 +321,7 @@ fn router(st: ApiState) -> Router {
         .route("/api/v1/account", get(h_account).delete(h_logout))
         .route("/api/v1/account/token", post(h_set_token))
         .route("/api/v1/account/device", post(h_device_start).get(h_device_status))
-        .route("/api/v1/remote", get(h_remote))
+        .route("/api/v1/remote", get(h_remote).put(h_create_folder))
         .with_state(st)
         .layer(middleware::from_fn_with_state(auth_state, require_auth))
 }

@@ -202,6 +202,24 @@ impl ControlClient {
     }
 
     /// Отключить аккаунт (удалить токен).
+    /// Создать папку на своём Диске.
+    pub async fn create_remote_folder(&self, path: &str) -> Result<(), ControlError> {
+        let resp = self
+            .req(reqwest::Method::PUT, "/api/v1/remote")
+            .json(&CreateFolderRequest {
+                path: path.to_string(),
+            })
+            .send()
+            .await?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            Err(ControlError::Api { status, body })
+        }
+    }
+
     /// Начать вход по коду (device flow).
     pub async fn device_start(&self) -> Result<DeviceState, ControlError> {
         let resp = self

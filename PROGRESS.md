@@ -1,5 +1,9 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — фикс: «+ Новая папка…» в окне выгрузки реально создаёт папку на Диске (сессия 8, доп. 36)
+- Раньше папка только подставлялась в путь и создавалась при выгрузке — поэтому переход по хлебным крошкам в новую папку давал ошибку (404), а в списке её не было. Теперь: `AppService::create_remote_folder` (`PUT /api/v1/remote` `{path}` → `create_folder`, 409 — ок), `ControlClient::create_remote_folder`; GUI: `create_upload_folder` создаёт папку в фоне (`upload_mkdir_slot`), после успеха заходит в неё и грузит список, пишет в журнал «Папка создана на Диске: …»; ошибка — в журнал. Подсказка в окне: «папка создаётся на Диске сразу».
+- Живая проверка: `PUT /api/v1/remote {"path":"/Yadirust-test/папка_проверка"}` → 200; листинг новой папки → 200 (пустая, не 404). Тест `control_api` дополнен `create_remote_folder`. GUI пересобран (PID 40372).
+
 ## 28.12.2026 — вход по коду (device flow): API, сервис, CLI (сессия 8, доп. 35)
 - `yd-api::oauth`: `OAuthClient::request_device_code` (`POST /device/code` → `DeviceCode {device_code,user_code,verification_url,interval,expires_in}`), `poll_token` (`POST /token`, `grant_type=device_code`, `Authorization`/`client_secret` — если задан; `authorization_pending` → `TokenPoll::Pending`); wiremock-тест `device_flow_request_and_poll`; в workspace добавлена фича reqwest `form`.
 - Настройки: `oauth_client_id`, `oauth_client_secret`, `oauth_device_id` (AppSettings + SettingsPatch; пустая строка очищает). `AppService::device_start`/`device_state`: запрос кодов, фоновая проверка каждые `interval` сек (до `expires_in`), при токене — `set_token` (диспетчер учётных данных Windows) и состояние `done`; `POST/GET /api/v1/account/device`; `ControlClient::device_start/device_status`.

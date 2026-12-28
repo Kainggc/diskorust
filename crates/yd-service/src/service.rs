@@ -487,6 +487,20 @@ impl AppService {
             .await
     }
 
+    /// Создать папку на своём Диске (существующая — не ошибка).
+    pub async fn create_remote_folder(&self, path: &str) -> CoreResult<()> {
+        if !self.api.has_token() {
+            return Err(CoreError::InvalidInput(
+                "аккаунт Яндекс.Диска не подключён: введите OAuth-токен в настройках".into(),
+            ));
+        }
+        let path = path.trim();
+        if path.is_empty() || path == "/" {
+            return Err(CoreError::InvalidInput("не указан путь папки".into()));
+        }
+        self.api.create_folder(path).await.map_err(Self::api_core_err)
+    }
+
     // ---------- Публичные ссылки (publish / unpublish) ----------
 
     fn api_core_err(e: yd_api::ApiError) -> CoreError {
