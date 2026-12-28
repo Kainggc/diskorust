@@ -1,9 +1,9 @@
 //! Отрисовка левой панели: список задач (карточки, стрелки паузы, ПКМ-меню).
 
+use crate::Root;
 use crate::prelude::*;
 use crate::theme::*;
 use crate::util::*;
-use crate::Root;
 
 impl Root {
     pub(crate) fn render_master(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -30,7 +30,8 @@ impl Root {
             let status = t.status;
             let sc = task_status_color(status, pal);
             let title = task_title(t);
-            let click = cx.listener(move |this, _: &ClickEvent, _w, cx| this.select(sel_id.clone(), cx));
+            let click =
+                cx.listener(move |this, _: &ClickEvent, _w, cx| this.select(sel_id.clone(), cx));
 
             // Плашка-стрелка типа задачи: ↓ — скачивание (зелёная),
             // ↑ — выгрузка (цвет акцента).
@@ -67,7 +68,10 @@ impl Root {
                         .font_weight(FontWeight::SEMIBOLD)
                         .whitespace_nowrap()
                         .text_color(sc)
-                        .child(task_status_text(status, t.kind == yd_core::TaskKind::Upload)),
+                        .child(task_status_text(
+                            status,
+                            t.kind == yd_core::TaskKind::Upload,
+                        )),
                 );
             }
             line = line
@@ -124,19 +128,13 @@ impl Root {
                         .gap_2()
                         .text_xs()
                         .text_color(pal.muted)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(format!(
-                                    "{} / {} файлов · {} / {}",
-                                    t.done_files,
-                                    t.total_files,
-                                    fmt_gb(t.done_bytes),
-                                    fmt_gb(t.total_bytes)
-                                )),
-                        )
+                        .child(div().flex_1().min_w_0().truncate().child(format!(
+                            "{} / {} файлов · {} / {}",
+                            t.done_files,
+                            t.total_files,
+                            fmt_gb(t.done_bytes),
+                            fmt_gb(t.total_bytes)
+                        )))
                         .child(div().whitespace_nowrap().child(speed))
                 });
 
@@ -202,7 +200,12 @@ impl Root {
                     .items_center()
                     .justify_center()
                     .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-                    .child(Icon::default().data(icon_svg).with_size(px(15.)).text_color(icon_fg))
+                    .child(
+                        Icon::default()
+                            .data(icon_svg)
+                            .with_size(px(15.))
+                            .text_color(icon_fg),
+                    )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         cx.stop_propagation();
                         let tid = tid.clone();
@@ -275,9 +278,12 @@ impl Root {
                             move |_, _w, cx: &mut App| {
                                 let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
                                 e1.update(cx, |this, cx| {
-                                    this.act(format!("Продолжено: {name1}"), move |svc| async move {
-                                        svc.resume(&id1).await.map_err(|err| err.to_string())
-                                    });
+                                    this.act(
+                                        format!("Продолжено: {name1}"),
+                                        move |svc| async move {
+                                            svc.resume(&id1).await.map_err(|err| err.to_string())
+                                        },
+                                    );
                                     cx.notify();
                                 });
                             },
@@ -416,7 +422,9 @@ impl Root {
                     .text_xs()
                     .text_color(pal.muted)
                     .hover(|s| s.border_color(pal.accent))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.open_upload(None, cx)))
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _w, cx| this.open_upload(None, cx)),
+                    )
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)

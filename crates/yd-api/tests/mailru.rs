@@ -27,7 +27,10 @@ async fn meta_of_file_and_folder() {
     assert_eq!(meta.name, "файл.docx");
     assert!(meta.is_file() && !meta.is_dir());
     assert_eq!(meta.size, Some(86527));
-    assert_eq!(meta.hash.as_deref(), Some("D70465EB5132A86DFC5563C93F42A40C231D11BB"));
+    assert_eq!(
+        meta.hash.as_deref(),
+        Some("D70465EB5132A86DFC5563C93F42A40C231D11BB")
+    );
 }
 
 #[tokio::test]

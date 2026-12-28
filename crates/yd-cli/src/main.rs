@@ -6,12 +6,16 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
-use yd_core::{AppPaths, TaskStatus};
 use yd_core::ByteFormat;
+use yd_core::{AppPaths, TaskStatus};
 use yd_service::{ControlClient, CreateDownloadRequest, CreateUploadRequest, SettingsPatch};
 
 #[derive(Parser, Debug)]
-#[command(name = "yadirust-cli", version, about = "CLI для Yadirust (через запущенное приложение)")]
+#[command(
+    name = "yadirust-cli",
+    version,
+    about = "CLI для Yadirust (через запущенное приложение)"
+)]
 struct Args {
     /// Путь к control.json (по умолчанию — профиль текущего пользователя).
     #[arg(long, global = true)]
@@ -161,8 +165,20 @@ fn human_bytes(n: u64) -> String {
 fn human_status(s: TaskStatus, upload: bool) -> &'static str {
     match s {
         TaskStatus::Queued => "в очереди",
-        TaskStatus::Scanning => if upload { "обход папок" } else { "обход ссылки" },
-        TaskStatus::Running => if upload { "выгружается" } else { "качается" },
+        TaskStatus::Scanning => {
+            if upload {
+                "обход папок"
+            } else {
+                "обход ссылки"
+            }
+        }
+        TaskStatus::Running => {
+            if upload {
+                "выгружается"
+            } else {
+                "качается"
+            }
+        }
         TaskStatus::Paused => "пауза",
         TaskStatus::Verifying => "проверка",
         TaskStatus::Completed => "готово",
@@ -177,18 +193,21 @@ async fn main() -> Result<()> {
     let control_json = args
         .control_file
         .unwrap_or_else(|| AppPaths::resolve().control_json());
-    let client = ControlClient::discover(&control_json)
-        .with_context(|| format!(
+    let client = ControlClient::discover(&control_json).with_context(|| {
+        format!(
             "не удалось подключиться к приложению (control.json: {}). Запущено ли yadirust.exe?",
             control_json.display()
-        ))?;
+        )
+    })?;
 
     match args.cmd {
         Cmd::Status => {
             let st = client.status().await?;
             println!("Yadirust {} (API v{})", st.app_version, st.api_version);
-            println!("PID: {}   одновременных загрузок: {}   активных задач: {}",
-                st.pid, st.concurrency, st.active_tasks);
+            println!(
+                "PID: {}   одновременных загрузок: {}   активных задач: {}",
+                st.pid, st.concurrency, st.active_tasks
+            );
             match client.connection_info().await {
                 Ok(c) => println!("{}", c.summary_ru()),
                 Err(e) => println!("Подключение к ЯД: не удалось определить ({e})"),
@@ -214,14 +233,20 @@ async fn main() -> Result<()> {
                 println!("Задач нет.");
             }
             for t in tasks {
-                println!("{}  [{}]  {}  {}/{} файлов, {} / {}  → {}  {}",
+                println!(
+                    "{}  [{}]  {}  {}/{} файлов, {} / {}  → {}  {}",
                     t.id,
                     human_status(t.status, t.kind == yd_core::TaskKind::Upload),
                     t.title.as_deref().unwrap_or("(без названия)"),
-                    t.done_files, t.total_files,
-                    human_bytes(t.done_bytes), human_bytes(t.total_bytes),
+                    t.done_files,
+                    t.total_files,
+                    human_bytes(t.done_bytes),
+                    human_bytes(t.total_bytes),
                     t.dest_dir.display(),
-                    t.error.as_deref().map(|e| format!("| {e}")).unwrap_or_default(),
+                    t.error
+                        .as_deref()
+                        .map(|e| format!("| {e}"))
+                        .unwrap_or_default(),
                 );
             }
         }
@@ -234,36 +259,46 @@ async fn main() -> Result<()> {
             // С --offset/--limit запрашивается только окно файлов (для больших задач).
             let d = if offset.is_some() || limit.is_some() {
                 client
-                    .get_task_page(
-                        &task_id,
-                        failed,
-                        offset.unwrap_or(0),
-                        limit.unwrap_or(100),
-                    )
+                    .get_task_page(&task_id, failed, offset.unwrap_or(0), limit.unwrap_or(100))
                     .await?
             } else {
                 client.get_task(&task_id).await?
             };
             let t = &d.task;
-            println!("Задача {}  [{}]  {}/{} файлов, {} / {}",
-                t.id, human_status(t.status, t.kind == yd_core::TaskKind::Upload), t.done_files, t.total_files,
-                human_bytes(t.done_bytes), human_bytes(t.total_bytes));
+            println!(
+                "Задача {}  [{}]  {}/{} файлов, {} / {}",
+                t.id,
+                human_status(t.status, t.kind == yd_core::TaskKind::Upload),
+                t.done_files,
+                t.total_files,
+                human_bytes(t.done_bytes),
+                human_bytes(t.total_bytes)
+            );
             println!("Папка: {}", t.dest_dir.display());
             if let Some(e) = &t.error {
                 println!("Ошибка: {e}");
             }
             let mut n = 0;
             for f in &d.files {
-                let is_bad = matches!(f.status, yd_core::FileStatus::Failed | yd_core::FileStatus::Skipped);
+                let is_bad = matches!(
+                    f.status,
+                    yd_core::FileStatus::Failed | yd_core::FileStatus::Skipped
+                );
                 if failed && !is_bad {
                     continue;
                 }
                 n += 1;
-                println!("  [{}] {} ({} / {}){}",
+                println!(
+                    "  [{}] {} ({} / {}){}",
                     format!("{:?}", f.status).to_lowercase(),
                     f.local_rel.display(),
-                    human_bytes(f.bytes_done), human_bytes(f.size),
-                    f.error.as_deref().map(|e| format!(" — {e}")).unwrap_or_default());
+                    human_bytes(f.bytes_done),
+                    human_bytes(f.size),
+                    f.error
+                        .as_deref()
+                        .map(|e| format!(" — {e}"))
+                        .unwrap_or_default()
+                );
             }
             if n == 0 && failed {
                 println!("Проблемных файлов нет.");
@@ -279,7 +314,12 @@ async fn main() -> Result<()> {
                 );
             }
         }
-        Cmd::Download { url, dest, concurrency, no_verify } => {
+        Cmd::Download {
+            url,
+            dest,
+            concurrency,
+            no_verify,
+        } => {
             let accepted = client
                 .add_download(&CreateDownloadRequest {
                     url,
@@ -325,7 +365,9 @@ async fn main() -> Result<()> {
         }
         Cmd::Remove { task_id } => {
             client.remove_task(&task_id).await?;
-            println!("Удалено из списка: {task_id} (скачанные файлы остались, недокачанные части удалены)");
+            println!(
+                "Удалено из списка: {task_id} (скачанные файлы остались, недокачанные части удалены)"
+            );
         }
         Cmd::Settings {
             default_dest,
@@ -348,24 +390,70 @@ async fn main() -> Result<()> {
             {
                 let s = client.get_settings().await?;
                 println!("одновременных загрузок: {}", s.settings.concurrency);
-                println!("проверять хэши: {}", if s.settings.verify_after_download { "да" } else { "нет" });
-                println!("оставлять .part при отмене: {}", if s.settings.keep_part_on_cancel { "да" } else { "нет" });
-                println!("сохранять корневую папку: {}", if s.settings.preserve_root_folder { "да" } else { "нет" });
-                println!("перезаписывать при выгрузке: {}", if s.settings.overwrite_uploads { "да" } else { "нет" });
+                println!(
+                    "проверять хэши: {}",
+                    if s.settings.verify_after_download {
+                        "да"
+                    } else {
+                        "нет"
+                    }
+                );
+                println!(
+                    "оставлять .part при отмене: {}",
+                    if s.settings.keep_part_on_cancel {
+                        "да"
+                    } else {
+                        "нет"
+                    }
+                );
+                println!(
+                    "сохранять корневую папку: {}",
+                    if s.settings.preserve_root_folder {
+                        "да"
+                    } else {
+                        "нет"
+                    }
+                );
+                println!(
+                    "перезаписывать при выгрузке: {}",
+                    if s.settings.overwrite_uploads {
+                        "да"
+                    } else {
+                        "нет"
+                    }
+                );
                 println!("папка по умолчанию: {}", s.default_dest_dir.display());
-                println!("единицы общего счётчика: {}", s.settings.total_format.label());
-                println!("единицы размеров файлов: {}", s.settings.files_format.label());
+                println!(
+                    "единицы общего счётчика: {}",
+                    s.settings.total_format.label()
+                );
+                println!(
+                    "единицы размеров файлов: {}",
+                    s.settings.files_format.label()
+                );
                 println!(
                     "OAuth ClientID для входа по коду: {}",
-                    if s.settings.oauth_client_id.is_some() { "задан" } else { "не задан" }
+                    if s.settings.oauth_client_id.is_some() {
+                        "задан"
+                    } else {
+                        "не задан"
+                    }
                 );
                 println!(
                     "OAuth секрет: {}",
-                    if s.oauth_client_secret_set { "задан" } else { "не задан" }
+                    if s.oauth_client_secret_set {
+                        "задан"
+                    } else {
+                        "не задан"
+                    }
                 );
                 println!(
                     "проверять обновления при запуске: {}",
-                    if s.settings.check_updates_on_start { "да" } else { "нет" }
+                    if s.settings.check_updates_on_start {
+                        "да"
+                    } else {
+                        "нет"
+                    }
                 );
             } else {
                 let parse_fmt = |v: &Option<String>| -> Result<Option<ByteFormat>, String> {
@@ -408,27 +496,31 @@ async fn main() -> Result<()> {
                         ..Default::default()
                     })
                     .await?;
-                println!("Сохранено. Папка по умолчанию: {}   загрузок: {}   счётчик: {}   файлы: {}",
+                println!(
+                    "Сохранено. Папка по умолчанию: {}   загрузок: {}   счётчик: {}   файлы: {}",
                     s.default_dest_dir.display(),
                     s.settings.concurrency,
                     s.settings.total_format.label(),
-                    s.settings.files_format.label());
+                    s.settings.files_format.label()
+                );
             }
         }
-        Cmd::Connection => {
-            match client.connection_info().await {
-                Ok(c) => {
-                    println!("{}", c.summary_ru());
-                    println!("IP: {}", c.ip);
-                    if !c.country_code.is_empty() {
-                        println!("Страна: {}", c.country_code);
-                    }
-                    if let Some(city) = &c.city { println!("Город: {city}"); }
-                    if let Some(org) = &c.org { println!("Провайдер: {org}"); }
+        Cmd::Connection => match client.connection_info().await {
+            Ok(c) => {
+                println!("{}", c.summary_ru());
+                println!("IP: {}", c.ip);
+                if !c.country_code.is_empty() {
+                    println!("Страна: {}", c.country_code);
                 }
-                Err(e) => println!("Не удалось определить подключение: {e}"),
+                if let Some(city) = &c.city {
+                    println!("Город: {city}");
+                }
+                if let Some(org) = &c.org {
+                    println!("Провайдер: {org}");
+                }
             }
-        }
+            Err(e) => println!("Не удалось определить подключение: {e}"),
+        },
         Cmd::Account => {
             let acc = client.account().await?;
             if acc.connected {
@@ -475,7 +567,9 @@ async fn main() -> Result<()> {
                 let st = client.device_start().await?;
                 println!(
                     "Откройте {} и введите код: {}",
-                    st.verification_url.as_deref().unwrap_or("https://oauth.yandex.ru/device"),
+                    st.verification_url
+                        .as_deref()
+                        .unwrap_or("https://oauth.yandex.ru/device"),
                     st.user_code.as_deref().unwrap_or("—")
                 );
                 if let Some(m) = &st.message {
@@ -487,11 +581,17 @@ async fn main() -> Result<()> {
                     let s = client.device_status().await?;
                     match s.state.as_str() {
                         "done" => {
-                            println!("{}", s.message.unwrap_or_else(|| "Аккаунт подключён.".into()));
+                            println!(
+                                "{}",
+                                s.message.unwrap_or_else(|| "Аккаунт подключён.".into())
+                            );
                             break;
                         }
                         "error" => {
-                            eprintln!("Ошибка: {}", s.message.unwrap_or_else(|| "вход не удался".into()));
+                            eprintln!(
+                                "Ошибка: {}",
+                                s.message.unwrap_or_else(|| "вход не удался".into())
+                            );
                             std::process::exit(1);
                         }
                         _ => {
@@ -508,7 +608,11 @@ async fn main() -> Result<()> {
             client.logout().await?;
             println!("Аккаунт отключён, токен удалён из Windows.");
         }
-        Cmd::Remote { path, limit, offset } => {
+        Cmd::Remote {
+            path,
+            limit,
+            offset,
+        } => {
             let meta = client.list_remote(&path, limit, offset).await?;
             match &meta.embedded {
                 Some(list) => {
@@ -516,11 +620,23 @@ async fn main() -> Result<()> {
                         println!("Папка пуста.");
                     }
                     for it in &list.items {
-                        let kind = if it.is_dir() { "папка" } else { "файл" };
+                        let kind = if it.is_dir() {
+                            "папка"
+                        } else {
+                            "файл"
+                        };
                         let size = it.size.map(human_bytes).unwrap_or_default();
-                        println!("{kind}  {:>10}  {}", size, it.name.clone().unwrap_or_default());
+                        println!(
+                            "{kind}  {:>10}  {}",
+                            size,
+                            it.name.clone().unwrap_or_default()
+                        );
                     }
-                    println!("Всего: {} (показано {} со смещения {offset})", list.total, list.items.len());
+                    println!(
+                        "Всего: {} (показано {} со смещения {offset})",
+                        list.total,
+                        list.items.len()
+                    );
                 }
                 None => println!("Путь: {path} (не папка)"),
             }
@@ -535,7 +651,11 @@ async fn main() -> Result<()> {
             client.unpublish_task(&task_id).await?;
             println!("Публичный доступ закрыт: {task_id}");
         }
-        Cmd::Upload { paths, dest, overwrite } => {
+        Cmd::Upload {
+            paths,
+            dest,
+            overwrite,
+        } => {
             // Относительные пути превращаем в абсолютные здесь (GUI-процесс
             // работает в другой рабочей папке).
             let cwd = std::env::current_dir()?;

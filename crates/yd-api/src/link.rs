@@ -37,12 +37,13 @@ pub fn extract_public_key(input: &str) -> Result<String, ApiError> {
                 .unwrap_or_default();
             if let Some(pos) = segs.iter().position(|x| *x == "d" || *x == "i")
                 && let Some(key) = segs.get(pos + 1)
-                    && !key.is_empty() {
-                        let mut normalized = url.clone();
-                        normalized.set_query(None);
-                        normalized.set_fragment(None);
-                        return Ok(normalized.to_string());
-                    }
+                && !key.is_empty()
+            {
+                let mut normalized = url.clone();
+                normalized.set_query(None);
+                normalized.set_fragment(None);
+                return Ok(normalized.to_string());
+            }
             Err(ApiError::BadLink(s.to_string()))
         }
         Err(_) => {
@@ -64,9 +65,13 @@ pub fn extract_public_key(input: &str) -> Result<String, ApiError> {
 /// Куда указывает публичная ссылка.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PublicSource {
-    Yandex { key: String },
+    Yandex {
+        key: String,
+    },
     /// `weblink` Облака Mail.ru (например `1111/AbCdEfGhIj` или с вложенным путём).
-    MailRu { weblink: String },
+    MailRu {
+        weblink: String,
+    },
 }
 
 /// Определить провайдера публичной ссылки: Яндекс.Диск или Облако Mail.ru.
@@ -112,13 +117,15 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len()
+        if b[i] == b'%'
+            && i + 2 < b.len()
             && let Ok(hex) = std::str::from_utf8(&b[i + 1..i + 3])
-                && let Ok(v) = u8::from_str_radix(hex, 16) {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
+            && let Ok(v) = u8::from_str_radix(hex, 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
         out.push(b[i]);
         i += 1;
     }
@@ -134,9 +141,7 @@ fn looks_like_mailru_weblink(s: &str) -> bool {
     let (Some(a), Some(b)) = (parts.next(), parts.next()) else {
         return false;
     };
-    (3..=6).contains(&a.len())
-        && a.chars().all(|c| c.is_ascii_alphanumeric())
-        && !b.is_empty()
+    (3..=6).contains(&a.len()) && a.chars().all(|c| c.is_ascii_alphanumeric()) && !b.is_empty()
 }
 
 #[cfg(test)]
@@ -188,21 +193,32 @@ mod tests {
     fn detects_mailru_links() {
         assert_eq!(
             detect_public_link("https://cloud.mail.ru/public/1111/AbCdEfGhIj").unwrap(),
-            PublicSource::MailRu { weblink: "1111/AbCdEfGhIj".into() }
+            PublicSource::MailRu {
+                weblink: "1111/AbCdEfGhIj".into()
+            }
         );
         assert_eq!(
             detect_public_link("https://cloud.mail.ru/public/1111/AbCdEfGhIj/").unwrap(),
-            PublicSource::MailRu { weblink: "1111/AbCdEfGhIj".into() }
+            PublicSource::MailRu {
+                weblink: "1111/AbCdEfGhIj".into()
+            }
         );
         // вложенный путь с кириллицей в percent-encoding
         assert_eq!(
-            detect_public_link("https://cloud.mail.ru/public/1111/AbCdEfGhIj/%D0%9F%D0%97_2026.docx?x=1").unwrap(),
-            PublicSource::MailRu { weblink: "1111/AbCdEfGhIj/ПЗ_2026.docx".into() }
+            detect_public_link(
+                "https://cloud.mail.ru/public/1111/AbCdEfGhIj/%D0%9F%D0%97_2026.docx?x=1"
+            )
+            .unwrap(),
+            PublicSource::MailRu {
+                weblink: "1111/AbCdEfGhIj/ПЗ_2026.docx".into()
+            }
         );
         // «голый» weblink
         assert_eq!(
             detect_public_link("1111/AbCdEfGhIj").unwrap(),
-            PublicSource::MailRu { weblink: "1111/AbCdEfGhIj".into() }
+            PublicSource::MailRu {
+                weblink: "1111/AbCdEfGhIj".into()
+            }
         );
     }
 
@@ -210,15 +226,21 @@ mod tests {
     fn detects_yandex_links() {
         assert_eq!(
             detect_public_link("https://disk.yandex.ru/d/AbC123_xY").unwrap(),
-            PublicSource::Yandex { key: "https://disk.yandex.ru/d/AbC123_xY".into() }
+            PublicSource::Yandex {
+                key: "https://disk.yandex.ru/d/AbC123_xY".into()
+            }
         );
         assert_eq!(
             detect_public_link("https://yadi.sk/i/AbC123_xY").unwrap(),
-            PublicSource::Yandex { key: "https://yadi.sk/i/AbC123_xY".into() }
+            PublicSource::Yandex {
+                key: "https://yadi.sk/i/AbC123_xY".into()
+            }
         );
         assert_eq!(
             detect_public_link("AbC123_xYz9=").unwrap(),
-            PublicSource::Yandex { key: "AbC123_xYz9=".into() }
+            PublicSource::Yandex {
+                key: "AbC123_xYz9=".into()
+            }
         );
     }
 

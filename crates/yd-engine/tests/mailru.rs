@@ -2,12 +2,12 @@
 //! api v2) на локальном mock-сервере: дерево с пагинацией, хэш «mrCloud»,
 //! Range-докачка, порча байта, 404 без ретраев, verify-only.
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path as AxPath, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::Router;
 use sha1::{Digest, Sha1};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -144,7 +144,9 @@ async fn start_mock(entries: Vec<(&str, Option<Vec<u8>>)>, folder_cap: usize) ->
         .route("/api/v2/folder", get(h_folder))
         .route("/api/v2/dispatcher", get(h_dispatcher))
         .route("/get/{*path}", get(h_download))
-        .with_state(St { inner: inner.clone() });
+        .with_state(St {
+            inner: inner.clone(),
+        });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     *inner.base.lock().unwrap() = format!("http://{addr}");
@@ -209,9 +211,10 @@ async fn h_folder(State(st): State<St>, Query(q): Query<HashMap<String, String>>
     let mut children: Vec<(bool, String)> = Vec::new(); // (is_dir, weblink)
     for (k, n) in st.inner.nodes.iter() {
         if let Some(rest) = k.strip_prefix(&prefix)
-            && !rest.contains('/') {
-                children.push((n.is_dir, k.clone()));
-            }
+            && !rest.contains('/')
+        {
+            children.push((n.is_dir, k.clone()));
+        }
     }
     children.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let folders = children.iter().filter(|c| c.0).count();
@@ -302,18 +305,19 @@ async fn h_download(
     let mut content_range: Option<String> = None;
     if let Some(rh) = range.as_deref()
         && let Some(spec) = rh.strip_prefix("bytes=")
-            && let Ok(s) = spec.split('-').next().unwrap_or("").parse::<usize>() {
-                if s >= len {
-                    return Response::builder()
-                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                        .header(header::CONTENT_RANGE, format!("bytes */{len}"))
-                        .body(Body::empty())
-                        .unwrap();
-                }
-                start = s;
-                status = StatusCode::PARTIAL_CONTENT;
-                content_range = Some(format!("bytes {s}-{}/{}", len - 1, len));
-            }
+        && let Ok(s) = spec.split('-').next().unwrap_or("").parse::<usize>()
+    {
+        if s >= len {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+                .body(Body::empty())
+                .unwrap();
+        }
+        start = s;
+        status = StatusCode::PARTIAL_CONTENT;
+        content_range = Some(format!("bytes {s}-{}/{}", len - 1, len));
+    }
     let slice = data[start..].to_vec();
     let slice_len = slice.len() as u64;
     let mut builder = Response::builder()
@@ -333,7 +337,9 @@ async fn h_download(
                 }
                 let end = (pos + 16 * 1024).min(d.len());
                 tokio::time::sleep(Duration::from_millis(20)).await;
-                inner3.served.fetch_add((end - pos) as u64, Ordering::Relaxed);
+                inner3
+                    .served
+                    .fetch_add((end - pos) as u64, Ordering::Relaxed);
                 let bytes = bytes::Bytes::copy_from_slice(&d[pos..end]);
                 Some((Ok::<_, std::io::Error>(bytes), (d, end)))
             }
@@ -348,7 +354,9 @@ async fn h_download(
 // ---------- хелперы тестов ----------
 
 fn gen_data(len: usize, seed: u8) -> Vec<u8> {
-    (0..len).map(|i| ((i as u32 * 29 + seed as u32 * 7) % 251) as u8).collect()
+    (0..len)
+        .map(|i| ((i as u32 * 29 + seed as u32 * 7) % 251) as u8)
+        .collect()
 }
 
 fn test_config(concurrency: usize) -> EngineConfig {
@@ -361,7 +369,11 @@ fn test_config(concurrency: usize) -> EngineConfig {
     }
 }
 
-fn make_engine(mock: &Mock, dir: &std::path::Path, concurrency: usize) -> (Arc<Engine>, Arc<Store>) {
+fn make_engine(
+    mock: &Mock,
+    dir: &std::path::Path,
+    concurrency: usize,
+) -> (Arc<Engine>, Arc<Store>) {
     let store = Arc::new(Store::open(dir.join("state.db")).unwrap());
     let base = format!("{}/", mock.base());
     let api = DiskClient::with_base(base.clone(), None);
@@ -379,9 +391,10 @@ async fn wait_terminal(engine: &Arc<Engine>, id: &str, timeout: Duration) -> Tas
     let t0 = std::time::Instant::now();
     loop {
         if let Some(st) = engine.status_of(id)
-            && st.is_terminal() {
-                return st;
-            }
+            && st.is_terminal()
+        {
+            return st;
+        }
         assert!(
             t0.elapsed() < timeout,
             "таймаут задачи {id}; статус: {:?}",
@@ -465,12 +478,23 @@ async fn mailru_folder_tree_with_pagination_hash_and_verify_only() {
     let st = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
     assert_eq!(st, TaskStatus::Failed);
     let files = engine.snapshot_files(&id).unwrap();
-    let fc = files.iter().find(|f| f.local_rel.ends_with("c.txt")).unwrap();
+    let fc = files
+        .iter()
+        .find(|f| f.local_rel.ends_with("c.txt"))
+        .unwrap();
     assert_eq!(fc.status, FileStatus::Failed);
-    assert!(fc.error.clone().unwrap_or_default().contains("хэш не совпал"));
+    assert!(
+        fc.error
+            .clone()
+            .unwrap_or_default()
+            .contains("хэш не совпал")
+    );
 
     std::fs::write(root.join("c.txt"), b"hello world").unwrap();
-    engine.handle(Command::VerifyOnly(id.clone())).await.unwrap();
+    engine
+        .handle(Command::VerifyOnly(id.clone()))
+        .await
+        .unwrap();
     let st = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
     assert_eq!(st, TaskStatus::Completed);
 }
@@ -554,11 +578,13 @@ async fn mailru_hash_mismatch_and_retry_503() {
     assert_eq!(st, TaskStatus::Failed);
     let files = engine.snapshot_files(&id).unwrap();
     assert_eq!(files[0].status, FileStatus::Failed);
-    assert!(files[0]
-        .error
-        .clone()
-        .unwrap_or_default()
-        .contains("хэш не совпал"));
+    assert!(
+        files[0]
+            .error
+            .clone()
+            .unwrap_or_default()
+            .contains("хэш не совпал")
+    );
     assert!(!dest.join("Ww22").exists());
     assert!(!dest.join("Ww22.part").exists());
 
@@ -576,7 +602,10 @@ async fn mailru_hash_mismatch_and_retry_503() {
     let st = wait_terminal(&engine, &id2, Duration::from_secs(20)).await;
     assert_eq!(st, TaskStatus::Completed);
     assert_eq!(std::fs::read(dest.join("Ww22")).unwrap(), data);
-    assert!(mock.dispatcher_calls() >= 3, "на каждую попытку — свежая ссылка");
+    assert!(
+        mock.dispatcher_calls() >= 3,
+        "на каждую попытку — свежая ссылка"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -599,6 +628,9 @@ async fn mailru_not_found_fails_without_download_attempts() {
     let task = engine.snapshot_task(&id).unwrap().unwrap();
     let err = task.error.unwrap_or_default();
     assert!(err.contains("обход ссылки"), "ошибка: {err}");
-    assert!(err.contains("не найден") || err.contains("not_exists"), "ошибка: {err}");
+    assert!(
+        err.contains("не найден") || err.contains("not_exists"),
+        "ошибка: {err}"
+    );
     assert_eq!(mock.dispatcher_calls(), 0);
 }

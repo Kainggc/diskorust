@@ -16,7 +16,7 @@ use crate::limits::{PathLocks, TransferLimiter, TransferPermit};
 use crate::upload;
 use crate::verify;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
@@ -225,10 +225,7 @@ impl FileSlot {
     }
 
     pub fn error(&self) -> Option<String> {
-        self.error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.error.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set_error(&self, e: Option<String>) {
@@ -337,11 +334,7 @@ impl TaskRuntime {
 
     pub fn snapshot(&self) -> Task {
         let mut t = self.task.clone();
-        t.title = self
-            .title
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        t.title = self.title.lock().unwrap_or_else(|e| e.into_inner()).clone();
         t.status = self.status();
         t.total_files = self.total_files.load(Ordering::Relaxed);
         t.done_files = self.done_files.load(Ordering::Relaxed);
@@ -349,11 +342,7 @@ impl TaskRuntime {
         t.done_bytes = self.done_bytes.load(Ordering::Relaxed);
         t.skipped_files = self.skipped_files.load(Ordering::Relaxed);
         t.skipped_bytes = self.skipped_bytes.load(Ordering::Relaxed);
-        t.error = self
-            .error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        t.error = self.error.lock().unwrap_or_else(|e| e.into_inner()).clone();
         t.updated_at = now_ms();
         t
     }
@@ -435,15 +424,15 @@ impl TaskRuntime {
 
 /// Прибавить (или вычесть) байты к счётчику задачи без ухода в минус.
 pub fn add_task_bytes(rt: &TaskRuntime, delta: i64) {
-    let _ = rt.done_bytes.try_update(
-        Ordering::Relaxed,
-        Ordering::Relaxed,
-        |v| Some(if delta >= 0 {
-            v.saturating_add(delta as u64)
-        } else {
-            v.saturating_sub(delta.unsigned_abs())
-        }),
-    );
+    let _ = rt
+        .done_bytes
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+            Some(if delta >= 0 {
+                v.saturating_add(delta as u64)
+            } else {
+                v.saturating_sub(delta.unsigned_abs())
+            })
+        });
 }
 
 /// Итог выполнения задачи.
@@ -590,11 +579,7 @@ impl Engine {
         if let Some(rt) = self.runtime(id) {
             return Some(rt.status());
         }
-        self.store
-            .get_task(id)
-            .ok()
-            .flatten()
-            .map(|t| t.status)
+        self.store.get_task(id).ok().flatten().map(|t| t.status)
     }
 
     /// Снимок задачи (память или Store).
@@ -628,9 +613,10 @@ impl Engine {
     /// Список файлов задачи (память или Store).
     pub fn snapshot_files(&self, id: &str) -> CoreResult<Vec<FileEntry>> {
         if let Some(rt) = self.runtime(id)
-            && let Some(slots) = rt.slots.get() {
-                return Ok(slots.iter().map(|s| s.to_entry(id)).collect());
-            }
+            && let Some(slots) = rt.slots.get()
+        {
+            return Ok(slots.iter().map(|s| s.to_entry(id)).collect());
+        }
         self.store.list_files(id)
     }
 
@@ -638,26 +624,33 @@ impl Engine {
     /// иначе — подсчёт ключей диапазона в Store).
     pub fn files_total(&self, id: &str) -> CoreResult<u32> {
         if let Some(rt) = self.runtime(id)
-            && let Some(slots) = rt.slots.get() {
-                return Ok(slots.len() as u32);
-            }
+            && let Some(slots) = rt.slots.get()
+        {
+            return Ok(slots.len() as u32);
+        }
         self.store.files_count(id)
     }
 
     /// Окно файлов задачи `offset..offset+limit` и общее число файлов.
     /// Для 100-тысячных списков читает и разбирает только окно.
-    pub fn files_page(&self, id: &str, offset: u32, limit: u32) -> CoreResult<(Vec<FileEntry>, u32)> {
+    pub fn files_page(
+        &self,
+        id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> CoreResult<(Vec<FileEntry>, u32)> {
         if let Some(rt) = self.runtime(id)
-            && let Some(slots) = rt.slots.get() {
-                let total = slots.len() as u32;
-                let files = slots
-                    .iter()
-                    .skip(offset as usize)
-                    .take(limit as usize)
-                    .map(|s| s.to_entry(id))
-                    .collect();
-                return Ok((files, total));
-            }
+            && let Some(slots) = rt.slots.get()
+        {
+            let total = slots.len() as u32;
+            let files = slots
+                .iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .map(|s| s.to_entry(id))
+                .collect();
+            return Ok((files, total));
+        }
         let total = self.store.files_count(id)?;
         let files = self.store.files_page(id, offset, limit)?;
         Ok((files, total))
@@ -732,7 +725,11 @@ impl Engine {
         let public_key = match detect_public_link(url) {
             Ok(PublicSource::Yandex { key }) => key,
             Ok(PublicSource::MailRu { weblink }) => weblink,
-            Err(e) => return Err(CoreError::InvalidInput(format!("ссылка не распознана: {e}"))),
+            Err(e) => {
+                return Err(CoreError::InvalidInput(format!(
+                    "ссылка не распознана: {e}"
+                )));
+            }
         };
         if options.verify {
             options.verify = true;
@@ -795,7 +792,11 @@ impl Engine {
         let cwd = std::env::current_dir().unwrap_or_default();
         let mut abs_paths: Vec<std::path::PathBuf> = Vec::with_capacity(paths.len());
         for p in paths {
-            let abs = if p.is_absolute() { p.clone() } else { cwd.join(&p) };
+            let abs = if p.is_absolute() {
+                p.clone()
+            } else {
+                cwd.join(&p)
+            };
             if std::fs::metadata(fs_path(&abs)).is_err() {
                 return Err(CoreError::InvalidInput(format!(
                     "путь не найден: {}",
@@ -940,9 +941,7 @@ impl Engine {
                 Ordering::Relaxed,
             );
             rt.done_files.store(
-                s.iter()
-                    .filter(|f| f.status() == FileStatus::Done)
-                    .count() as u64,
+                s.iter().filter(|f| f.status() == FileStatus::Done).count() as u64,
                 Ordering::Relaxed,
             );
             rt.done_bytes.store(
@@ -974,7 +973,12 @@ impl Engine {
     /// Отметить файлы задачи скачивания как «не скачивать» (`Skipped`)
     /// или вернуть их в очередь (`Pending`). Уже скачанные не трогаем;
     /// во время активной загрузки вернуть файл нельзя (сначала пауза).
-    pub fn set_files_skipped(&self, task_id: &str, indices: &[u32], skipped: bool) -> CoreResult<()> {
+    pub fn set_files_skipped(
+        &self,
+        task_id: &str,
+        indices: &[u32],
+        skipped: bool,
+    ) -> CoreResult<()> {
         let task = self
             .store
             .get_task(task_id)?
@@ -1166,8 +1170,10 @@ impl Engine {
             rt.total_files.store(s.len() as u64, Ordering::Relaxed);
             rt.total_bytes
                 .store(s.iter().map(|f| f.size).sum(), Ordering::Relaxed);
-            rt.done_files
-                .store(s.iter().filter(|f| finished(f.status())).count() as u64, Ordering::Relaxed);
+            rt.done_files.store(
+                s.iter().filter(|f| finished(f.status())).count() as u64,
+                Ordering::Relaxed,
+            );
             rt.done_bytes.store(
                 s.iter()
                     .filter(|f| finished(f.status()))
@@ -1284,14 +1290,15 @@ impl Engine {
             return Ok(());
         }
         if let Some(mut t) = self.store.get_task(task_id)?
-            && t.status.is_active() {
-                t.status = TaskStatus::Paused;
-                t.updated_at = now_ms();
-                self.store.upsert_task(&t)?;
-                self.emit(EngineEvent::TaskChanged {
-                    task_id: t.id.clone(),
-                });
-            }
+            && t.status.is_active()
+        {
+            t.status = TaskStatus::Paused;
+            t.updated_at = now_ms();
+            self.store.upsert_task(&t)?;
+            self.emit(EngineEvent::TaskChanged {
+                task_id: t.id.clone(),
+            });
+        }
         Ok(())
     }
 
@@ -1301,24 +1308,25 @@ impl Engine {
             return Ok(());
         }
         if let Some(mut t) = self.store.get_task(task_id)?
-            && !t.status.is_terminal() {
-                let delete_parts = !t.options.keep_part_on_cancel;
-                t.status = TaskStatus::Canceled;
-                t.updated_at = now_ms();
-                self.store.upsert_task(&t)?;
-                if delete_parts {
-                    let files = self.store.list_files(task_id)?;
-                    for f in files {
-                        if f.status != FileStatus::Done {
-                            let p = verify::part_path(&t.dest_dir.join(&f.local_rel));
-                            let _ = std::fs::remove_file(fs_path(&p));
-                        }
+            && !t.status.is_terminal()
+        {
+            let delete_parts = !t.options.keep_part_on_cancel;
+            t.status = TaskStatus::Canceled;
+            t.updated_at = now_ms();
+            self.store.upsert_task(&t)?;
+            if delete_parts {
+                let files = self.store.list_files(task_id)?;
+                for f in files {
+                    if f.status != FileStatus::Done {
+                        let p = verify::part_path(&t.dest_dir.join(&f.local_rel));
+                        let _ = std::fs::remove_file(fs_path(&p));
                     }
                 }
-                self.emit(EngineEvent::TaskChanged {
-                    task_id: t.id.clone(),
-                });
             }
+            self.emit(EngineEvent::TaskChanged {
+                task_id: t.id.clone(),
+            });
+        }
         Ok(())
     }
 
@@ -1553,32 +1561,35 @@ impl Engine {
         // берём имя корня ссылки одним запросом метаданных.
         let has_title = rt.title.lock().unwrap_or_else(|e| e.into_inner()).is_some()
             || rt.task_base().title.is_some();
-        if rt.slots.get().is_some() && !has_title
-            && let TaskSource::PublicLink { url, public_key } = &rt.task_base().source {
-                let source = detect_public_link(url)
-                    .unwrap_or(PublicSource::Yandex { key: public_key.clone() });
-                let name = match &source {
-                    PublicSource::Yandex { key } => self
-                        .api
-                        .public_meta(key, None, 1, 0)
-                        .await
-                        .ok()
-                        .and_then(|r| r.name),
-                    PublicSource::MailRu { weblink } => self
-                        .mailru
-                        .meta(weblink)
-                        .await
-                        .ok()
-                        .map(|m| m.name)
-                        .filter(|n| !n.trim().is_empty()),
-                };
-                if let Some(name) = name {
-                    rt.set_title(Some(name.trim().to_string()));
-                    if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
-                        tracing::warn!("не удалось сохранить название задачи: {e}");
-                    }
+        if rt.slots.get().is_some()
+            && !has_title
+            && let TaskSource::PublicLink { url, public_key } = &rt.task_base().source
+        {
+            let source = detect_public_link(url).unwrap_or(PublicSource::Yandex {
+                key: public_key.clone(),
+            });
+            let name = match &source {
+                PublicSource::Yandex { key } => self
+                    .api
+                    .public_meta(key, None, 1, 0)
+                    .await
+                    .ok()
+                    .and_then(|r| r.name),
+                PublicSource::MailRu { weblink } => self
+                    .mailru
+                    .meta(weblink)
+                    .await
+                    .ok()
+                    .map(|m| m.name)
+                    .filter(|n| !n.trim().is_empty()),
+            };
+            if let Some(name) = name {
+                rt.set_title(Some(name.trim().to_string()));
+                if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
+                    tracing::warn!("не удалось сохранить название задачи: {e}");
                 }
             }
+        }
 
         let Some(slots) = rt.slots.get().cloned() else {
             return RunOutcome::Failed("нет списка файлов".into());
@@ -1596,11 +1607,7 @@ impl Engine {
             .map(|s| s.idx)
             .collect();
         // Крупные файлы — первыми: меньше «хвост» в конце.
-        indices.sort_by(|a, b| {
-            slots[*b as usize]
-                .size
-                .cmp(&slots[*a as usize].size)
-        });
+        indices.sort_by(|a, b| slots[*b as usize].size.cmp(&slots[*a as usize].size));
         let queue = Arc::new(Mutex::new(VecDeque::from(indices)));
 
         let concurrency = rt
@@ -1721,9 +1728,10 @@ impl Engine {
                     return stop_outcome(rt);
                 }
                 if let Err(e) = self.api.create_folder(d).await
-                    && !e.is_retryable() {
-                        tracing::warn!("папка {d} на Диске не создана: {e}");
-                    }
+                    && !e.is_retryable()
+                {
+                    tracing::warn!("папка {d} на Диске не создана: {e}");
+                }
             }
             let slots: Vec<FileSlot> = entries
                 .iter()
@@ -1758,11 +1766,7 @@ impl Engine {
             .filter(|s| !matches!(s.status(), FileStatus::Done | FileStatus::AlreadyExists))
             .map(|s| s.idx)
             .collect();
-        indices.sort_by(|a, b| {
-            slots[*b as usize]
-                .size
-                .cmp(&slots[*a as usize].size)
-        });
+        indices.sort_by(|a, b| slots[*b as usize].size.cmp(&slots[*a as usize].size));
         let queue = Arc::new(Mutex::new(VecDeque::from(indices)));
 
         let concurrency = rt
@@ -1973,15 +1977,17 @@ impl Engine {
             return;
         }
 
-        if status == TaskStatus::Canceled && !rt.task_base().options.keep_part_on_cancel
-            && let Some(slots) = rt.slots.get() {
-                for s in slots.iter() {
-                    if s.status() != FileStatus::Done {
-                        let target = rt.task_base().dest_dir.join(&s.local_rel);
-                        let _ = tokio::fs::remove_file(fs_path(&verify::part_path(&target))).await;
-                    }
+        if status == TaskStatus::Canceled
+            && !rt.task_base().options.keep_part_on_cancel
+            && let Some(slots) = rt.slots.get()
+        {
+            for s in slots.iter() {
+                if s.status() != FileStatus::Done {
+                    let target = rt.task_base().dest_dir.join(&s.local_rel);
+                    let _ = tokio::fs::remove_file(fs_path(&verify::part_path(&target))).await;
                 }
             }
+        }
 
         if let Err(e) = self.flush_dirty(rt) {
             tracing::warn!("не удалось сохранить файлы задачи: {e}");
@@ -2006,7 +2012,10 @@ fn common_local_root(paths: &[std::path::PathBuf]) -> std::path::PathBuf {
     let dirs: Vec<Vec<std::path::Component<'_>>> = paths
         .iter()
         .map(|p| {
-            let d = if std::fs::metadata(fs_path(p)).map(|m| m.is_dir()).unwrap_or(false) {
+            let d = if std::fs::metadata(fs_path(p))
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+            {
                 p.as_path()
             } else {
                 p.parent().unwrap_or(p.as_path())
@@ -2095,4 +2104,3 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
         }
     }
 }
-

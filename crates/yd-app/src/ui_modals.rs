@@ -1,9 +1,9 @@
 //! Модальные окна: подтверждение удаления, «Возможности без подключения»,
 //! «Как подключить аккаунт?».
 
+use crate::Root;
 use crate::prelude::*;
 use crate::theme::*;
-use crate::Root;
 
 impl Root {
     /// Модалка подтверждения удаления задачи.
@@ -116,7 +116,13 @@ impl Root {
                         .text_color(if ok { pal.ok } else { pal.muted })
                         .child(if ok { "✓" } else { "—" }),
                 )
-                .child(div().flex_1().min_w_0().whitespace_normal().child(text.to_string()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(text.to_string()),
+                )
         };
         div()
             .id("offline-backdrop")
@@ -271,7 +277,13 @@ impl Root {
                 .items_start()
                 .gap_1()
                 .child(div().whitespace_nowrap().child(format!("{n}.")))
-                .child(div().flex_1().min_w_0().whitespace_normal().child(text.to_string()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(text.to_string()),
+                )
         };
         let hdr = |n: usize, title: &'static str| {
             let open = self.help_sec[n];
@@ -514,14 +526,12 @@ impl Root {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Как подключить аккаунт Яндекс.Диска"),
                             )
-                            .child(
-                                Button::new("help-close")
-                                    .label("Закрыть")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                        this.token_help_open = false;
-                                        cx.notify();
-                                    })),
-                            ),
+                            .child(Button::new("help-close").label("Закрыть").on_click(
+                                cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                    this.token_help_open = false;
+                                    cx.notify();
+                                }),
+                            )),
                     )
                     .child(body),
             )

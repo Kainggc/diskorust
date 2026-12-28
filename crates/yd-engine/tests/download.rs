@@ -2,12 +2,12 @@
 //! рекурсия + пагинация, Range-докачка, парallelность, ретраи, хэши,
 //! пауза/возобновление, verify-only, восстановление после перезапуска.
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::Router;
 use md5::{Digest, Md5};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -83,18 +83,36 @@ impl MockServer {
         format!("https://disk.yandex.ru/d/{key}")
     }
     fn set_fail_503(&self, path: &str, times: u32) {
-        self.inner.ctl.lock().unwrap().fail_503.insert(path.into(), times);
+        self.inner
+            .ctl
+            .lock()
+            .unwrap()
+            .fail_503
+            .insert(path.into(), times);
     }
     fn set_status(&self, path: &str, code: u16) {
-        self.inner.ctl.lock().unwrap().always_status.insert(path.into(), code);
+        self.inner
+            .ctl
+            .lock()
+            .unwrap()
+            .always_status
+            .insert(path.into(), code);
     }
     fn set_corrupt(&self, path: &str, on: bool) {
         let mut c = self.inner.ctl.lock().unwrap();
-        if on { c.corrupt.insert(path.into()); } else { c.corrupt.remove(path); }
+        if on {
+            c.corrupt.insert(path.into());
+        } else {
+            c.corrupt.remove(path);
+        }
     }
     fn set_slow(&self, path: &str, on: bool) {
         let mut c = self.inner.ctl.lock().unwrap();
-        if on { c.slow.insert(path.into()); } else { c.slow.remove(path); }
+        if on {
+            c.slow.insert(path.into());
+        } else {
+            c.slow.remove(path);
+        }
     }
     fn set_delay_ms(&self, ms: u64) {
         self.inner.ctl.lock().unwrap().delay_ms = ms;
@@ -155,7 +173,13 @@ struct MockBuilder {
 
 impl MockBuilder {
     fn new(root: &str) -> Self {
-        Self { root_name: root.into(), single_file: None, files: vec![], dirs: vec![], page_cap: 1000 }
+        Self {
+            root_name: root.into(),
+            single_file: None,
+            files: vec![],
+            dirs: vec![],
+            page_cap: 1000,
+        }
     }
     fn single_file(name: &str, data: Vec<u8>) -> Self {
         let mut b = Self::new(name);
@@ -206,7 +230,9 @@ impl MockBuilder {
             let mut cur = path.clone();
             while let Some(pos) = cur.rfind('/') {
                 cur.truncate(pos);
-                if cur.is_empty() { break; }
+                if cur.is_empty() {
+                    break;
+                }
                 dir_set.insert(cur.clone());
             }
         }
@@ -215,7 +241,9 @@ impl MockBuilder {
             let mut cur = d.clone();
             while let Some(pos) = cur.rfind('/') {
                 cur.truncate(pos);
-                if cur.is_empty() { break; }
+                if cur.is_empty() {
+                    break;
+                }
                 dir_set.insert(cur.clone());
             }
         }
@@ -268,11 +296,16 @@ impl MockBuilder {
             href_calls: AtomicU32::new(0),
             base: StdMutex::new(String::new()),
         });
-        let state = MockState { inner: inner.clone() };
+        let state = MockState {
+            inner: inner.clone(),
+        };
 
         let app = Router::new()
             .route("/v1/disk/public/resources", get(resources_handler))
-            .route("/v1/disk/public/resources/download", get(download_href_handler))
+            .route(
+                "/v1/disk/public/resources/download",
+                get(download_href_handler),
+            )
             .route("/file", get(file_handler))
             .with_state(state);
 
@@ -309,7 +342,10 @@ async fn resources_handler(
         return axum::Json(item_json(node)).into_response();
     }
 
-    let folder = q.get("path").map(|s| s.trim_end_matches('/').to_string()).unwrap_or_default();
+    let folder = q
+        .get("path")
+        .map(|s| s.trim_end_matches('/').to_string())
+        .unwrap_or_default();
     let Some(items) = inner.folders.get(&folder) else {
         return (
             StatusCode::NOT_FOUND,
@@ -324,18 +360,18 @@ async fn resources_handler(
         c.list_calls.push((folder.clone(), limit_req, offset));
         let key = format!("{folder}|{offset}");
         if let Some(entry) = c.list_fail.get_mut(&key)
-            && entry.0 > 0 {
-                entry.0 -= 1;
-                let (code, retry_after) = (entry.1, entry.2);
-                drop(c);
-                let mut resp = Response::builder().status(
-                    StatusCode::from_u16(code).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
-                );
-                if let Some(secs) = retry_after {
-                    resp = resp.header(header::RETRY_AFTER, secs.to_string());
-                }
-                return resp.body(Body::from("try later")).unwrap();
+            && entry.0 > 0
+        {
+            entry.0 -= 1;
+            let (code, retry_after) = (entry.1, entry.2);
+            drop(c);
+            let mut resp = Response::builder()
+                .status(StatusCode::from_u16(code).unwrap_or(StatusCode::SERVICE_UNAVAILABLE));
+            if let Some(secs) = retry_after {
+                resp = resp.header(header::RETRY_AFTER, secs.to_string());
             }
+            return resp.body(Body::from("try later")).unwrap();
+        }
     }
     let limit = limit_req.min(inner.page_cap).max(1);
     let end = (offset + limit).min(items.len());
@@ -365,7 +401,10 @@ async fn download_href_handler(
 ) -> Response {
     let inner = &st.inner;
     inner.href_calls.fetch_add(1, Ordering::Relaxed);
-    let p = q.get("path").cloned().unwrap_or_else(|| "__root".to_string());
+    let p = q
+        .get("path")
+        .cloned()
+        .unwrap_or_else(|| "__root".to_string());
     let expired = {
         let mut c = inner.ctl.lock().unwrap();
         if c.expired_hrefs > 0 {
@@ -376,16 +415,22 @@ async fn download_href_handler(
         }
     };
     let base = inner.base.lock().unwrap().clone();
-    let enc: String = p.bytes().map(|b| match b {
-        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-        _ => format!("%{:02X}", b),
-    }).collect();
+    let enc: String = p
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{:02X}", b),
+        })
+        .collect();
     let href = if expired {
         format!("{base}/file?p={enc}&expired=1")
     } else {
         format!("{base}/file?p={enc}")
     };
-    axum::Json(serde_json::json!({ "href": href, "method": "GET", "templated": false })).into_response()
+    axum::Json(serde_json::json!({ "href": href, "method": "GET", "templated": false }))
+        .into_response()
 }
 
 struct InflightGuard(Arc<MockInner>);
@@ -419,16 +464,25 @@ async fn file_handler(
         let mut c = inner.ctl.lock().unwrap();
         c.ranges.push((p.clone(), range_header.clone()));
         if q.get("expired").map(|s| s.as_str()) == Some("1") {
-            return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({"error":"Forbidden","description":"link expired"}))).into_response();
+            return (
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({"error":"Forbidden","description":"link expired"})),
+            )
+                .into_response();
         }
         if let Some(code) = c.always_status.get(&p).copied() {
-            return (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST), "forced status").into_response();
+            return (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
+                "forced status",
+            )
+                .into_response();
         }
         if let Some(left) = c.fail_503.get_mut(&p)
-            && *left > 0 {
-                *left -= 1;
-                return (StatusCode::SERVICE_UNAVAILABLE, "try later").into_response();
-            }
+            && *left > 0
+        {
+            *left -= 1;
+            return (StatusCode::SERVICE_UNAVAILABLE, "try later").into_response();
+        }
         c.delay_ms
     };
     if delay_ms > 0 {
@@ -456,21 +510,22 @@ fn serve_file(inner: &Arc<MockInner>, p: &str, range_header: Option<&str>) -> Re
     let mut content_range: Option<String> = None;
 
     if let Some(rh) = range_header
-        && let Some(spec) = rh.strip_prefix("bytes=") {
-            let start_s = spec.split('-').next().unwrap_or("0");
-            if let Ok(s) = start_s.parse::<usize>() {
-                if s >= len {
-                    return Response::builder()
-                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                        .header(header::CONTENT_RANGE, format!("bytes */{len}"))
-                        .body(Body::empty())
-                        .unwrap();
-                }
-                start = s;
-                status = StatusCode::PARTIAL_CONTENT;
-                content_range = Some(format!("bytes {s}-{}/{}", len - 1, len));
+        && let Some(spec) = rh.strip_prefix("bytes=")
+    {
+        let start_s = spec.split('-').next().unwrap_or("0");
+        if let Ok(s) = start_s.parse::<usize>() {
+            if s >= len {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+                    .body(Body::empty())
+                    .unwrap();
             }
+            start = s;
+            status = StatusCode::PARTIAL_CONTENT;
+            content_range = Some(format!("bytes {s}-{}/{}", len - 1, len));
         }
+    }
 
     let slice: Vec<u8> = body_data[start..].to_vec();
     let slice_len = slice.len() as u64;
@@ -494,7 +549,9 @@ fn serve_file(inner: &Arc<MockInner>, p: &str, range_header: Option<&str>) -> Re
                 }
                 let end = (pos + chunk).min(data.len());
                 tokio::time::sleep(Duration::from_millis(20)).await;
-                inner3.served.fetch_add((end - pos) as u64, Ordering::Relaxed);
+                inner3
+                    .served
+                    .fetch_add((end - pos) as u64, Ordering::Relaxed);
                 let bytes = bytes::Bytes::copy_from_slice(&data[pos..end]);
                 Some((Ok::<_, std::io::Error>(bytes), (data, end)))
             }
@@ -533,9 +590,10 @@ async fn wait_terminal(engine: &Arc<Engine>, id: &str, timeout: Duration) -> Tas
     let t0 = std::time::Instant::now();
     loop {
         if let Some(st) = engine.status_of(id)
-            && st.is_terminal() {
-                return st;
-            }
+            && st.is_terminal()
+        {
+            return st;
+        }
         if t0.elapsed() > timeout {
             panic!(
                 "таймаут ожидания терминального статуса задачи {id}; текущий: {:?}",
@@ -546,7 +604,12 @@ async fn wait_terminal(engine: &Arc<Engine>, id: &str, timeout: Duration) -> Tas
     }
 }
 
-async fn wait_status(engine: &Arc<Engine>, id: &str, want: TaskStatus, timeout: Duration) -> TaskStatus {
+async fn wait_status(
+    engine: &Arc<Engine>,
+    id: &str,
+    want: TaskStatus,
+    timeout: Duration,
+) -> TaskStatus {
     let t0 = std::time::Instant::now();
     loop {
         if let Some(st) = engine.status_of(id) {
@@ -568,7 +631,9 @@ async fn wait_status(engine: &Arc<Engine>, id: &str, want: TaskStatus, timeout: 
 }
 
 fn gen_data(len: usize, seed: u8) -> Vec<u8> {
-    (0..len).map(|i| ((i as u32 * 31 + seed as u32 * 7) % 251) as u8).collect()
+    (0..len)
+        .map(|i| ((i as u32 * 31 + seed as u32 * 7) % 251) as u8)
+        .collect()
 }
 
 // ======================= ТЕСТЫ =======================
@@ -606,8 +671,15 @@ async fn listing_retries_on_503_and_honors_retry_after() {
         "Retry-After не учтён: обход занял {elapsed:?}"
     );
     let calls = mock.list_calls();
-    let page2: Vec<_> = calls.iter().filter(|(_, limit, off)| *limit == 1000 && *off == 2).collect();
-    assert_eq!(page2.len(), 2, "страница offset=2 должна быть запрошена дважды: {calls:?}");
+    let page2: Vec<_> = calls
+        .iter()
+        .filter(|(_, limit, off)| *limit == 1000 && *off == 2)
+        .collect();
+    assert_eq!(
+        page2.len(),
+        2,
+        "страница offset=2 должна быть запрошена дважды: {calls:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -653,7 +725,9 @@ async fn scan_failure_saves_checkpoint_and_resume_continues_from_offset() {
         "продолжение должно начаться со страницы offset=2: {resumed:?}"
     );
     assert!(
-        !resumed.iter().any(|(_, limit, off)| *limit == 1000 && *off == 0),
+        !resumed
+            .iter()
+            .any(|(_, limit, off)| *limit == 1000 && *off == 0),
         "обход после продолжения начался с нуля: {resumed:?}"
     );
     assert!(store.get_scan_checkpoint(&id).unwrap().is_none());
@@ -661,7 +735,10 @@ async fn scan_failure_saves_checkpoint_and_resume_continues_from_offset() {
     assert_eq!(files.len(), 6);
     assert!(files.iter().all(|f| f.status == FileStatus::Done));
     for (i, d) in data.iter().enumerate() {
-        assert_eq!(&std::fs::read(dest.join(format!("share/f{i}.bin"))).unwrap(), d);
+        assert_eq!(
+            &std::fs::read(dest.join(format!("share/f{i}.bin"))).unwrap(),
+            d
+        );
     }
 }
 
@@ -695,7 +772,10 @@ async fn folder_tree_downloads_recursively_with_pagination_and_hash() {
         std::fs::read(dest.join("share/sub/b.bin")).unwrap(),
         gen_data(200_000, 2)
     );
-    assert_eq!(std::fs::read(dest.join("share/sub/c.txt")).unwrap(), b"hello world");
+    assert_eq!(
+        std::fs::read(dest.join("share/sub/c.txt")).unwrap(),
+        b"hello world"
+    );
     assert!(!dest.join("share/a.bin.part").exists());
 
     let task = engine.snapshot_task(&id).unwrap().unwrap();
@@ -718,7 +798,9 @@ async fn folder_tree_downloads_recursively_with_pagination_and_hash() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn single_file_link_downloads_without_path_param() {
     let data = gen_data(100_000, 3);
-    let mock = MockBuilder::single_file("clip.mp4", data.clone()).start().await;
+    let mock = MockBuilder::single_file("clip.mp4", data.clone())
+        .start()
+        .await;
     let tmp = tempfile::tempdir().unwrap();
     let dest = tmp.path().join("out");
     let (engine, _store) = make_engine(&mock, tmp.path(), 2);
@@ -795,14 +877,14 @@ async fn pause_and_resume_continues_from_part() {
         if started {
             break;
         }
-        assert!(t0.elapsed() < Duration::from_secs(10), "файл не начал качаться");
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "файл не начал качаться"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    engine
-        .handle(Command::Pause(id.clone()))
-        .await
-        .unwrap();
+    engine.handle(Command::Pause(id.clone())).await.unwrap();
     let st = wait_status(&engine, &id, TaskStatus::Paused, Duration::from_secs(10)).await;
     assert_eq!(st, TaskStatus::Paused);
     let paused_len = std::fs::metadata(&part).unwrap().len();
@@ -876,7 +958,11 @@ async fn retries_on_503_and_expired_href() {
     assert_eq!(std::fs::read(dest.join("share/flaky.bin")).unwrap(), data);
 
     // 4 попытки: протухший href (403), 503, 503, 200 → минимум 4 выдачи href.
-    assert!(mock.href_calls() >= 4, "href запрашивался {} раз", mock.href_calls());
+    assert!(
+        mock.href_calls() >= 4,
+        "href запрашивался {} раз",
+        mock.href_calls()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -898,7 +984,11 @@ async fn hash_mismatch_fails_file_and_task() {
     assert_eq!(status, TaskStatus::Failed);
 
     let task = engine.snapshot_task(&id).unwrap().unwrap();
-    assert!(task.error.unwrap_or_default().contains("не скачано файлов: 1"));
+    assert!(
+        task.error
+            .unwrap_or_default()
+            .contains("не скачано файлов: 1")
+    );
 
     let files = engine.snapshot_files(&id).unwrap();
     assert_eq!(files.len(), 1);
@@ -946,10 +1036,21 @@ async fn verify_only_detects_mismatch_and_missing() {
     assert_eq!(status, TaskStatus::Failed);
 
     let files = engine.snapshot_files(&id).unwrap();
-    let fa = files.iter().find(|f| f.local_rel.ends_with("a.bin")).unwrap();
-    let fb = files.iter().find(|f| f.local_rel.ends_with("b.bin")).unwrap();
+    let fa = files
+        .iter()
+        .find(|f| f.local_rel.ends_with("a.bin"))
+        .unwrap();
+    let fb = files
+        .iter()
+        .find(|f| f.local_rel.ends_with("b.bin"))
+        .unwrap();
     assert_eq!(fa.status, FileStatus::Failed);
-    assert!(fa.error.clone().unwrap_or_default().contains("хэш не совпал"));
+    assert!(
+        fa.error
+            .clone()
+            .unwrap_or_default()
+            .contains("хэш не совпал")
+    );
     assert_eq!(fb.status, FileStatus::Failed);
     assert!(fb.error.clone().unwrap_or_default().contains("отсутствует"));
     let task = engine.snapshot_task(&id).unwrap().unwrap();
@@ -1087,14 +1188,20 @@ async fn cancel_without_keep_part_removes_part_file() {
         if started {
             break;
         }
-        assert!(t0.elapsed() < Duration::from_secs(10), "файл не начал качаться");
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "файл не начал качаться"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
     engine.handle(Command::Cancel(id.clone())).await.unwrap();
     let st = wait_terminal(&engine, &id, Duration::from_secs(10)).await;
     assert_eq!(st, TaskStatus::Canceled);
-    assert!(!part.exists(), ".part должен быть удалён при keep_part_on_cancel = false");
+    assert!(
+        !part.exists(),
+        ".part должен быть удалён при keep_part_on_cancel = false"
+    );
     assert!(!dest.join("share/slow.bin").exists());
 }
 
@@ -1123,7 +1230,10 @@ async fn remove_task_deletes_records_and_stops_download() {
         if started {
             break;
         }
-        assert!(t0.elapsed() < Duration::from_secs(10), "файл не начал качаться");
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "файл не начал качаться"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
@@ -1133,7 +1243,10 @@ async fn remove_task_deletes_records_and_stops_download() {
 
     // Даём координатору время завершиться — запись не должна воскреснуть.
     tokio::time::sleep(Duration::from_millis(400)).await;
-    assert!(store.get_task(&id).unwrap().is_none(), "удалённая задача вернулась в базу");
+    assert!(
+        store.get_task(&id).unwrap().is_none(),
+        "удалённая задача вернулась в базу"
+    );
     assert!(engine.status_of(&id).is_none());
 }
 
@@ -1165,7 +1278,10 @@ async fn non_retryable_404_fails_file_without_retries() {
 async fn many_files_download_fast_and_persist() {
     let mut b = MockBuilder::new("big");
     for i in 0..1500 {
-        b = b.file(&format!("/dir{}/f{i:04}.bin", i % 15), gen_data(2048, (i % 200) as u8));
+        b = b.file(
+            &format!("/dir{}/f{i:04}.bin", i % 15),
+            gen_data(2048, (i % 200) as u8),
+        );
     }
     let mock = b.page_cap(500).start().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -1182,13 +1298,23 @@ async fn many_files_download_fast_and_persist() {
     assert_eq!(st, TaskStatus::Completed);
     let files = store.list_files(&id).unwrap();
     assert_eq!(files.len(), 1500);
-    assert!(files.iter().all(|f| f.status == FileStatus::Done && f.bytes_done == f.size));
+    assert!(
+        files
+            .iter()
+            .all(|f| f.status == FileStatus::Done && f.bytes_done == f.size)
+    );
     let task = store.get_task(&id).unwrap().unwrap();
     assert_eq!(task.total_files, 1500);
     assert_eq!(task.done_files, 1500);
     assert_eq!(task.done_bytes, 1500 * 2048);
-    eprintln!("many_files: 1500 файлов за {elapsed:?}, пик параллельности {}", mock.max_inflight());
-    assert!(elapsed < Duration::from_secs(30), "слишком медленно: {elapsed:?}");
+    eprintln!(
+        "many_files: 1500 файлов за {elapsed:?}, пик параллельности {}",
+        mock.max_inflight()
+    );
+    assert!(
+        elapsed < Duration::from_secs(30),
+        "слишком медленно: {elapsed:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1219,9 +1345,9 @@ async fn skip_file_then_enable_back_after_completion() {
             && files
                 .iter()
                 .any(|f| f.remote_path.ends_with("/a.bin") && f.bytes_done > 0)
-            {
-                break fb.idx;
-            }
+        {
+            break fb.idx;
+        }
         assert!(
             t0.elapsed() < Duration::from_secs(10),
             "список файлов/старт не появились"
@@ -1235,7 +1361,10 @@ async fn skip_file_then_enable_back_after_completion() {
     assert_eq!(st, TaskStatus::Completed);
     assert!(dest.join("share/a.bin").exists());
     assert!(dest.join("share/c.bin").exists());
-    assert!(!dest.join("share/b.bin").exists(), "пропущенный файл не скачан");
+    assert!(
+        !dest.join("share/b.bin").exists(),
+        "пропущенный файл не скачан"
+    );
     let task = engine.snapshot_task(&id).unwrap().unwrap();
     assert_eq!(task.total_files, 2);
     assert_eq!(task.done_files, 2);

@@ -1,10 +1,10 @@
 //! Окно «Выгрузка на Диск» и его обработчики: выбор файлов/папок, браузер
 //! папок на Диске, создание папки, запуск выгрузки.
 
+use crate::Root;
 use crate::prelude::*;
 use crate::theme::*;
 use crate::util::*;
-use crate::Root;
 
 impl Root {
     /// Открыть окно «Выгрузка на Диск». `picks` — уже выбранные пути
@@ -41,9 +41,10 @@ impl Root {
                 rfd::FileDialog::new().pick_files()
             };
             if let Some(v) = picked
-                && !v.is_empty() {
-                    *slot.lock().unwrap() = Some(v);
-                }
+                && !v.is_empty()
+            {
+                *slot.lock().unwrap() = Some(v);
+            }
         });
     }
 
@@ -275,7 +276,12 @@ impl Root {
                         .px_2()
                         .py_1()
                         .text_xs()
-                        .child(div().max_w(px(360.)).truncate().child(p.display().to_string()))
+                        .child(
+                            div()
+                                .max_w(px(360.))
+                                .truncate()
+                                .child(p.display().to_string()),
+                        )
                         .child(
                             div()
                                 .id(SharedString::from(format!("upload-pick-x-{i}")))
@@ -299,7 +305,9 @@ impl Root {
                 .text_xs()
                 .text_color(pal.muted)
                 .whitespace_normal()
-                .child("Можно выбрать и файлы, и папки — папки обходятся целиком вместе с подпапками."),
+                .child(
+                    "Можно выбрать и файлы, и папки — папки обходятся целиком вместе с подпапками.",
+                ),
         );
         panel = panel.child(block);
 
@@ -338,14 +346,16 @@ impl Root {
                             .truncate()
                             .child(self.upload_dest.clone()),
                     )
-                    .child(div().text_xs().text_color(pal.muted).child(if self.upload_picker_open {
-                        "свернуть ▴"
-                    } else {
-                        "изменить ▾"
-                    }))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                        this.toggle_upload_picker(cx)
-                    })),
+                    .child(div().text_xs().text_color(pal.muted).child(
+                        if self.upload_picker_open {
+                            "свернуть ▴"
+                        } else {
+                            "изменить ▾"
+                        },
+                    ))
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _w, cx| this.toggle_upload_picker(cx)),
+                    ),
             );
         if self.upload_picker_open {
             let mut pk = div().flex().flex_col().gap_1();
@@ -359,17 +369,18 @@ impl Root {
                 .text_xs()
                 .text_color(pal.muted)
                 .child("Папка:");
-            crumbs = crumbs.child(
-                div()
-                    .id("upload-crumb-root")
-                    .cursor_pointer()
-                    .text_color(pal.accent)
-                    .hover(|s| s.underline())
-                    .child("/")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                        this.upload_goto("/".into(), cx)
-                    })),
-            );
+            crumbs =
+                crumbs.child(
+                    div()
+                        .id("upload-crumb-root")
+                        .cursor_pointer()
+                        .text_color(pal.accent)
+                        .hover(|s| s.underline())
+                        .child("/")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                            this.upload_goto("/".into(), cx)
+                        })),
+                );
             let mut acc = String::new();
             for (ci, seg) in self
                 .upload_cur_dir
@@ -380,19 +391,17 @@ impl Root {
                 acc.push('/');
                 acc.push_str(seg);
                 let target = acc.clone();
-                crumbs = crumbs
-                    .child(div().child("/"))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("upload-crumb-{ci}")))
-                            .cursor_pointer()
-                            .text_color(pal.accent)
-                            .hover(|s| s.underline())
-                            .child(seg.to_string())
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                this.upload_goto(target.clone(), cx)
-                            })),
-                    );
+                crumbs = crumbs.child(div().child("/")).child(
+                    div()
+                        .id(SharedString::from(format!("upload-crumb-{ci}")))
+                        .cursor_pointer()
+                        .text_color(pal.accent)
+                        .hover(|s| s.underline())
+                        .child(seg.to_string())
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.upload_goto(target.clone(), cx)
+                        })),
+                );
             }
             if self.upload_cur_dir == self.upload_dest {
                 crumbs = crumbs.child(div().text_color(pal.ok).child("✓ выбрана"));
@@ -404,7 +413,11 @@ impl Root {
                 .id("upload-folder-list")
                 .flex()
                 .flex_col()
-                .max_h(if self.upload_folders_big { px(420.) } else { px(180.) })
+                .max_h(if self.upload_folders_big {
+                    px(420.)
+                } else {
+                    px(180.)
+                })
                 .overflow_y_scroll()
                 .rounded(px(8.))
                 .border_1()
@@ -473,9 +486,9 @@ impl Root {
                         row = row.child(div().text_xs().text_color(pal.ok).child("✓ выбрана"));
                     }
                     let dir2 = dir.clone();
-                    list = list.child(row.on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                        this.upload_goto(dir2.clone(), cx)
-                    })));
+                    list = list.child(row.on_click(cx.listener(
+                        move |this, _: &ClickEvent, _w, cx| this.upload_goto(dir2.clone(), cx),
+                    )));
                 }
             } else {
                 list = list.child(
@@ -505,7 +518,9 @@ impl Root {
                                 .min_w_0()
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                                    cx.listener(|_, _: &MouseDownEvent, _w, cx| {
+                                        cx.stop_propagation()
+                                    }),
                                 )
                                 .child(Input::new(&self.upload_new_input)),
                         )
@@ -625,7 +640,11 @@ impl Root {
                     }
                 })
                 .collect();
-            format!("Будет выгружено: {} → {}", parts.join(", "), self.upload_dest)
+            format!(
+                "Будет выгружено: {} → {}",
+                parts.join(", "),
+                self.upload_dest
+            )
         };
         panel = panel.child(
             div()
@@ -664,7 +683,9 @@ impl Root {
                     Button::new("upload-submit")
                         .primary()
                         .label("Выгрузить")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.submit_upload(cx))),
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _w, cx| this.submit_upload(cx)),
+                        ),
                 ),
         );
 

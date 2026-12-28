@@ -1,7 +1,7 @@
 use crate::error::{ApiError, ApiResult};
 use crate::models::{DiskInfo, Link, PublicMeta};
-use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use std::sync::{Arc, RwLock};
 
 /// Базовый адрес REST API Яндекс.Диска.
@@ -135,7 +135,9 @@ impl DiskClient {
         let message = parsed
             .as_ref()
             .and_then(|b| b.description.clone().or_else(|| b.message.clone()))
-            .unwrap_or_else(|| String::from_utf8_lossy(&bytes[..bytes.len().min(300)]).into_owned());
+            .unwrap_or_else(|| {
+                String::from_utf8_lossy(&bytes[..bytes.len().min(300)]).into_owned()
+            });
         ApiError::Api {
             status,
             code,
@@ -176,7 +178,11 @@ impl DiskClient {
     /// Свежая ссылка на скачивание файла из публичного ресурса.
     ///
     /// Ссылку нельзя кэшировать надолго: запрашивать перед каждой попыткой/докачкой.
-    pub async fn public_download_href(&self, public_key: &str, path: Option<&str>) -> ApiResult<String> {
+    pub async fn public_download_href(
+        &self,
+        public_key: &str,
+        path: Option<&str>,
+    ) -> ApiResult<String> {
         let mut query: Vec<(&str, &str)> = vec![("public_key", public_key)];
         if let Some(p) = path {
             query.push(("path", p));
@@ -218,11 +224,8 @@ impl DiskClient {
     pub async fn list_folder(&self, path: &str, limit: u32, offset: u32) -> ApiResult<PublicMeta> {
         let limit_s = limit.to_string();
         let offset_s = offset.to_string();
-        let query: Vec<(&str, &str)> = vec![
-            ("path", path),
-            ("limit", &limit_s),
-            ("offset", &offset_s),
-        ];
+        let query: Vec<(&str, &str)> =
+            vec![("path", path), ("limit", &limit_s), ("offset", &offset_s)];
         let resp = self
             .auth(self.http.get(self.url("/v1/disk/resources")))
             .query(&query)
@@ -234,7 +237,11 @@ impl DiskClient {
     /// Свежая ссылка на скачивание файла со своего диска.
     pub async fn download_href(&self, path: &str) -> ApiResult<String> {
         let resp = self
-            .auth(self.http.get(self.url("/v1/disk/resources/download")).query(&[("path", path)]))
+            .auth(
+                self.http
+                    .get(self.url("/v1/disk/resources/download"))
+                    .query(&[("path", path)]),
+            )
             .send()
             .await?;
         let link: Link = Self::parse(resp).await?;
@@ -346,10 +353,11 @@ impl DiskClient {
     /// Публичные ссылка и ключ ресурса (`fields=public_key,public_url`).
     pub async fn resource_public(&self, path: &str) -> ApiResult<(Option<String>, Option<String>)> {
         let resp = self
-            .auth(self.http.get(self.url("/v1/disk/resources")).query(&[
-                ("path", path),
-                ("fields", "public_key,public_url"),
-            ]))
+            .auth(
+                self.http
+                    .get(self.url("/v1/disk/resources"))
+                    .query(&[("path", path), ("fields", "public_key,public_url")]),
+            )
             .send()
             .await?;
         let meta: PublicMeta = Self::parse(resp).await?;
@@ -359,7 +367,11 @@ impl DiskClient {
     /// Создать папку на своём диске (409 «уже существует» считается успехом).
     pub async fn create_folder(&self, path: &str) -> ApiResult<()> {
         let resp = self
-            .auth(self.http.put(self.url("/v1/disk/resources")).query(&[("path", path)]))
+            .auth(
+                self.http
+                    .put(self.url("/v1/disk/resources"))
+                    .query(&[("path", path)]),
+            )
             .send()
             .await?;
         let status = resp.status();

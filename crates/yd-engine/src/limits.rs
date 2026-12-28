@@ -98,11 +98,7 @@ impl TransferLimiter {
 impl Drop for TransferPermit<'_> {
     fn drop(&mut self) {
         {
-            let mut st = self
-                .limiter
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let mut st = self.limiter.state.lock().unwrap_or_else(|e| e.into_inner());
             st.active = st.active.saturating_sub(1);
         }
         self.limiter.notify.notify_waiters();
@@ -127,9 +123,10 @@ impl PathLocks {
         let key = normalize_key(path);
         let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = map.get(&key)
-            && let Some(existing) = entry.upgrade() {
-                return existing;
-            }
+            && let Some(existing) = entry.upgrade()
+        {
+            return existing;
+        }
         if map.len() >= 1024 {
             map.retain(|_, w| w.strong_count() > 0);
         }
@@ -144,9 +141,5 @@ impl PathLocks {
 fn normalize_key(path: &Path) -> String {
     let abs: PathBuf = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let s = abs.to_string_lossy().replace('/', "\\");
-    if cfg!(windows) {
-        s.to_lowercase()
-    } else {
-        s
-    }
+    if cfg!(windows) { s.to_lowercase() } else { s }
 }

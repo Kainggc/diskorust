@@ -17,12 +17,14 @@ use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router}
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use yd_core::AppPaths;
-use yd_service::{
-    ControlClient, CreateDownloadRequest, CreateUploadRequest, ErrorEnvelope,
-};
+use yd_service::{ControlClient, CreateDownloadRequest, CreateUploadRequest, ErrorEnvelope};
 
 #[derive(Parser, Debug)]
-#[command(name = "yadirust-mcp", version, about = "MCP-сервер для Yadirust (stdio)")]
+#[command(
+    name = "yadirust-mcp",
+    version,
+    about = "MCP-сервер для Yadirust (stdio)"
+)]
 struct Args {
     /// Путь к control.json запущенного приложения (по умолчанию в APPDATA).
     #[arg(long)]
@@ -171,7 +173,10 @@ impl YadiskMcp {
     #[tool(name = "yd_get_task")]
     async fn yd_get_task(
         &self,
-        Parameters(GetTaskParams { task_id, only_failed }): Parameters<GetTaskParams>,
+        Parameters(GetTaskParams {
+            task_id,
+            only_failed,
+        }): Parameters<GetTaskParams>,
     ) -> Result<String, rmcp::ErrorData> {
         let c = self.client()?;
         let mut d = c.get_task(&task_id).await.map_err(mcp_err)?;
@@ -296,9 +301,15 @@ impl YadiskMcp {
             .await
             .map_err(mcp_err)?;
         Ok(if p.skipped {
-            format!("Файлы {:?} задачи {} помечены «не скачивать».", p.indices, p.task_id)
+            format!(
+                "Файлы {:?} задачи {} помечены «не скачивать».",
+                p.indices, p.task_id
+            )
         } else {
-            format!("Файлы {:?} задачи {} снова будут скачаны.", p.indices, p.task_id)
+            format!(
+                "Файлы {:?} задачи {} снова будут скачаны.",
+                p.indices, p.task_id
+            )
         })
     }
 

@@ -106,10 +106,9 @@ impl AppService {
             Some(b) => DiskClient::with_base(b, None),
             None => DiskClient::new(),
         };
-        if persist_token
-            && let Some(t) = crate::account::load_token() {
-                api.set_token(Some(t));
-            }
+        if persist_token && let Some(t) = crate::account::load_token() {
+            api.set_token(Some(t));
+        }
         let engine = Arc::new(Engine::with_clients(
             store.clone(),
             api.clone(),
@@ -180,7 +179,11 @@ impl AppService {
         // настройки не меняем), в state.db он не пишется.
         if let Some(v) = &patch.oauth_client_secret {
             let v = v.trim();
-            let next = if v.is_empty() { None } else { Some(v.to_string()) };
+            let next = if v.is_empty() {
+                None
+            } else {
+                Some(v.to_string())
+            };
             if self.persist_token {
                 match &next {
                     Some(sec) => crate::account::save_secret(sec).map_err(|e| {
@@ -224,7 +227,11 @@ impl AppService {
         }
         if let Some(v) = &patch.oauth_client_id {
             let v = v.trim();
-            cur.oauth_client_id = if v.is_empty() { None } else { Some(v.to_string()) };
+            cur.oauth_client_id = if v.is_empty() {
+                None
+            } else {
+                Some(v.to_string())
+            };
         }
         if let Some(v) = patch.check_updates_on_start {
             cur.check_updates_on_start = v;
@@ -269,7 +276,9 @@ impl AppService {
         };
         let id = self.engine.create_download_task(&req.url, dest, options)?;
         self.engine
-            .handle(Command::StartDownload { task_id: id.clone() })
+            .handle(Command::StartDownload {
+                task_id: id.clone(),
+            })
             .await?;
         tracing::info!(task = %id, "создана задача скачивания");
         Ok(id)
@@ -301,7 +310,9 @@ impl AppService {
             .engine
             .create_upload_task(req.paths, &req.dest_dir, options)?;
         self.engine
-            .handle(Command::StartUpload { task_id: id.clone() })
+            .handle(Command::StartUpload {
+                task_id: id.clone(),
+            })
             .await?;
         tracing::info!(task = %id, "создана задача выгрузки");
         Ok(id)
@@ -343,7 +354,10 @@ impl AppService {
 
     pub async fn verify(&self, id: &str) -> CoreResult<()> {
         self.ensure_exists(id)?;
-        let r = self.engine.handle(Command::VerifyOnly(id.to_string())).await;
+        let r = self
+            .engine
+            .handle(Command::VerifyOnly(id.to_string()))
+            .await;
         if r.is_ok() {
             tracing::info!(task = %id, "проверка хэшей");
         }
@@ -502,12 +516,12 @@ impl AppService {
     }
 
     /// То же, что `set_token`, но с записью способа подключения (`token` / `code`).
-    pub async fn set_token_with_method(&self, token: &str, method: &str) -> Result<DiskInfo, ApiError> {
-        let token = token
-            .trim()
-            .trim_start_matches("OAuth ")
-            .trim()
-            .to_string();
+    pub async fn set_token_with_method(
+        &self,
+        token: &str,
+        method: &str,
+    ) -> Result<DiskInfo, ApiError> {
+        let token = token.trim().trim_start_matches("OAuth ").trim().to_string();
         if token.is_empty() {
             return Err(ApiError::Api {
                 status: 400,
@@ -521,9 +535,10 @@ impl AppService {
         match self.api.disk_info().await {
             Ok(info) => {
                 if self.persist_token
-                    && let Err(e) = crate::account::save_token(&token) {
-                        tracing::warn!("не удалось сохранить токен в диспетчер учётных данных: {e}");
-                    }
+                    && let Err(e) = crate::account::save_token(&token)
+                {
+                    tracing::warn!("не удалось сохранить токен в диспетчер учётных данных: {e}");
+                }
                 self.set_auth_method(Some(method));
                 tracing::info!(method = %method, "аккаунт подключён");
                 Ok(info)
@@ -554,10 +569,16 @@ impl AppService {
 
     fn oauth_app(&self) -> CoreResult<yd_api::OAuthApp> {
         let s = self.settings();
-        let cid = s.oauth_client_id.clone().unwrap_or_default().trim().to_string();
+        let cid = s
+            .oauth_client_id
+            .clone()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         if cid.is_empty() {
             return Err(CoreError::InvalidInput(
-                "не задан ClientID приложения Яндекс OAuth: укажите oauth_client_id в настройках".into(),
+                "не задан ClientID приложения Яндекс OAuth: укажите oauth_client_id в настройках"
+                    .into(),
             ));
         }
         Ok(yd_api::OAuthApp {
@@ -572,7 +593,10 @@ impl AppService {
 
     /// Текущее состояние входа по коду.
     pub fn device_state(&self) -> DeviceState {
-        self.device.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.device
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Начать вход по коду: запросить у Яндекса `user_code`, показать его
@@ -637,12 +661,23 @@ impl AppService {
                         *svc.device.write().unwrap_or_else(|e| e.into_inner()) = match res {
                             Ok(info) => DeviceState {
                                 state: "done".to_string(),
-                                message: Some(format!("Аккаунт подключён: {}", info.user.as_ref().and_then(|u| u.login.clone().or_else(|| u.display_name.clone())).unwrap_or_else(|| "аккаунт".into()))),
+                                message: Some(format!(
+                                    "Аккаунт подключён: {}",
+                                    info.user
+                                        .as_ref()
+                                        .and_then(|u| u
+                                            .login
+                                            .clone()
+                                            .or_else(|| u.display_name.clone()))
+                                        .unwrap_or_else(|| "аккаунт".into())
+                                )),
                                 ..Default::default()
                             },
                             Err(e) => DeviceState {
                                 state: "error".to_string(),
-                                message: Some(format!("токен получен, но Яндекс его не принял: {e}")),
+                                message: Some(format!(
+                                    "токен получен, но Яндекс его не принял: {e}"
+                                )),
                                 ..Default::default()
                             },
                         };
@@ -663,7 +698,12 @@ impl AppService {
     }
 
     /// Список папки на своём Диске.
-    pub async fn list_remote(&self, path: &str, limit: u32, offset: u32) -> Result<PublicMeta, ApiError> {
+    pub async fn list_remote(
+        &self,
+        path: &str,
+        limit: u32,
+        offset: u32,
+    ) -> Result<PublicMeta, ApiError> {
         if !self.api.has_token() {
             return Err(Self::no_token_error());
         }
@@ -683,7 +723,10 @@ impl AppService {
         if path.is_empty() || path == "/" {
             return Err(CoreError::InvalidInput("не указан путь папки".into()));
         }
-        self.api.create_folder(path).await.map_err(Self::api_core_err)
+        self.api
+            .create_folder(path)
+            .await
+            .map_err(Self::api_core_err)
     }
 
     // ---------- Публичные ссылки (publish / unpublish) ----------
@@ -700,7 +743,11 @@ impl AppService {
             ));
         }
         self.api.publish(path).await.map_err(Self::api_core_err)?;
-        let (url, key) = self.api.resource_public(path).await.map_err(Self::api_core_err)?;
+        let (url, key) = self
+            .api
+            .resource_public(path)
+            .await
+            .map_err(Self::api_core_err)?;
         let url = url.ok_or_else(|| {
             CoreError::Api(format!("Яндекс не вернул публичную ссылку для {path}"))
         })?;
@@ -791,9 +838,10 @@ impl AppService {
         let mut out = Vec::new();
         for (id, json) in self.store.list_public_links()? {
             if let Ok(links) = serde_json::from_str::<Vec<PublicLink>>(&json)
-                && !links.is_empty() {
-                    out.push((id, links));
-                }
+                && !links.is_empty()
+            {
+                out.push((id, links));
+            }
         }
         Ok(out)
     }
@@ -875,7 +923,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
         let svc = AppService::new(paths.clone()).unwrap();
-        assert_eq!(svc.settings().concurrency, yd_core::settings::DEFAULT_CONCURRENCY);
+        assert_eq!(
+            svc.settings().concurrency,
+            yd_core::settings::DEFAULT_CONCURRENCY
+        );
 
         let custom = dir.path().join("Мои загрузки");
         let resp = svc
@@ -917,7 +968,9 @@ mod tests {
                 .set_setting(SETTINGS_KEY, &serde_json::to_string(&s).unwrap())
                 .unwrap();
         }
-        let err = AppService::new(paths).err().expect("новая схема настроек должна отклоняться");
+        let err = AppService::new(paths)
+            .err()
+            .expect("новая схема настроек должна отклоняться");
         assert!(err.to_string().contains("более новой версией"), "{err}");
     }
 
@@ -968,9 +1021,15 @@ mod tests {
 
         let d = svc.task_detail_page("pg1", false, 0, 2).unwrap();
         assert_eq!((d.total, d.offset, d.limit), (5, 0, 2));
-        assert_eq!(d.files.iter().map(|f| f.idx).collect::<Vec<_>>(), vec![0, 1]);
+        assert_eq!(
+            d.files.iter().map(|f| f.idx).collect::<Vec<_>>(),
+            vec![0, 1]
+        );
         let d = svc.task_detail_page("pg1", false, 2, 2).unwrap();
-        assert_eq!(d.files.iter().map(|f| f.idx).collect::<Vec<_>>(), vec![2, 3]);
+        assert_eq!(
+            d.files.iter().map(|f| f.idx).collect::<Vec<_>>(),
+            vec![2, 3]
+        );
         // Без окна — весь список (совместимость).
         let d = svc.task_detail("pg1", false).unwrap();
         assert_eq!(d.files.len(), 5);

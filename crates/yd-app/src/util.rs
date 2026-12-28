@@ -49,8 +49,20 @@ pub(crate) fn account_login(info: &DiskInfo) -> String {
 pub(crate) fn task_status_text(s: TaskStatus, upload: bool) -> &'static str {
     match s {
         TaskStatus::Queued => "в очереди",
-        TaskStatus::Scanning => if upload { "обход папок" } else { "обход ссылки" },
-        TaskStatus::Running => if upload { "выгружается" } else { "качается" },
+        TaskStatus::Scanning => {
+            if upload {
+                "обход папок"
+            } else {
+                "обход ссылки"
+            }
+        }
+        TaskStatus::Running => {
+            if upload {
+                "выгружается"
+            } else {
+                "качается"
+            }
+        }
         TaskStatus::Paused => "пауза",
         TaskStatus::Verifying => "проверка",
         TaskStatus::Completed => "готово",
@@ -202,7 +214,10 @@ pub(crate) fn build_file_rows(
             None => "",
         };
         if !parent.is_empty() {
-            children.entry(parent.to_string()).or_default().push(d.clone());
+            children
+                .entry(parent.to_string())
+                .or_default()
+                .push(d.clone());
         }
     }
     // Поддеревья снизу вверх: subtree[d] = прямые файлы d + поддеревья детей.
@@ -245,15 +260,14 @@ pub(crate) fn build_file_rows(
             depth,
             files: files_in_tree,
         });
-        if !collapsed_now
-            && let Some(positions) = dirs.get(&d) {
-                for pos in positions {
-                    out.push(FileListRow::File {
-                        pos: *pos,
-                        depth: depth + 1,
-                    });
-                }
+        if !collapsed_now && let Some(positions) = dirs.get(&d) {
+            for pos in positions {
+                out.push(FileListRow::File {
+                    pos: *pos,
+                    depth: depth + 1,
+                });
             }
+        }
     }
     out
 }
@@ -338,7 +352,9 @@ mod tests {
         let descr: Vec<String> = rows
             .iter()
             .map(|r| match r {
-                FileListRow::Dir { path, depth, files, .. } => {
+                FileListRow::Dir {
+                    path, depth, files, ..
+                } => {
                     format!("D:{path}:{depth}:{}", files.len())
                 }
                 FileListRow::File { pos, depth } => format!("F:{pos}:{depth}"),

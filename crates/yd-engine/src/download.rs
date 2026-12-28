@@ -2,7 +2,7 @@
 //! Range-докачка из `.part`, инкрементальный хэш, ретраи.
 
 use crate::engine::{Engine, EngineConfig, FileSlot, TaskRuntime};
-use crate::verify::{part_path, Hasher};
+use crate::verify::{Hasher, part_path};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -710,7 +710,10 @@ async fn resync_after_error(
     hasher: &mut Option<Hasher>,
     algo: Option<HashAlgo>,
 ) -> Result<(), String> {
-    let real = tokio::fs::metadata(fs_path(part)).await.map(|m| m.len()).unwrap_or(0);
+    let real = tokio::fs::metadata(fs_path(part))
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
     let counted = *offset;
     if counted != real {
         if counted > real {
@@ -721,7 +724,11 @@ async fn resync_after_error(
         slot.bytes_done.store(real, Ordering::Relaxed);
         *offset = real;
         *hasher = match algo {
-            Some(a) if real > 0 => Some(prehash_part(part, real, a).await.map_err(|e| e.to_string())?),
+            Some(a) if real > 0 => Some(
+                prehash_part(part, real, a)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            ),
             Some(a) => Some(Hasher::new(a)),
             None => None,
         };
@@ -829,12 +836,13 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
     let target = rt.task.dest_dir.join(&slot.local_rel);
     let part = part_path(&target);
     if let Some(parent) = target.parent()
-        && let Err(e) = tokio::fs::create_dir_all(fs_path(parent)).await {
-            return FileOutcome::Failed(format!(
-                "не удалось создать папку {}: {e}",
-                parent.display()
-            ));
-        }
+        && let Err(e) = tokio::fs::create_dir_all(fs_path(parent)).await
+    {
+        return FileOutcome::Failed(format!(
+            "не удалось создать папку {}: {e}",
+            parent.display()
+        ));
+    }
 
     let want_verify = opts.verify;
     let algo = if want_verify {
@@ -851,26 +859,27 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
     // Итоговый файл уже на месте и совпадает (например, сбой между rename и чекпоинтом).
     if slot.size > 0
         && let Ok(m) = tokio::fs::metadata(fs_path(&target)).await
-            && m.len() == slot.size {
-                let ok = match (algo, expected.clone()) {
-                    (Some(a), Some(exp)) => {
-                        let path = target.clone();
-                        match tokio::task::spawn_blocking(move || crate::verify::hash_file(&path, a)).await
-                        {
-                            Ok(Ok(h)) => h.eq_ignore_ascii_case(&exp),
-                            _ => false,
-                        }
-                    }
-                    _ => true,
-                };
-                if ok {
-                    if tokio::fs::metadata(fs_path(&part)).await.is_ok() {
-                        let _ = tokio::fs::remove_file(fs_path(&part)).await;
-                    }
-                    slot.set_error(None);
-                    return FileOutcome::Done;
+        && m.len() == slot.size
+    {
+        let ok = match (algo, expected.clone()) {
+            (Some(a), Some(exp)) => {
+                let path = target.clone();
+                match tokio::task::spawn_blocking(move || crate::verify::hash_file(&path, a)).await
+                {
+                    Ok(Ok(h)) => h.eq_ignore_ascii_case(&exp),
+                    _ => false,
                 }
             }
+            _ => true,
+        };
+        if ok {
+            if tokio::fs::metadata(fs_path(&part)).await.is_ok() {
+                let _ = tokio::fs::remove_file(fs_path(&part)).await;
+            }
+            slot.set_error(None);
+            return FileOutcome::Done;
+        }
+    }
 
     // Смещение докачки = размер .part на диске (а не сохранённое в базе число).
     let mut offset = match tokio::fs::metadata(fs_path(&part)).await {
@@ -1105,7 +1114,15 @@ mod tests {
     #[test]
     fn sanitize_strips_windows_illegal_chars() {
         let bad = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
-        for raw in ["a<b>:c?.txt", "foo/bar\\baz.bin", "..", "../..", "   ", "CON", "имя: с двоеточием.txt"] {
+        for raw in [
+            "a<b>:c?.txt",
+            "foo/bar\\baz.bin",
+            "..",
+            "../..",
+            "   ",
+            "CON",
+            "имя: с двоеточием.txt",
+        ] {
             let s = sanitize_name(raw);
             assert!(!s.is_empty(), "пустое имя для {raw:?}");
             assert!(!s.contains(bad), "недопустимый символ в {s:?} (из {raw:?})");
@@ -1126,11 +1143,19 @@ mod tests {
     fn sanitize_truncates_long_name_so_part_fits() {
         let raw = format!("{}.mp4", "Ф".repeat(300));
         let name = sanitize_name(&raw);
-        assert!(utf16_units(&name) <= MAX_LOCAL_NAME_UNITS, "единиц: {}", utf16_units(&name));
+        assert!(
+            utf16_units(&name) <= MAX_LOCAL_NAME_UNITS,
+            "единиц: {}",
+            utf16_units(&name)
+        );
         assert!(name.ends_with(".mp4"), "расширение сохранено: {name}");
         let part = crate::verify::part_path(Path::new(&name));
         let part_name = part.file_name().unwrap().to_string_lossy().to_string();
-        assert!(utf16_units(&part_name) <= 255, "имя .part: {}", utf16_units(&part_name));
+        assert!(
+            utf16_units(&part_name) <= 255,
+            "имя .part: {}",
+            utf16_units(&part_name)
+        );
     }
 
     #[test]

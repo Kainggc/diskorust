@@ -293,7 +293,13 @@ mod tests {
         }
         assert_eq!(h.finalize_hex(), "F76ACEA396FBD1097F8A679965399D11A2210F98");
         assert_eq!(
-            verify_entry(&big, None, None, Some("f76acea396fbd1097f8a679965399d11a2210f98")).unwrap(),
+            verify_entry(
+                &big,
+                None,
+                None,
+                Some("f76acea396fbd1097f8a679965399d11a2210f98")
+            )
+            .unwrap(),
             Some(true)
         );
     }

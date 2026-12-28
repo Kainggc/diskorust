@@ -1,11 +1,11 @@
 //! Клиент контрольного API (используется `yd-mcp` и `yd-cli`).
 
+use crate::control::ControlInfo;
 use crate::dto::*;
 use crate::error::ControlError;
-use crate::control::ControlInfo;
-use yd_api::netcheck::ConnectionInfo;
 use serde::de::DeserializeOwned;
 use std::path::Path;
+use yd_api::netcheck::ConnectionInfo;
 
 /// Клиент loopback-API, который держит GUI-процесс.
 #[derive(Clone)]
@@ -26,7 +26,10 @@ impl ControlClient {
 
     /// Клиент по данным `control.json`.
     pub fn from_info(info: &ControlInfo) -> Self {
-        Self::new(format!("http://127.0.0.1:{}", info.port), info.token.clone())
+        Self::new(
+            format!("http://127.0.0.1:{}", info.port),
+            info.token.clone(),
+        )
     }
 
     /// Найти запущенное приложение по файлу `control.json`.
@@ -46,8 +49,7 @@ impl ControlClient {
         let status = resp.status();
         let bytes = resp.bytes().await?;
         if status.is_success() {
-            serde_json::from_slice(&bytes)
-                .map_err(|e| ControlError::Decode(format!("{e}")))
+            serde_json::from_slice(&bytes).map_err(|e| ControlError::Decode(format!("{e}")))
         } else {
             Err(ControlError::Api {
                 status: status.as_u16(),
@@ -57,12 +59,18 @@ impl ControlClient {
     }
 
     pub async fn status(&self) -> Result<StatusResponse, ControlError> {
-        let resp = self.req(reqwest::Method::GET, "/api/v1/status").send().await?;
+        let resp = self
+            .req(reqwest::Method::GET, "/api/v1/status")
+            .send()
+            .await?;
         Self::parse(resp).await
     }
 
     pub async fn list_tasks(&self) -> Result<Vec<yd_core::Task>, ControlError> {
-        let resp = self.req(reqwest::Method::GET, "/api/v1/tasks").send().await?;
+        let resp = self
+            .req(reqwest::Method::GET, "/api/v1/tasks")
+            .send()
+            .await?;
         Self::parse(resp).await
     }
 
@@ -98,7 +106,10 @@ impl ControlClient {
         Self::parse(resp).await
     }
 
-    pub async fn add_download(&self, body: &CreateDownloadRequest) -> Result<TaskAccepted, ControlError> {
+    pub async fn add_download(
+        &self,
+        body: &CreateDownloadRequest,
+    ) -> Result<TaskAccepted, ControlError> {
         let resp = self
             .req(reqwest::Method::POST, "/api/v1/downloads")
             .json(body)
@@ -107,7 +118,10 @@ impl ControlClient {
         Self::parse(resp).await
     }
 
-    pub async fn add_upload(&self, body: &CreateUploadRequest) -> Result<TaskAccepted, ControlError> {
+    pub async fn add_upload(
+        &self,
+        body: &CreateUploadRequest,
+    ) -> Result<TaskAccepted, ControlError> {
         let resp = self
             .req(reqwest::Method::POST, "/api/v1/uploads")
             .json(body)
@@ -134,7 +148,10 @@ impl ControlClient {
 
     async fn action(&self, task_id: &str, action: &str) -> Result<(), ControlError> {
         let resp = self
-            .req(reqwest::Method::POST, &format!("/api/v1/tasks/{task_id}/{action}"))
+            .req(
+                reqwest::Method::POST,
+                &format!("/api/v1/tasks/{task_id}/{action}"),
+            )
             .send()
             .await?;
         if resp.status().is_success() {
@@ -194,11 +211,17 @@ impl ControlClient {
     }
 
     pub async fn get_settings(&self) -> Result<SettingsResponse, ControlError> {
-        let resp = self.req(reqwest::Method::GET, "/api/v1/settings").send().await?;
+        let resp = self
+            .req(reqwest::Method::GET, "/api/v1/settings")
+            .send()
+            .await?;
         Self::parse(resp).await
     }
 
-    pub async fn patch_settings(&self, patch: &SettingsPatch) -> Result<SettingsResponse, ControlError> {
+    pub async fn patch_settings(
+        &self,
+        patch: &SettingsPatch,
+    ) -> Result<SettingsResponse, ControlError> {
         let resp = self
             .req(reqwest::Method::PATCH, "/api/v1/settings")
             .json(patch)
@@ -209,7 +232,10 @@ impl ControlClient {
 
     /// Аккаунт Яндекс.Диска: подключён ли и его данные.
     pub async fn account(&self) -> Result<AccountResponse, ControlError> {
-        let resp = self.req(reqwest::Method::GET, "/api/v1/account").send().await?;
+        let resp = self
+            .req(reqwest::Method::GET, "/api/v1/account")
+            .send()
+            .await?;
         Self::parse(resp).await
     }
 
@@ -252,7 +278,10 @@ impl ControlClient {
         skipped: bool,
     ) -> Result<(), ControlError> {
         let resp = self
-            .req(reqwest::Method::POST, &format!("/api/v1/tasks/{id}/files/skip"))
+            .req(
+                reqwest::Method::POST,
+                &format!("/api/v1/tasks/{id}/files/skip"),
+            )
             .json(&SkipFilesRequest {
                 indices: indices.to_vec(),
                 skipped,
@@ -297,7 +326,10 @@ impl ControlClient {
     }
 
     pub async fn logout(&self) -> Result<AccountResponse, ControlError> {
-        let resp = self.req(reqwest::Method::DELETE, "/api/v1/account").send().await?;
+        let resp = self
+            .req(reqwest::Method::DELETE, "/api/v1/account")
+            .send()
+            .await?;
         Self::parse(resp).await
     }
 
@@ -322,7 +354,10 @@ impl ControlClient {
 
     /// Из какой страны/через какой IP видно подключение (VPN или напрямую).
     pub async fn connection_info(&self) -> Result<ConnectionInfo, ControlError> {
-        let resp = self.req(reqwest::Method::GET, "/api/v1/connection").send().await?;
+        let resp = self
+            .req(reqwest::Method::GET, "/api/v1/connection")
+            .send()
+            .await?;
         Self::parse(resp).await
     }
 

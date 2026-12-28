@@ -14,7 +14,7 @@ mod limits;
 pub mod upload;
 pub mod verify;
 
-pub use download::{sanitize_name, DownloadRequest, RemoteFile};
+pub use download::{DownloadRequest, RemoteFile, sanitize_name};
 pub use engine::{Command, Engine, EngineConfig, FileSlot, TaskRuntime};
 pub use events::EngineEvent;
-pub use verify::{hash_file, part_path, verify_entry, Hasher};
+pub use verify::{Hasher, hash_file, part_path, verify_entry};

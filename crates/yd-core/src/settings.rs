@@ -75,7 +75,9 @@ impl AppPaths {
     /// считаются фатальными). `control.json` не переносится — он от старого
     /// запущенного процесса.
     pub fn migrate_legacy(&self) {
-        let Some(old) = Self::legacy_dir() else { return };
+        let Some(old) = Self::legacy_dir() else {
+            return;
+        };
         if old == self.data_dir || std::fs::metadata(fs_path(&self.db_path())).is_ok() {
             return;
         }
@@ -83,17 +85,24 @@ impl AppPaths {
         {
             let name = "state.db";
             let src = old.join(name);
-            if std::fs::metadata(fs_path(&src)).map(|m| m.is_file()).unwrap_or(false) {
+            if std::fs::metadata(fs_path(&src))
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+            {
                 let dst = self.data_dir.join(name);
                 if std::fs::metadata(fs_path(&dst)).is_err()
                     && std::fs::rename(fs_path(&src), fs_path(&dst)).is_err()
-                        && std::fs::copy(fs_path(&src), fs_path(&dst)).is_ok() {
-                            let _ = std::fs::remove_file(fs_path(&src));
-                        }
+                    && std::fs::copy(fs_path(&src), fs_path(&dst)).is_ok()
+                {
+                    let _ = std::fs::remove_file(fs_path(&src));
+                }
             }
         }
         let old_logs = old.join("logs");
-        if std::fs::metadata(fs_path(&old_logs)).map(|m| m.is_dir()).unwrap_or(false) {
+        if std::fs::metadata(fs_path(&old_logs))
+            .map(|m| m.is_dir())
+            .unwrap_or(false)
+        {
             let new_logs = self.logs_dir();
             let _ = std::fs::create_dir_all(fs_path(&new_logs));
             if let Ok(rd) = std::fs::read_dir(fs_path(&old_logs)) {
@@ -260,11 +269,7 @@ impl AppSettings {
         }
         directories::UserDirs::new()
             .and_then(|u| u.download_dir().map(|d| d.join("yadirust")))
-            .unwrap_or_else(|| {
-                std::env::current_dir()
-                    .unwrap_or_default()
-                    .join("yadirust")
-            })
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("yadirust"))
     }
 }
 

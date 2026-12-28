@@ -69,11 +69,17 @@ impl UpdateClient {
 
     /// Последний опубликованный релиз репозитория.
     pub async fn latest(&self, repo: &str) -> ApiResult<ReleaseInfo> {
-        let url = format!("{}/repos/{repo}/releases/latest", self.base.trim_end_matches('/'));
+        let url = format!(
+            "{}/repos/{repo}/releases/latest",
+            self.base.trim_end_matches('/')
+        );
         let resp = self
             .http
             .get(&url)
-            .header("User-Agent", format!("Yadirust/{}", env!("CARGO_PKG_VERSION")))
+            .header(
+                "User-Agent",
+                format!("Yadirust/{}", env!("CARGO_PKG_VERSION")),
+            )
             .header("Accept", "application/vnd.github+json")
             .send()
             .await?;
@@ -86,7 +92,8 @@ impl UpdateClient {
                 retry_after: None,
             });
         }
-        if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        if status == reqwest::StatusCode::FORBIDDEN
+            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
         {
             return Err(ApiError::Api {
                 status: status.as_u16(),
@@ -149,10 +156,7 @@ impl UpdateClient {
 
 /// Убрать ведущую `v`/`V` и пробелы: `v0.2.0` → `0.2.0`.
 pub fn normalize_version(s: &str) -> String {
-    s.trim()
-        .trim_start_matches(['v', 'V'])
-        .trim()
-        .to_string()
+    s.trim().trim_start_matches(['v', 'V']).trim().to_string()
 }
 
 /// Числовая часть версии: `v1.2.3-rc1` → `(1, 2, 3)`.
@@ -217,7 +221,10 @@ mod tests {
         assert_eq!(r.tag, "v0.2.0");
         assert_eq!(r.version, "0.2.0");
         assert!(is_newer(&r.version, "0.1.0"));
-        assert_eq!(r.url, "https://github.com/redgitor/yadirust/releases/tag/v0.2.0");
+        assert_eq!(
+            r.url,
+            "https://github.com/redgitor/yadirust/releases/tag/v0.2.0"
+        );
         assert_eq!(r.short_notes().as_deref(), Some("Что нового"));
         assert_eq!(r.assets, vec!["yadirust-0.2.0.zip"]);
     }

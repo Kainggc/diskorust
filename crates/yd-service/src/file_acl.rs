@@ -58,7 +58,8 @@ mod imp {
             let mut dacl: *mut ACL = std::ptr::null_mut();
             let mut defaulted = 0;
             // SAFETY: sd — валидный дескриптор безопасности; адреса локальны.
-            let ok = unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
+            let ok =
+                unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
             if ok == 0 || present == 0 || dacl.is_null() {
                 return Err(());
             }

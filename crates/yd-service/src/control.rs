@@ -30,11 +30,7 @@ impl ControlInfo {
 
 /// Случайный токен (128 бит) для Bearer-заголовка.
 pub fn generate_token() -> String {
-    format!(
-        "{}{}",
-        Uuid::new_v4().simple(),
-        Uuid::new_v4().simple()
-    )
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
 pub fn write_control_info(path: &Path, info: &ControlInfo) -> std::io::Result<()> {

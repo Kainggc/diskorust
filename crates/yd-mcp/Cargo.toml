@@ -20,3 +20,5 @@ anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rmcp = { version = "3.17", features = ["server", "transport-io", "macros", "schemars"] }
+[build-dependencies]
+winresource = "0.1"

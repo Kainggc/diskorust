@@ -2,12 +2,12 @@
 //! папка+файл рекурсивно, папки на Диске, overwrite=false → пропуск,
 //! ретраи 503, пауза/продолжение, отказ без токена.
 
+use axum::Router;
 use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
-use axum::Router;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -81,11 +81,17 @@ async fn h_folder(State(st): State<St>, Query(q): Query<HashMap<String, String>>
     let path = q.get("path").cloned().unwrap_or_default();
     let mut m = st.mock.lock().unwrap();
     if m.folders.insert(path.clone()) {
-        (StatusCode::CREATED, axum::Json(serde_json::json!({"path": path}))).into_response()
+        (
+            StatusCode::CREATED,
+            axum::Json(serde_json::json!({"path": path})),
+        )
+            .into_response()
     } else {
         (
             StatusCode::CONFLICT,
-            axum::Json(serde_json::json!({"error": "DiskPathExistsError", "description": "уже есть"})),
+            axum::Json(
+                serde_json::json!({"error": "DiskPathExistsError", "description": "уже есть"}),
+            ),
         )
             .into_response()
     }
@@ -137,50 +143,54 @@ async fn h_put(
     let mut m = st.mock.lock().unwrap();
     m.put_log.push((path.clone(), range.clone(), bytes.len()));
     if let Some(n) = m.stale_hrefs.get_mut(&path)
-        && *n > 0 {
-            *n -= 1;
-            return (
-                StatusCode::FORBIDDEN,
-                axum::Json(serde_json::json!({
-                    "error": "Forbidden", "description": "ссылка устарела"
-                })),
-            )
-                .into_response();
-        }
+        && *n > 0
+    {
+        *n -= 1;
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(serde_json::json!({
+                "error": "Forbidden", "description": "ссылка устарела"
+            })),
+        )
+            .into_response();
+    }
     if let Some(st_off) = start
         && let Some(n) = m.fail_ranges.get_mut(&(path.clone(), st_off))
-            && *n > 0 {
-                *n -= 1;
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    axum::Json(serde_json::json!({
-                        "error": "ServiceUnavailable", "description": "позже"
-                    })),
-                )
-                    .into_response();
-            }
+        && *n > 0
+    {
+        *n -= 1;
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({
+                "error": "ServiceUnavailable", "description": "позже"
+            })),
+        )
+            .into_response();
+    }
     if let Some(n) = m.fail_puts.get_mut(&path)
-        && *n > 0 {
-            *n -= 1;
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                axum::Json(serde_json::json!({
-                    "error": "ServiceUnavailable", "description": "позже"
-                })),
-            )
-                .into_response();
-        }
+        && *n > 0
+    {
+        *n -= 1;
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({
+                "error": "ServiceUnavailable", "description": "позже"
+            })),
+        )
+            .into_response();
+    }
     if let Some(n) = m.fail_412.get_mut(&path)
-        && *n > 0 {
-            *n -= 1;
-            return (
-                StatusCode::PRECONDITION_FAILED,
-                axum::Json(serde_json::json!({
-                    "error": "PreconditionFailed", "description": "неверный диапазон"
-                })),
-            )
-                .into_response();
-        }
+        && *n > 0
+    {
+        *n -= 1;
+        return (
+            StatusCode::PRECONDITION_FAILED,
+            axum::Json(serde_json::json!({
+                "error": "PreconditionFailed", "description": "неверный диапазон"
+            })),
+        )
+            .into_response();
+    }
 
     if let Some(_rh) = &range {
         let Ok((a, b, total)) = range_parsed else {
@@ -217,7 +227,11 @@ async fn h_put(
             };
             return (code, axum::Json(serde_json::json!({"ok": true}))).into_response();
         }
-        return (StatusCode::ACCEPTED, axum::Json(serde_json::json!({"ok": true}))).into_response();
+        return (
+            StatusCode::ACCEPTED,
+            axum::Json(serde_json::json!({"ok": true})),
+        )
+            .into_response();
     }
 
     m.files.insert(path.clone(), bytes.to_vec());
@@ -230,18 +244,16 @@ async fn h_put(
     (code, axum::Json(serde_json::json!({"ok": true}))).into_response()
 }
 
-async fn h_meta(
-    State(st): State<St>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
+async fn h_meta(State(st): State<St>, Query(q): Query<HashMap<String, String>>) -> Response {
     let path = q.get("path").cloned().unwrap_or_default();
     let mut m = st.mock.lock().unwrap();
     m.meta_calls += 1;
     if let Some(n) = m.meta_not_ready.get_mut(&path)
-        && *n > 0 {
-            *n -= 1;
-            return disk_not_found();
-        }
+        && *n > 0
+    {
+        *n -= 1;
+        return disk_not_found();
+    }
     let Some(data) = m.files.get(&path).cloned() else {
         return disk_not_found();
     };
@@ -332,9 +344,10 @@ async fn wait_terminal(engine: &Arc<Engine>, id: &str, timeout: Duration) -> Tas
     let t0 = std::time::Instant::now();
     loop {
         if let Some(st) = engine.status_of(id)
-            && st.is_terminal() {
-                return st;
-            }
+            && st.is_terminal()
+        {
+            return st;
+        }
         if t0.elapsed() > timeout {
             panic!(
                 "таймаут ожидания терминального статуса {id}; сейчас {:?}",
@@ -369,7 +382,9 @@ async fn upload_folder_and_file_recursively() {
         )
         .unwrap();
     engine
-        .handle(Command::StartUpload { task_id: id.clone() })
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -378,9 +393,18 @@ async fn upload_folder_and_file_recursively() {
     );
 
     let m = mock.lock().unwrap();
-    assert_eq!(m.files.get("/backups/src/a.bin").map(|v| v.len()), Some(3000));
-    assert_eq!(m.files.get("/backups/src/sub/b.bin").map(|v| v.len()), Some(5000));
-    assert_eq!(m.files.get("/backups/extra.bin").map(|v| v.as_slice()), Some(&b"hello"[..]));
+    assert_eq!(
+        m.files.get("/backups/src/a.bin").map(|v| v.len()),
+        Some(3000)
+    );
+    assert_eq!(
+        m.files.get("/backups/src/sub/b.bin").map(|v| v.len()),
+        Some(5000)
+    );
+    assert_eq!(
+        m.files.get("/backups/extra.bin").map(|v| v.as_slice()),
+        Some(&b"hello"[..])
+    );
     assert!(m.folders.contains("/backups/src"));
     assert!(m.folders.contains("/backups/src/sub"));
     assert!(m.folders.contains("/backups/src/empty"));
@@ -420,7 +444,9 @@ async fn overwrite_false_skips_existing_files() {
         .create_upload_task(vec![f.clone()], "/", opts)
         .unwrap();
     engine
-        .handle(Command::StartUpload { task_id: id.clone() })
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -443,7 +469,9 @@ async fn overwrite_false_skips_existing_files() {
         )
         .unwrap();
     engine
-        .handle(Command::StartUpload { task_id: id2.clone() })
+        .handle(Command::StartUpload {
+            task_id: id2.clone(),
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -470,7 +498,9 @@ async fn retries_on_503_and_expired_href() {
         .create_upload_task(vec![f], "/", TaskOptions::default())
         .unwrap();
     engine
-        .handle(Command::StartUpload { task_id: id.clone() })
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -482,7 +512,10 @@ async fn retries_on_503_and_expired_href() {
     // href: 503 → повтор → одна успешная ссылка; PUT 503 → повтор с той же
     // ссылкой (ссылка живёт 30 минут, для одного файла она не меняется).
     assert_eq!(m.href_calls, 1);
-    assert_eq!(m.meta_calls, 1, "после загрузки должна быть сверка метаданных");
+    assert_eq!(
+        m.meta_calls, 1,
+        "после загрузки должна быть сверка метаданных"
+    );
 }
 
 #[tokio::test]
@@ -505,7 +538,9 @@ async fn pause_and_resume_upload() {
         )
         .unwrap();
     engine
-        .handle(Command::StartUpload { task_id: id.clone() })
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
         .await
         .unwrap();
     // Ждём начало загрузки и ставим паузу.
@@ -519,26 +554,26 @@ async fn pause_and_resume_upload() {
         {
             break;
         }
-        assert!(t0.elapsed() < Duration::from_secs(5), "не дождались запуска");
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "не дождались запуска"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     tokio::time::sleep(Duration::from_millis(20)).await;
-    engine
-        .handle(Command::Pause(id.clone()))
-        .await
-        .unwrap();
+    engine.handle(Command::Pause(id.clone())).await.unwrap();
     wait_for(&engine, &id, TaskStatus::Paused, Duration::from_secs(10)).await;
 
     // Продолжаем — файл уходит целиком.
-    engine
-        .handle(Command::Resume(id.clone()))
-        .await
-        .unwrap();
+    engine.handle(Command::Resume(id.clone())).await.unwrap();
     assert_eq!(
         wait_terminal(&engine, &id, Duration::from_secs(10)).await,
         TaskStatus::Completed
     );
-    assert_eq!(mock.lock().unwrap().files.get("/p.bin").map(|v| v.len()), Some(4096));
+    assert_eq!(
+        mock.lock().unwrap().files.get("/p.bin").map(|v| v.len()),
+        Some(4096)
+    );
 }
 
 #[tokio::test]
@@ -552,13 +587,14 @@ async fn upload_requires_token() {
         .create_upload_task(vec![f], "/", TaskOptions::default())
         .unwrap();
     let err = engine
-        .handle(Command::StartUpload { task_id: id.clone() })
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
         .await
         .unwrap_err();
     assert!(err.to_string().contains("не подключён"), "{err}");
     let _ = mock;
 }
-
 
 #[tokio::test]
 async fn resumes_upload_from_failed_chunk_with_content_range() {
@@ -577,7 +613,9 @@ async fn resumes_upload_from_failed_chunk_with_content_range() {
         .create_upload_task(vec![f], "/", TaskOptions::default())
         .unwrap();
     engine
-        .handle(Command::StartUpload { task_id: id.clone() })
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -585,12 +623,20 @@ async fn resumes_upload_from_failed_chunk_with_content_range() {
         TaskStatus::Completed
     );
     let m = mock.lock().unwrap();
-    assert_eq!(m.files.get("/big.bin").map(|v| v.as_slice()), Some(&data[..]));
+    assert_eq!(
+        m.files.get("/big.bin").map(|v| v.as_slice()),
+        Some(&data[..])
+    );
     // Чанки: 0..4095 (202), 4096..8191 (503), повтор 4096..8191, 8192..9999 (201).
     let ranges: Vec<(String, String)> = m
         .put_log
         .iter()
-        .map(|(p, r, len)| (p.clone(), format!("{} ({len})", r.as_deref().unwrap_or("—"))))
+        .map(|(p, r, len)| {
+            (
+                p.clone(),
+                format!("{} ({len})", r.as_deref().unwrap_or("—")),
+            )
+        })
         .collect();
     let off0: Vec<_> = m
         .put_log
@@ -607,8 +653,16 @@ async fn resumes_upload_from_failed_chunk_with_content_range() {
         .iter()
         .filter(|(_, r, _)| r.as_deref() == Some("bytes 8192-9999/10000"))
         .collect();
-    assert_eq!(off0.len(), 1, "первый чанк не должен повторяться: {ranges:?}");
-    assert_eq!(off4096.len(), 2, "сбойный чанк должен быть повторён: {ranges:?}");
+    assert_eq!(
+        off0.len(),
+        1,
+        "первый чанк не должен повторяться: {ranges:?}"
+    );
+    assert_eq!(
+        off4096.len(),
+        2,
+        "сбойный чанк должен быть повторён: {ranges:?}"
+    );
     assert_eq!(off8192.len(), 1, "последний чанк: {ranges:?}");
     assert_eq!(m.put_log.len(), 4, "журнал PUT: {ranges:?}");
 }
@@ -630,7 +684,9 @@ async fn stale_upload_link_refreshes_and_restarts_chunked_upload() {
         .create_upload_task(vec![f], "/", TaskOptions::default())
         .unwrap();
     engine
-        .handle(Command::StartUpload { task_id: id.clone() })
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -638,14 +694,24 @@ async fn stale_upload_link_refreshes_and_restarts_chunked_upload() {
         TaskStatus::Completed
     );
     let m = mock.lock().unwrap();
-    assert_eq!(m.files.get("/stale.bin").map(|v| v.as_slice()), Some(&data[..]));
-    assert_eq!(m.href_calls, 2, "после 403 должна быть запрошена новая ссылка");
+    assert_eq!(
+        m.files.get("/stale.bin").map(|v| v.as_slice()),
+        Some(&data[..])
+    );
+    assert_eq!(
+        m.href_calls, 2,
+        "после 403 должна быть запрошена новая ссылка"
+    );
     let firsts: Vec<_> = m
         .put_log
         .iter()
         .filter(|(_, r, _)| r.as_deref() == Some("bytes 0-4095/10000"))
         .collect();
-    assert_eq!(firsts.len(), 2, "после устаревшей ссылки файл начинается с нуля");
+    assert_eq!(
+        firsts.len(),
+        2,
+        "после устаревшей ссылки файл начинается с нуля"
+    );
 }
 
 #[tokio::test]
@@ -666,7 +732,9 @@ async fn accepted_202_waits_for_disk_metadata() {
         .create_upload_task(vec![f], "/", TaskOptions::default())
         .unwrap();
     engine
-        .handle(Command::StartUpload { task_id: id.clone() })
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -674,8 +742,15 @@ async fn accepted_202_waits_for_disk_metadata() {
         TaskStatus::Completed
     );
     let m = mock.lock().unwrap();
-    assert_eq!(m.files.get("/acc.bin").map(|v| v.as_slice()), Some(&data[..]));
-    assert!(m.meta_calls >= 3, "202 требует ожидания метаданных: {}", m.meta_calls);
+    assert_eq!(
+        m.files.get("/acc.bin").map(|v| v.as_slice()),
+        Some(&data[..])
+    );
+    assert!(
+        m.meta_calls >= 3,
+        "202 требует ожидания метаданных: {}",
+        m.meta_calls
+    );
 }
 
 #[tokio::test]
@@ -694,7 +769,9 @@ async fn upload_verification_detects_wrong_md5() {
         .create_upload_task(vec![f], "/", TaskOptions::default())
         .unwrap();
     engine
-        .handle(Command::StartUpload { task_id: id.clone() })
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -705,7 +782,11 @@ async fn upload_verification_detects_wrong_md5() {
     assert_eq!(files[0].status, FileStatus::Failed);
     let err = files[0].error.clone().unwrap_or_default();
     assert!(err.contains("проверка на Диске"), "ошибка: {err}");
-    assert_eq!(mock.lock().unwrap().meta_calls, 3, "GET метаданных повторяется до лимита");
+    assert_eq!(
+        mock.lock().unwrap().meta_calls,
+        3,
+        "GET метаданных повторяется до лимита"
+    );
 }
 
 #[tokio::test]
@@ -722,7 +803,9 @@ async fn local_file_change_between_attempts_fails_upload() {
         .create_upload_task(vec![f.clone()], "/", TaskOptions::default())
         .unwrap();
     engine
-        .handle(Command::StartUpload { task_id: id.clone() })
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
         .await
         .unwrap();
 
@@ -747,7 +830,11 @@ async fn local_file_change_between_attempts_fails_upload() {
     let files = engine.snapshot_files(&id).unwrap();
     let err = files[0].error.clone().unwrap_or_default();
     assert!(err.contains("изменился"), "ошибка: {err}");
-    assert_eq!(mock.lock().unwrap().put_log.len(), 1, "повторная отправка изменённого файла не должна идти");
+    assert_eq!(
+        mock.lock().unwrap().put_log.len(),
+        1,
+        "повторная отправка изменённого файла не должна идти"
+    );
 }
 
 #[tokio::test]
@@ -764,7 +851,9 @@ async fn content_range_412_restarts_upload_from_zero() {
         .create_upload_task(vec![f], "/", TaskOptions::default())
         .unwrap();
     engine
-        .handle(Command::StartUpload { task_id: id.clone() })
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
         .await
         .unwrap();
     assert_eq!(
@@ -772,7 +861,10 @@ async fn content_range_412_restarts_upload_from_zero() {
         TaskStatus::Completed
     );
     let m = mock.lock().unwrap();
-    assert_eq!(m.files.get("/cf.bin").map(|v| v.as_slice()), Some(&data[..]));
+    assert_eq!(
+        m.files.get("/cf.bin").map(|v| v.as_slice()),
+        Some(&data[..])
+    );
     assert_eq!(m.href_calls, 2, "после 412 нужна новая upload-ссылка");
     let firsts: Vec<_> = m
         .put_log

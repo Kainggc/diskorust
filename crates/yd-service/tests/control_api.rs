@@ -1,11 +1,11 @@
 //! Интеграционные тесты контрольного API: авторизация, задачи через
 //! ControlClient, папка по умолчанию и выбор другой папки, настройки.
 
+use axum::Router;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
-use axum::Router;
 use md5::{Digest, Md5};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -27,7 +27,9 @@ struct MockState {
 }
 
 fn gen_data(len: usize, seed: u8) -> Vec<u8> {
-    (0..len).map(|i| ((i as u32 * 13 + seed as u32 * 5) % 251) as u8).collect()
+    (0..len)
+        .map(|i| ((i as u32 * 13 + seed as u32 * 5) % 251) as u8)
+        .collect()
 }
 
 async fn start_mock(data: Vec<u8>) -> String {
@@ -154,7 +156,10 @@ async fn m_remote(
     .into_response()
 }
 
-async fn m_href(State(st): State<MockState>, Query(_q): Query<HashMap<String, String>>) -> Response {
+async fn m_href(
+    State(st): State<MockState>,
+    Query(_q): Query<HashMap<String, String>>,
+) -> Response {
     let base = st.base.lock().unwrap().clone();
     axum::Json(serde_json::json!({
         "href": format!("{base}/file"), "method": "GET", "templated": false
@@ -170,7 +175,11 @@ async fn m_folder(State(_st): State<MockState>, headers: HeaderMap) -> Response 
     if !authed(&headers) {
         return (StatusCode::UNAUTHORIZED, "no").into_response();
     }
-    (StatusCode::CREATED, axum::Json(serde_json::json!({"ok": true}))).into_response()
+    (
+        StatusCode::CREATED,
+        axum::Json(serde_json::json!({"ok": true})),
+    )
+        .into_response()
 }
 
 async fn m_upload_href(
@@ -229,7 +238,11 @@ async fn m_upload_put(
     match axum::body::to_bytes(body, usize::MAX).await {
         Ok(b) => {
             st.uploaded.lock().unwrap().insert(path, b.to_vec());
-            (StatusCode::CREATED, axum::Json(serde_json::json!({"ok": true}))).into_response()
+            (
+                StatusCode::CREATED,
+                axum::Json(serde_json::json!({"ok": true})),
+            )
+                .into_response()
         }
         Err(e) => (StatusCode::BAD_REQUEST, format!("тело: {e}")).into_response(),
     }
@@ -282,9 +295,15 @@ async fn auth_required_and_status_ok() {
     assert_eq!(r.status(), 401);
 
     server.stop().await;
-    assert!(!paths.control_json().exists(), "control.json должен удаляться при остановке");
+    assert!(
+        !paths.control_json().exists(),
+        "control.json должен удаляться при остановке"
+    );
     let err = client.status().await.unwrap_err();
-    assert!(matches!(err, ControlError::Http(_) | ControlError::Api { .. }));
+    assert!(matches!(
+        err,
+        ControlError::Http(_) | ControlError::Api { .. }
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -310,7 +329,10 @@ async fn client_download_default_folder_and_settings() {
     assert_eq!(resp.default_dest_dir, custom_default);
     assert_eq!(resp.settings.concurrency, 4);
     let got = client.get_settings().await.unwrap();
-    assert_eq!(got.settings.default_dest_dir.as_deref(), Some(custom_default.as_path()));
+    assert_eq!(
+        got.settings.default_dest_dir.as_deref(),
+        Some(custom_default.as_path())
+    );
     assert_eq!(got.default_dest_dir, custom_default);
 
     // 2) Задача без dest_dir уходит в папку по умолчанию.
@@ -447,7 +469,10 @@ async fn upload_file_via_control_api() {
 
     // Подключаем аккаунт, создаём папку на Диске и выгружаем файл.
     client.set_token("goodtoken").await.unwrap();
-    client.create_remote_folder("/backups/подпапка").await.unwrap();
+    client
+        .create_remote_folder("/backups/подпапка")
+        .await
+        .unwrap();
     let accepted = client.add_upload(&req()).await.unwrap();
     let d = wait_done(&client, &accepted.task_id).await;
     assert_eq!(d.task.status, yd_core::TaskStatus::Completed);
@@ -538,7 +563,10 @@ async fn account_token_flow_and_remote_listing() {
     assert!(acc.connected);
     assert!(acc.token_present);
     let info = acc.account.expect("данные аккаунта");
-    assert_eq!(info.user.as_ref().and_then(|u| u.login.as_deref()), Some("tester"));
+    assert_eq!(
+        info.user.as_ref().and_then(|u| u.login.as_deref()),
+        Some("tester")
+    );
     assert_eq!(info.total_space, 10_737_418_240);
     assert_eq!(info.used_space, 1_073_741_824);
 
@@ -562,7 +590,6 @@ async fn account_token_flow_and_remote_listing() {
 
     server.stop().await;
 }
-
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn update_check_via_control_api() {
@@ -618,7 +645,6 @@ async fn update_check_via_control_api() {
     server.stop().await;
 }
 
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settings_api_does_not_leak_oauth_secret() {
     let dir = tempfile::tempdir().unwrap();
@@ -653,7 +679,10 @@ async fn settings_api_does_not_leak_oauth_secret() {
         serde_json::from_str(&std::fs::read_to_string(paths.control_json()).unwrap()).unwrap();
     let tok = info["token"].as_str().unwrap().to_string();
     let raw = http
-        .get(format!("http://127.0.0.1:{}/api/v1/settings", server.port()))
+        .get(format!(
+            "http://127.0.0.1:{}/api/v1/settings",
+            server.port()
+        ))
         .bearer_auth(tok)
         .send()
         .await
@@ -661,7 +690,10 @@ async fn settings_api_does_not_leak_oauth_secret() {
         .text()
         .await
         .unwrap();
-    assert!(!raw.contains("s3cr3t-value"), "секрет в сыром ответе API: {raw}");
+    assert!(
+        !raw.contains("s3cr3t-value"),
+        "секрет в сыром ответе API: {raw}"
+    );
     // Пустая строка очищает секрет — признак сбрасывается.
     let r = client
         .patch_settings(&SettingsPatch {

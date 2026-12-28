@@ -1,10 +1,10 @@
 //! Модальное окно «Настройки» и обработчики его полей: папка по умолчанию,
 //! единицы, целостность, обновления, аккаунт (вход по коду / токен).
 
+use crate::Root;
 use crate::prelude::*;
 use crate::theme::*;
 use crate::util::*;
-use crate::Root;
 
 impl Root {
     /// Начать вход по коду (device flow) из «Настроек».
@@ -34,7 +34,12 @@ impl Root {
         cx.notify();
     }
 
-    pub(crate) fn on_save_token(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_save_token(
+        &mut self,
+        _: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let token = self.token_input.read(cx).value().trim().to_string();
         if token.is_empty() {
             self.push_log("Вставьте OAuth-токен Яндекс.Диска.");
@@ -47,15 +52,22 @@ impl Root {
         self.rt.spawn(async move {
             match svc.set_token(&token).await {
                 Ok(info) => {
-                    pending.lock().unwrap().push(format!("Аккаунт подключён: {}", account_login(&info)));
+                    pending
+                        .lock()
+                        .unwrap()
+                        .push(format!("Аккаунт подключён: {}", account_login(&info)));
                     *account_slot.lock().unwrap() = Some(Ok(Some(info)));
                 }
                 Err(e) => {
-                    pending.lock().unwrap().push(format!("Токен не принят: {e}"));
+                    pending
+                        .lock()
+                        .unwrap()
+                        .push(format!("Токен не принят: {e}"));
                 }
             }
         });
-        self.token_input.update(cx, |st, cx| st.set_value("", window, cx));
+        self.token_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
         cx.notify();
     }
 
@@ -86,7 +98,12 @@ impl Root {
         cx.notify();
     }
 
-    pub(crate) fn on_logout(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_logout(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.svc.logout();
         self.account_connected = false;
         self.account_info = None;
@@ -109,7 +126,11 @@ impl Root {
             let m = match res {
                 Ok(_) => format!(
                     "Проверка хэшей при скачивании {}.",
-                    if checked { "включена" } else { "выключена" }
+                    if checked {
+                        "включена"
+                    } else {
+                        "выключена"
+                    }
                 ),
                 Err(e) => format!("Ошибка: {e}"),
             };
@@ -131,7 +152,11 @@ impl Root {
             let m = match res {
                 Ok(_) => format!(
                     "Проверка обновлений при запуске {}.",
-                    if checked { "включена" } else { "выключена" }
+                    if checked {
+                        "включена"
+                    } else {
+                        "выключена"
+                    }
                 ),
                 Err(e) => format!("Ошибка: {e}"),
             };
@@ -216,7 +241,12 @@ impl Root {
         cx.notify();
     }
 
-    pub(crate) fn on_save_default_dir(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_save_default_dir(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let dest = self.settings_dir_input.read(cx).value().trim().to_string();
         if dest.is_empty() {
             self.push_log("Впишите путь к папке скачивания по умолчанию.");
@@ -232,7 +262,10 @@ impl Root {
                 ..Default::default()
             });
             let m = match res {
-                Ok(r) => format!("Папка по умолчанию теперь: {}", r.default_dest_dir.display()),
+                Ok(r) => format!(
+                    "Папка по умолчанию теперь: {}",
+                    r.default_dest_dir.display()
+                ),
                 Err(e) => format!("Ошибка: {e}"),
             };
             pending.lock().unwrap().push(m);
@@ -375,17 +408,13 @@ impl Root {
                         ),
                 )
         } else {
-            let mut col = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .child("Аккаунт Яндекс.Диска"),
-                );
+            let mut col = div().flex().flex_col().gap_1().child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text)
+                    .child("Аккаунт Яндекс.Диска"),
+            );
             if let Some(e) = &self.account_err {
                 col = col.child(div().text_xs().text_color(pal.err).child(e.clone()));
             }
@@ -563,7 +592,9 @@ impl Root {
                                 .text_xs()
                                 .text_color(pal.muted)
                                 .whitespace_normal()
-                                .child("Появится код из 7 символов и ссылка oauth.yandex.ru/device.")
+                                .child(
+                                    "Появится код из 7 символов и ссылка oauth.yandex.ru/device.",
+                                )
                         }
                     } else {
                         div()

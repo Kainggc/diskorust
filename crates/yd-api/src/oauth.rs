@@ -166,20 +166,17 @@ impl OAuthClient {
     }
 
     /// Один запрос токена по `device_code` (`grant_type=device_code`).
-    pub async fn poll_token(
-        &self,
-        app: &OAuthApp,
-        device_code: &str,
-    ) -> Result<TokenPoll, String> {
+    pub async fn poll_token(&self, app: &OAuthApp, device_code: &str) -> Result<TokenPoll, String> {
         let mut form: Vec<(&str, String)> = vec![
             ("grant_type", "device_code".to_string()),
             ("code", device_code.to_string()),
             ("client_id", app.client_id.clone()),
         ];
         if let Some(s) = app.client_secret.as_deref()
-            && !s.is_empty() {
-                form.push(("client_secret", s.to_string()));
-            }
+            && !s.is_empty()
+        {
+            form.push(("client_secret", s.to_string()));
+        }
         let resp = self
             .http
             .post(format!("{}/token", self.base))
@@ -190,8 +187,8 @@ impl OAuthClient {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if status.is_success() {
-            let tok: OAuthToken = serde_json::from_str(&body)
-                .map_err(|e| format!("разбор токена: {e}; {body}"))?;
+            let tok: OAuthToken =
+                serde_json::from_str(&body).map_err(|e| format!("разбор токена: {e}; {body}"))?;
             return Ok(TokenPoll::Token(tok));
         }
         let err = Self::err_from(status.as_u16(), &body);

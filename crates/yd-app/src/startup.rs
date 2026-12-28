@@ -99,7 +99,12 @@ fn local_offset() -> time::UtcOffset {
 }
 
 fn date_of(dt: &time::OffsetDateTime) -> String {
-    format!("{:04}-{:02}-{:02}", dt.year(), u8::from(dt.month()), dt.day())
+    format!(
+        "{:04}-{:02}-{:02}",
+        dt.year(),
+        u8::from(dt.month()),
+        dt.day()
+    )
 }
 
 /// Время ЧЧ:ММ:СС для журнала GUI (без chrono: крейт unmaintained).
@@ -124,7 +129,11 @@ fn timestamp() -> String {
 fn log_line(logs_dir: &Path, file: &str, line: &str) {
     let _ = std::fs::create_dir_all(fs_path(logs_dir));
     let path = logs_dir.join(file);
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(fs_path(&path)) {
+    if let Ok(mut f) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(fs_path(&path))
+    {
         let _ = writeln!(f, "{line}");
     }
 }
@@ -146,7 +155,11 @@ fn dialog(title: &str, text: &str, error: bool) {
             MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW,
         };
         let mut flags: u32 = MB_OK | MB_SETFOREGROUND;
-        flags |= if error { MB_ICONERROR } else { MB_ICONINFORMATION };
+        flags |= if error {
+            MB_ICONERROR
+        } else {
+            MB_ICONINFORMATION
+        };
         let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
         let text_w: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         MessageBoxW(
@@ -219,12 +232,13 @@ fn archive_active_log(dir: &Path, day: &str, max_archives: usize) {
         let archive = dir.join(format!("{LOG_ARCHIVE_PREFIX}{day}.log"));
         if std::fs::metadata(fs_path(&archive)).is_ok() {
             if let Ok(mut src) = std::fs::File::open(fs_path(&active))
-                && let Ok(mut dst) = OpenOptions::new().append(true).open(fs_path(&archive)) {
-                    let _ = io::copy(&mut src, &mut dst);
-                    drop(dst);
-                    drop(src);
-                    let _ = std::fs::remove_file(fs_path(&active));
-                }
+                && let Ok(mut dst) = OpenOptions::new().append(true).open(fs_path(&archive))
+            {
+                let _ = io::copy(&mut src, &mut dst);
+                drop(dst);
+                drop(src);
+                let _ = std::fs::remove_file(fs_path(&active));
+            }
         } else {
             let _ = std::fs::rename(fs_path(&active), fs_path(&archive));
         }
@@ -286,7 +300,12 @@ impl DailyRotatingWriter {
         if self.file.is_none() {
             let _ = std::fs::create_dir_all(fs_path(&self.dir));
             let path = self.dir.join(LOG_FILE);
-            self.file = Some(OpenOptions::new().create(true).append(true).open(fs_path(&path))?);
+            self.file = Some(
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(fs_path(&path))?,
+            );
         }
         Ok(())
     }
@@ -370,8 +389,8 @@ pub(crate) fn install_panic_hook(logs_dir: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::{
-        acquire_instance, archive_active_log, init_logging, log_panic, log_startup, mutex_name,
-        DailyRotatingWriter, InstanceError,
+        DailyRotatingWriter, InstanceError, acquire_instance, archive_active_log, init_logging,
+        log_panic, log_startup, mutex_name,
     };
     use std::io::Write;
     use yd_core::AppPaths;
@@ -381,10 +400,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!(
-            "yadirust-{tag}-{}-{nanos}",
-            std::process::id()
-        ))
+        std::env::temp_dir().join(format!("yadirust-{tag}-{}-{nanos}", std::process::id()))
     }
 
     #[test]
@@ -440,27 +456,18 @@ mod tests {
         drop(w);
         let active = dir.join("yadirust.log");
         assert!(active.exists(), "активный файл должен быть yadirust.log");
-        assert_eq!(
-            std::fs::read_to_string(&active).unwrap(),
-            "строка один\n"
-        );
+        assert_eq!(std::fs::read_to_string(&active).unwrap(), "строка один\n");
 
         archive_active_log(&dir, "2000-01-01", 7);
         assert!(!active.exists(), "старый активный файл уходит в архив");
         let archived = dir.join("yadirust-2000-01-01.log");
-        assert_eq!(
-            std::fs::read_to_string(&archived).unwrap(),
-            "строка один\n"
-        );
+        assert_eq!(std::fs::read_to_string(&archived).unwrap(), "строка один\n");
 
         let mut w2 = DailyRotatingWriter::new(dir.clone());
         w2.write_all("строка два\n".as_bytes()).unwrap();
         w2.flush().unwrap();
         drop(w2);
-        assert_eq!(
-            std::fs::read_to_string(&active).unwrap(),
-            "строка два\n"
-        );
+        assert_eq!(std::fs::read_to_string(&active).unwrap(), "строка два\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

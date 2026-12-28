@@ -110,8 +110,7 @@ pub fn scan_local(
         if cancel.is_cancelled() {
             break;
         }
-        let meta =
-            std::fs::metadata(fs_path(p)).map_err(|e| format!("{}: {e}", p.display()))?;
+        let meta = std::fs::metadata(fs_path(p)).map_err(|e| format!("{}: {e}", p.display()))?;
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -138,8 +137,7 @@ fn walk_dir(
     scan: &mut UploadScan,
     cancel: &CancellationToken,
 ) -> Result<(), String> {
-    let rd =
-        std::fs::read_dir(fs_path(local)).map_err(|e| format!("{}: {e}", local.display()))?;
+    let rd = std::fs::read_dir(fs_path(local)).map_err(|e| format!("{}: {e}", local.display()))?;
     let mut entries = Vec::new();
     for e in rd {
         if cancel.is_cancelled() {
@@ -192,35 +190,32 @@ fn progress_stream(
     idx: u32,
     rt: Arc<TaskRuntime>,
 ) -> impl futures::Stream<Item = std::io::Result<bytes::Bytes>> + Send + 'static {
-    futures::stream::unfold(
-        Some((file, vec![0u8; CHUNK_BYTES], remaining)),
-        move |st| {
-            let slots = slots.clone();
-            let rt = rt.clone();
-            async move {
-                let (mut file, mut buf, mut remaining) = st?;
-                if remaining == 0 {
-                    return None;
-                }
-                let want = (remaining.min(buf.len() as u64)) as usize;
-                match file.read(&mut buf[..want]).await {
-                    Ok(0) => None,
-                    Ok(n) => {
-                        if let Some(slot) = slots.get(idx as usize) {
-                            slot.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
-                        }
-                        add_task_bytes(&rt, n as i64);
-                        remaining -= n as u64;
-                        Some((
-                            Ok(bytes::Bytes::copy_from_slice(&buf[..n])),
-                            Some((file, buf, remaining)),
-                        ))
-                    }
-                    Err(e) => Some((Err(e), None)),
-                }
+    futures::stream::unfold(Some((file, vec![0u8; CHUNK_BYTES], remaining)), move |st| {
+        let slots = slots.clone();
+        let rt = rt.clone();
+        async move {
+            let (mut file, mut buf, mut remaining) = st?;
+            if remaining == 0 {
+                return None;
             }
-        },
-    )
+            let want = (remaining.min(buf.len() as u64)) as usize;
+            match file.read(&mut buf[..want]).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    if let Some(slot) = slots.get(idx as usize) {
+                        slot.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                    add_task_bytes(&rt, n as i64);
+                    remaining -= n as u64;
+                    Some((
+                        Ok(bytes::Bytes::copy_from_slice(&buf[..n])),
+                        Some((file, buf, remaining)),
+                    ))
+                }
+                Err(e) => Some((Err(e), None)),
+            }
+        }
+    })
 }
 
 fn reset_file_progress(slot: &FileSlot, rt: &TaskRuntime) {
@@ -263,12 +258,13 @@ async fn check_local(
     }
     let now = meta_mtime_ms(&meta);
     if let Some(exp) = slot.local_mtime_ms
-        && now != Some(exp) {
-            return Err(format!(
-                "файл изменился после обхода: время изменения {} вместо {exp}",
-                now.map(|v| v.to_string()).unwrap_or_else(|| "нет".into())
-            ));
-        }
+        && now != Some(exp)
+    {
+        return Err(format!(
+            "файл изменился после обхода: время изменения {} вместо {exp}",
+            now.map(|v| v.to_string()).unwrap_or_else(|| "нет".into())
+        ));
+    }
     match *baseline_mtime {
         Some(exp) if now != Some(exp) => {
             return Err("файл изменился во время выгрузки (время изменения)".into());
@@ -522,7 +518,7 @@ async fn upload_one(
     let local_md5 = match local_md5_file(path.clone(), rt).await {
         Md5Outcome::Ok(h) => h,
         Md5Outcome::Err(e) => {
-            return UploadOutcome::Failed(format!("чтение файла {}: {e}", path.display()))
+            return UploadOutcome::Failed(format!("чтение файла {}: {e}", path.display()));
         }
         Md5Outcome::Stopped => return UploadOutcome::Stopped,
     };
@@ -633,16 +629,17 @@ async fn upload_one(
                         return ChunkSend::Error(ApiError::Decode(format!(
                             "открытие файла {}: {e}",
                             path.display()
-                        )))
+                        )));
                     }
                 };
                 if offset > 0
-                    && let Err(e) = file.seek(SeekFrom::Start(offset)).await {
-                        return ChunkSend::Error(ApiError::Decode(format!(
-                            "позиционирование файла {}: {e}",
-                            path.display()
-                        )));
-                    }
+                    && let Err(e) = file.seek(SeekFrom::Start(offset)).await
+                {
+                    return ChunkSend::Error(ApiError::Decode(format!(
+                        "позиционирование файла {}: {e}",
+                        path.display()
+                    )));
+                }
                 let body = reqwest::Body::wrap_stream(progress_stream(
                     file,
                     len,

@@ -1,0 +1,132 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релиза (например v0.9.7)"
+        required: true
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # branch stable на 29.12.2026
+        with:
+          toolchain: 1.100.0
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
+        with:
+          tool: cargo-deny,cargo-cyclonedx
+      - name: Quality gates
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+          cargo deny check
+      - name: Build release
+        run: cargo build --release -p yd-app -p yd-cli -p yd-mcp
+      - name: SBOM (CycloneDX)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkgs = @(
+            @{ Crate = "yd-app"; File = "sbom-app.cdx.json" },
+            @{ Crate = "yd-cli"; File = "sbom-cli.cdx.json" },
+            @{ Crate = "yd-mcp"; File = "sbom-mcp.cdx.json" }
+          )
+          foreach ($p in $pkgs) {
+            cargo cyclonedx --manifest-path "crates/$($p.Crate)/Cargo.toml" --format json --all --override-filename $p.File
+            $found = Get-ChildItem -Recurse -File -Filter $p.File | Select-Object -First 1
+            if (-not $found) { throw "SBOM не найден: $($p.File)" }
+            Copy-Item -LiteralPath $found.FullName -Destination $p.File -Force
+            Write-Host "SBOM: $($p.File) ($($found.Length) байт)"
+          }
+      - name: Sign binaries (optional)
+        shell: pwsh
+        env:
+          YADIRUST_SIGN_PFX_BASE64: ${{ secrets.YADIRUST_SIGN_PFX_BASE64 }}
+          YADIRUST_SIGN_PFX_PASSWORD: ${{ secrets.YADIRUST_SIGN_PFX_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:YADIRUST_SIGN_PFX_BASE64)) {
+            Write-Host "Секрет YADIRUST_SIGN_PFX_BASE64 не задан — релиз собирается неподписанным."
+            Write-Host "Для публичного OSS подключите Azure Trusted Signing или SignPath (см. DEVELOPMENT.md)."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "yadirust-sign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:YADIRUST_SIGN_PFX_BASE64))
+          try {
+            $env:YADIRUST_SIGN_PFX = $pfx
+            & ./scripts/sign-release.ps1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath $pfx -ErrorAction SilentlyContinue
+          }
+      - name: Package and checksums
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart("v")
+          $zip = "yadirust-$ver-win64.zip"
+          $files = @(
+            "target/release/yadirust.exe",
+            "target/release/yadirust-mcp.exe",
+            "target/release/yadirust-cli.exe",
+            "README.md", "CHANGELOG.md", "LICENSE", "docs/mcp-examples.md",
+            "sbom-app.cdx.json", "sbom-cli.cdx.json", "sbom-mcp.cdx.json"
+          )
+          foreach ($f in $files) { if (-not (Test-Path -LiteralPath $f)) { throw "Нет файла для архива: $f" } }
+          Compress-Archive -Path $files -DestinationPath $zip -CompressionLevel Optimal
+          $assets = @($zip, "sbom-app.cdx.json", "sbom-cli.cdx.json", "sbom-mcp.cdx.json")
+          $lines = foreach ($a in $assets) {
+            $h = (Get-FileHash -LiteralPath $a -Algorithm SHA256).Hash.ToLower()
+            "$h  $(Split-Path -Leaf $a)"
+          }
+          $lines | Set-Content -LiteralPath SHA256SUMS.txt -Encoding ascii
+          $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "zip=$zip" >> $env:GITHUB_OUTPUT
+          "zip_sha256=$zipHash" >> $env:GITHUB_OUTPUT
+          Get-Content -LiteralPath SHA256SUMS.txt
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ steps.package.outputs.zip }}
+            SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yadirust-${{ steps.package.outputs.tag }}
+          path: |
+            ${{ steps.package.outputs.zip }}
+            SHA256SUMS.txt
+            sbom-app.cdx.json
+            sbom-cli.cdx.json
+            sbom-mcp.cdx.json
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ github.ref_name }}"
+          $zip = "${{ steps.package.outputs.zip }}"
+          $exists = $false
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+          if (-not $exists) {
+            gh release create $tag --title "Yadirust $($tag.TrimStart('v'))" --notes "Сборка Yadirust $($tag.TrimStart('v')) для Windows x64. Проверка целостности: SHA256SUMS.txt и GitHub artifact attestation." --verify-tag
+          }
+          gh release upload $tag $zip SHA256SUMS.txt sbom-app.cdx.json sbom-cli.cdx.json sbom-mcp.cdx.json --clobber

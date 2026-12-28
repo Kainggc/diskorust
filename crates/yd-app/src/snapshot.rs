@@ -48,9 +48,10 @@ pub(crate) fn snapshot_loop(
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|s| {
-                s.tasks
-                    .iter()
-                    .any(|t| t.status.is_active() || matches!(t.status, TaskStatus::Queued | TaskStatus::Scanning))
+                s.tasks.iter().any(|t| {
+                    t.status.is_active()
+                        || matches!(t.status, TaskStatus::Queued | TaskStatus::Scanning)
+                })
             })
             .unwrap_or(true);
         let wait = if has_active {
@@ -99,8 +100,7 @@ pub(crate) fn snapshot_loop(
                 t.id.clone(),
                 TaskFlags {
                     has_done: t.done_files > 0,
-                    can_resume: t.status == TaskStatus::Completed
-                        && t.done_files < t.total_files,
+                    can_resume: t.status == TaskStatus::Completed && t.done_files < t.total_files,
                 },
             );
         }

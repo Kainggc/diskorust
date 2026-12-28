@@ -24,11 +24,13 @@ mod util;
 mod prelude {
     pub(crate) use gpui_kit::component::button::{Button, ButtonVariants as _};
     pub(crate) use gpui_kit::component::checkbox::Checkbox;
-    pub(crate) use gpui_kit::component::{Icon, Sizable as _};
     pub(crate) use gpui_kit::component::input::{Input, InputEvent, InputState};
     pub(crate) use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
     pub(crate) use gpui_kit::component::progress::Progress;
-    pub(crate) use gpui_kit::component::{Theme, ThemeMode, h_resizable, resizable_panel, ResizableState};
+    pub(crate) use gpui_kit::component::{Icon, Sizable as _};
+    pub(crate) use gpui_kit::component::{
+        ResizableState, Theme, ThemeMode, h_resizable, resizable_panel,
+    };
     pub(crate) use gpui_kit::*;
     pub(crate) use std::cell::Cell;
     pub(crate) use std::collections::{HashMap, HashSet};
@@ -39,8 +41,8 @@ mod prelude {
     pub(crate) use yd_api::{ConnectionInfo, DiskInfo};
     pub(crate) use yd_core::{AppPaths, ByteFormat, FileStatus, Task, TaskKind, TaskStatus};
     pub(crate) use yd_service::{
-        AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, DeviceState, PublicLink,
-        SettingsPatch, TaskDetail, UpdateStatus,
+        AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, DeviceState,
+        PublicLink, SettingsPatch, TaskDetail, UpdateStatus,
     };
 }
 
@@ -238,21 +240,27 @@ impl Root {
             }
         }
         let settings_dir_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
+            InputState::new(window, cx)
+                .placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
         });
         let conc_input = cx.new(|cx| InputState::new(window, cx).placeholder("от 1 до 128"));
         conc_input.update(cx, |st, cx| {
             st.set_value(settings.concurrency.to_string(), window, cx)
         });
         // Enter в поле «Одновременных загрузок» = нажать «Сохранить».
-        cx.subscribe_in(&conc_input, window, |this, _input, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.apply_concurrency(cx);
-            }
-        })
+        cx.subscribe_in(
+            &conc_input,
+            window,
+            |this, _input, ev: &InputEvent, _w, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.apply_concurrency(cx);
+                }
+            },
+        )
         .detach();
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Название задачи"));
-        let upload_new_input = cx.new(|cx| InputState::new(window, cx).placeholder("Название новой папки"));
+        let upload_new_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Название новой папки"));
         let token_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
@@ -361,9 +369,7 @@ impl Root {
             let sel_w = root.selected_shared.clone();
             let win_w = root.window_shared.clone();
             let slot_w = root.snap_slot.clone();
-            std::thread::spawn(move || {
-                snapshot_loop(svc_w, rt_w, sel_w, win_w, slot_w, snap_rx)
-            });
+            std::thread::spawn(move || snapshot_loop(svc_w, rt_w, sel_w, win_w, slot_w, snap_rx));
         }
         let _ = root.snap_tx.send(());
         root.refresh();
@@ -486,10 +492,9 @@ impl Root {
         if let Some(res) = ures {
             self.update_checking = false;
             match &res {
-                Ok(u) if u.has_update => self.push_log(format!(
-                    "Доступно обновление {}: {}",
-                    u.latest, u.url
-                )),
+                Ok(u) if u.has_update => {
+                    self.push_log(format!("Доступно обновление {}: {}", u.latest, u.url))
+                }
                 Ok(u) => self.push_log(format!(
                     "Проверка обновлений: у вас последняя версия ({}).",
                     u.current
@@ -514,16 +519,19 @@ impl Root {
         }
         // Автовыбор первой задачи — в UI-потоке, по уже готовому снимку.
         if self.selected.is_none()
-            && let Some(t) = self.tasks.first() {
-                self.selected = Some(t.id.clone());
-                self.sync_selected_and_wake();
-            }
+            && let Some(t) = self.tasks.first()
+        {
+            self.selected = Some(t.id.clone());
+            self.sync_selected_and_wake();
+        }
         if let Some(id) = self.selected.clone()
-            && self.detail.is_none() && !self.tasks.iter().any(|t| t.id == id) {
-                // Задачу удалили — снимаем выбор.
-                self.selected = None;
-                self.sync_selected_and_wake();
-            }
+            && self.detail.is_none()
+            && !self.tasks.iter().any(|t| t.id == id)
+        {
+            // Задачу удалили — снимаем выбор.
+            self.selected = None;
+            self.sync_selected_and_wake();
+        }
         // Разовая починка счётчиков пропущенных у задач, сохранённых до их
         // появления (в фоне, не в UI-потоке): обновлённую задачу подхватит снимок.
         for t in &self.tasks {
@@ -557,18 +565,19 @@ impl Root {
         // Результат листинга папки на Диске (только для текущей папки браузера).
         let rem = self.upload_remote_slot.lock().unwrap().take();
         if let Some((dir, res)) = rem
-            && dir == self.upload_cur_dir {
-                match res {
-                    Ok(dirs) => {
-                        self.upload_folders = Some(dirs);
-                        self.upload_folders_err = None;
-                    }
-                    Err(e) => {
-                        self.upload_folders = None;
-                        self.upload_folders_err = Some(e);
-                    }
+            && dir == self.upload_cur_dir
+        {
+            match res {
+                Ok(dirs) => {
+                    self.upload_folders = Some(dirs);
+                    self.upload_folders_err = None;
+                }
+                Err(e) => {
+                    self.upload_folders = None;
+                    self.upload_folders_err = Some(e);
                 }
             }
+        }
         // Результат создания папки на Диске: заходим в неё и грузим список.
         let mk = self.upload_mkdir_slot.lock().unwrap().take();
         if let Some((dir, res)) = mk {
@@ -754,7 +763,13 @@ impl Root {
     }
 
     /// Начать переименование задачи: поле заполняется текущим названием.
-    pub(crate) fn open_rename(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_rename(
+        &mut self,
+        id: String,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.rename_input
             .update(cx, |st, cx| st.set_value(title, window, cx));
         self.rename_target = Some(id);
@@ -762,7 +777,12 @@ impl Root {
         cx.notify();
     }
 
-    pub(crate) fn on_rename_save(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_rename_save(
+        &mut self,
+        _: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.rename_target.clone() else {
             return;
         };
@@ -792,7 +812,9 @@ impl Root {
             cx.notify();
             return;
         }
-        let _ = std::process::Command::new("explorer.exe").arg(&path).spawn();
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(&path)
+            .spawn();
         cx.notify();
     }
 
@@ -838,10 +860,7 @@ impl Root {
         self.detail = None;
         // Новая задача — снова показываем первое окно файлов.
         self.detail_window = DETAIL_WINDOW;
-        *self
-            .window_shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = DETAIL_WINDOW;
+        *self.window_shared.lock().unwrap_or_else(|e| e.into_inner()) = DETAIL_WINDOW;
         self.sync_selected_and_wake();
         // Применить снимок выбранной задачи, не дожидаясь тика 250 мс.
         cx.spawn(async move |this, cx| {
@@ -874,9 +893,10 @@ impl Root {
         // set_files_skipped читает/пишет redb — в blocking-пул, не в async-поток.
         self.rt.spawn_blocking(move || {
             if let Err(e) = svc.set_files_skipped(&id, &indices, skipped) {
-                pending.lock().unwrap().push(format!(
-                    "Ошибка: не удалось изменить выбор файлов: {e}"
-                ));
+                pending
+                    .lock()
+                    .unwrap()
+                    .push(format!("Ошибка: не удалось изменить выбор файлов: {e}"));
             }
         });
         let _ = self.snap_tx.send(());
@@ -887,10 +907,7 @@ impl Root {
     pub(crate) fn more_files(&mut self, cx: &mut Context<Self>) {
         let n = (self.detail_window + DETAIL_WINDOW).min(DETAIL_WINDOW_MAX);
         self.detail_window = n;
-        *self
-            .window_shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = n;
+        *self.window_shared.lock().unwrap_or_else(|e| e.into_inner()) = n;
         let _ = self.snap_tx.send(());
         cx.notify();
     }
@@ -1033,7 +1050,12 @@ impl Root {
         cx.notify();
     }
 
-    pub(crate) fn set_theme(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_theme(
+        &mut self,
+        mode: ThemeMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         Theme::change(mode, Some(window), cx);
         // Theme::change сбрасывает цвета к встроенной теме — возвращаем палитру макета.
         override_palette(cx, mode.is_dark());
@@ -1103,22 +1125,17 @@ impl Render for Root {
         // Подвижный разделитель: ширина списка задач тянется мышью (240–680 px),
         // деталь занимает оставшееся место и подстраивается под ширину.
         root = root.child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_hidden()
-                .child(
-                    h_resizable("main-split")
-                        .with_state(&self.resizable_state)
-                        .child(
-                            resizable_panel()
-                                .size(px(360.))
-                                .size_range(px(240.)..px(680.))
-                                .child(self.render_master(cx)),
-                        )
-                        .child(resizable_panel().child(self.render_detail(cx))),
-                ),
+            div().flex_1().min_h_0().w_full().overflow_hidden().child(
+                h_resizable("main-split")
+                    .with_state(&self.resizable_state)
+                    .child(
+                        resizable_panel()
+                            .size(px(360.))
+                            .size_range(px(240.)..px(680.))
+                            .child(self.render_master(cx)),
+                    )
+                    .child(resizable_panel().child(self.render_detail(cx))),
+            ),
         );
         root = root.child(self.render_log(cx));
         if self.settings_open {
@@ -1138,17 +1155,21 @@ impl Render for Root {
         }
         // Перетаскивание файлов/папок из проводника в окно: gpui отдаёт пути
         // в ExternalPaths, открываем окно выгрузки с уже добавленными путями.
-        root = root.on_drop(move |paths: &ExternalPaths, _window: &mut Window, cx: &mut App| {
-            let ps: Vec<PathBuf> = paths.paths().to_vec();
-            if ps.is_empty() {
-                return;
-            }
-            drop_entity.update(cx, |this, cx| {
-                this.open_upload(Some(ps), cx);
-                this.push_log("Перетащено в окно — выберите папку на Диске и нажмите «Выгрузить»");
-                cx.notify();
-            });
-        });
+        root = root.on_drop(
+            move |paths: &ExternalPaths, _window: &mut Window, cx: &mut App| {
+                let ps: Vec<PathBuf> = paths.paths().to_vec();
+                if ps.is_empty() {
+                    return;
+                }
+                drop_entity.update(cx, |this, cx| {
+                    this.open_upload(Some(ps), cx);
+                    this.push_log(
+                        "Перетащено в окно — выберите папку на Диске и нажмите «Выгрузить»",
+                    );
+                    cx.notify();
+                });
+            },
+        );
         root
     }
 }

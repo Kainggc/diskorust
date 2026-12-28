@@ -1,11 +1,11 @@
 //! Отрисовка правой панели: деталь задачи — статистика, файлы (дерево
 //! папок с галками «не скачивать», окно «Показать ещё»), ряд действий.
 
-use crate::prelude::*;
-use crate::theme::*;
-use crate::snapshot::*;
-use crate::util::*;
 use crate::Root;
+use crate::prelude::*;
+use crate::snapshot::*;
+use crate::theme::*;
+use crate::util::*;
 
 impl Root {
     #[allow(clippy::too_many_arguments)]
@@ -47,9 +47,7 @@ impl Root {
                     })),
             );
         }
-        if (status == TaskStatus::Paused || status == TaskStatus::Failed || can_resume)
-            && !active
-        {
+        if (status == TaskStatus::Paused || status == TaskStatus::Failed || can_resume) && !active {
             let id = id.to_string();
             let name = name.clone();
             row = row.child(
@@ -84,18 +82,16 @@ impl Root {
         if can_verify {
             let id = id.to_string();
             let name = name.clone();
-            row = row.child(
-                Button::new("act-verify")
-                    .label("Проверить хэши")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                        let id = id.clone();
-                        let ok = format!("Проверка хэшей запущена: {name}");
-                        this.act(ok, move |svc| async move {
-                            svc.verify(&id).await.map_err(|e| e.to_string())
-                        });
-                        cx.notify();
-                    })),
-            );
+            row = row.child(Button::new("act-verify").label("Проверить хэши").on_click(
+                cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    let id = id.clone();
+                    let ok = format!("Проверка хэшей запущена: {name}");
+                    this.act(ok, move |svc| async move {
+                        svc.verify(&id).await.map_err(|e| e.to_string())
+                    });
+                    cx.notify();
+                }),
+            ));
         }
         // Публичная ссылка у завершённой выгрузки — в том же ряду, перед «Удалить».
         if is_upload && status == TaskStatus::Completed {
@@ -310,17 +306,12 @@ impl Root {
                     .flex_row()
                     .items_center()
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(pal.muted)
-                            .child(format!(
-                                "{}% · {} из {}",
-                                pct as i32,
-                                tf.format_counter(t.done_bytes),
-                                tf.format_counter(t.total_bytes)
-                            )),
-                    ),
+                    .child(div().text_sm().text_color(pal.muted).child(format!(
+                        "{}% · {} из {}",
+                        pct as i32,
+                        tf.format_counter(t.done_bytes),
+                        tf.format_counter(t.total_bytes)
+                    ))),
             );
 
         // Карточки-статистика как в макете C.
@@ -361,7 +352,11 @@ impl Root {
                     .gap_2()
                     .child(stat(
                         tf.format_counter(t.done_bytes),
-                        if is_upload { "выгружено" } else { "скачано" },
+                        if is_upload {
+                            "выгружено"
+                        } else {
+                            "скачано"
+                        },
                     ))
                     .child(stat(tf.format_counter(remaining), "осталось"))
                     .child(stat(
@@ -396,8 +391,7 @@ impl Root {
         if let Some(e) = &t.error {
             col = col.child(div().text_sm().text_color(pal.err).child(e.clone()));
         }
-        let has_done = !is_upload
-            && detail.files.iter().any(|f| f.status == FileStatus::Done);
+        let has_done = !is_upload && detail.files.iter().any(|f| f.status == FileStatus::Done);
         // Завершённая задача, из которой файлы вернули в очередь: показать «Докачать».
         let can_resume = !is_upload
             && detail.files.iter().any(|f| {
@@ -406,20 +400,22 @@ impl Root {
                     FileStatus::Pending | FileStatus::Paused | FileStatus::Failed
                 )
             });
-        col = col.child(self.render_actions(
-            status,
-            &t.id,
-            &title_text,
-            has_done,
-            can_resume,
-            is_upload,
-            dest.clone(),
-            self.public_links
-                .get(&t.id)
-                .and_then(|v| v.first())
-                .map(|l| l.url.clone()),
-            cx,
-        ));
+        col = col.child(
+            self.render_actions(
+                status,
+                &t.id,
+                &title_text,
+                has_done,
+                can_resume,
+                is_upload,
+                dest.clone(),
+                self.public_links
+                    .get(&t.id)
+                    .and_then(|v| v.first())
+                    .map(|l| l.url.clone()),
+                cx,
+            ),
+        );
         // Публичная ссылка для завершённой выгрузки: «Получить ссылку» (в буфер) /
         // «Снять с публикации»; ссылки кликабельны, ПКМ — скопировать.
         if is_upload && status == TaskStatus::Completed {
@@ -456,13 +452,15 @@ impl Root {
                                         let u = l.url.clone();
                                         move |menu, _, _| {
                                             let u = u.clone();
-                                            menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
-                                                move |_, _window, cx: &mut App| {
-                                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                                        u.clone(),
-                                                    ));
-                                                },
-                                            ))
+                                            menu.item(
+                                                PopupMenuItem::new("Скопировать ссылку").on_click(
+                                                    move |_, _window, cx: &mut App| {
+                                                        cx.write_to_clipboard(
+                                                            ClipboardItem::new_string(u.clone()),
+                                                        );
+                                                    },
+                                                ),
+                                            )
                                         }
                                     }),
                             )
@@ -526,13 +524,11 @@ impl Root {
                             )),
                     )
                     .child(div().flex_1())
-                    .child(
-                        Button::new("files-all")
-                            .label("Все")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                this.unskip_all(tid_all.clone(), cx);
-                            })),
-                    ),
+                    .child(Button::new("files-all").label("Все").on_click(cx.listener(
+                        move |this, _: &ClickEvent, _w, cx| {
+                            this.unskip_all(tid_all.clone(), cx);
+                        },
+                    ))),
             );
         }
         if !detail.files.is_empty() {
@@ -609,8 +605,7 @@ impl Root {
                         .map(|f| f.idx)
                         .collect();
                     let some_skipped = !skipped_idx.is_empty();
-                    let all_skipped =
-                        !skippable.is_empty() && skipped_idx.len() == skippable.len();
+                    let all_skipped = !skippable.is_empty() && skipped_idx.len() == skippable.len();
                     let all_done = d_files.iter().all(|f| f.status == FileStatus::Done);
                     let (st_text, st_color) = if all_done {
                         ("готово", pal.ok)
@@ -843,7 +838,8 @@ impl Root {
                 format!("{}%", (frac * 100.0).round() as i32)
             };
             let bar_color = file_status_color(f.status, pal);
-            let speed_text = if matches!(f.status, FileStatus::Downloading | FileStatus::Uploading) {
+            let speed_text = if matches!(f.status, FileStatus::Downloading | FileStatus::Uploading)
+            {
                 match self.file_speed.get(&f.idx) {
                     Some(s) if s.bps > 0.0 => {
                         let v = s.bps * 8.0 / 1_000_000.0;
@@ -923,64 +919,64 @@ impl Root {
                 row_el = row_el.child(cell);
             }
             row_el = row_el
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family("Consolas")
-                            .text_xs()
-                            .text_color(if skipped_file { pal.muted } else { pal.text })
-                            .child(disp),
-                    )
-                    .child(
-                        div()
-                            .w(px(84.))
-                            .flex()
-                            .justify_end()
-                            .text_xs()
-                            .text_color(pal.muted)
-                            .whitespace_nowrap()
-                            .child(ff.format_size(f.size)),
-                    )
-                    .child(
-                        div()
-                            .w(px(150.))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_1()
-                            .child(bar)
-                            .child(
-                                div()
-                                    .w(px(36.))
-                                    .flex()
-                                    .justify_end()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .child(pct_text),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(84.))
-                            .flex()
-                            .justify_end()
-                            .text_xs()
-                            .text_color(pal.muted)
-                            .whitespace_nowrap()
-                            .child(speed_text),
-                    )
-                    .child(
-                        div()
-                            .w(px(92.))
-                            .flex()
-                            .justify_end()
-                            .text_xs()
-                            .whitespace_nowrap()
-                            .text_color(file_status_color(f.status, pal))
-                            .child(file_status_text(f.status)),
-                    );
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family("Consolas")
+                        .text_xs()
+                        .text_color(if skipped_file { pal.muted } else { pal.text })
+                        .child(disp),
+                )
+                .child(
+                    div()
+                        .w(px(84.))
+                        .flex()
+                        .justify_end()
+                        .text_xs()
+                        .text_color(pal.muted)
+                        .whitespace_nowrap()
+                        .child(ff.format_size(f.size)),
+                )
+                .child(
+                    div()
+                        .w(px(150.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .child(bar)
+                        .child(
+                            div()
+                                .w(px(36.))
+                                .flex()
+                                .justify_end()
+                                .text_xs()
+                                .text_color(pal.muted)
+                                .child(pct_text),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(84.))
+                        .flex()
+                        .justify_end()
+                        .text_xs()
+                        .text_color(pal.muted)
+                        .whitespace_nowrap()
+                        .child(speed_text),
+                )
+                .child(
+                    div()
+                        .w(px(92.))
+                        .flex()
+                        .justify_end()
+                        .text_xs()
+                        .whitespace_nowrap()
+                        .text_color(file_status_color(f.status, pal))
+                        .child(file_status_text(f.status)),
+                );
             if !is_upload && f.status != FileStatus::Done {
                 // ПКМ по файлу: «Не скачивать» / «Скачать» (как в торрент-клиенте).
                 let menu_ent = cx.entity();
@@ -989,7 +985,11 @@ impl Root {
                 let target = !skipped_file;
                 let is_skipped = skipped_file;
                 rows = rows.child(row_el.context_menu(move |mut menu, _, _| {
-                    let label = if is_skipped { "Скачать" } else { "Не скачивать" };
+                    let label = if is_skipped {
+                        "Скачать"
+                    } else {
+                        "Не скачивать"
+                    };
                     let (e1, id1) = (menu_ent.clone(), mid.clone());
                     menu = menu.item(PopupMenuItem::new(label).on_click(
                         move |_, _w, cx: &mut App| {

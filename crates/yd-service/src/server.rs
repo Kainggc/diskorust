@@ -141,7 +141,12 @@ async fn h_get_task(
     // Окно файлов: `?offset=0&limit=400`; без них — весь список.
     let offset: u32 = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
     let limit: u32 = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(0);
-    Ok(Json(st.svc.task_detail_page(&id, only_failed, offset, limit)?))
+    Ok(Json(st.svc.task_detail_page(
+        &id,
+        only_failed,
+        offset,
+        limit,
+    )?))
 }
 
 async fn h_rename(
@@ -216,27 +221,42 @@ async fn h_unpublish(
     Ok(Json(OkResponse::new()))
 }
 
-async fn h_pause(State(st): State<ApiState>, AxPath(id): AxPath<String>) -> Result<Json<OkResponse>, ApiErr> {
+async fn h_pause(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+) -> Result<Json<OkResponse>, ApiErr> {
     st.svc.pause(&id).await?;
     Ok(Json(OkResponse::new()))
 }
 
-async fn h_resume(State(st): State<ApiState>, AxPath(id): AxPath<String>) -> Result<Json<OkResponse>, ApiErr> {
+async fn h_resume(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+) -> Result<Json<OkResponse>, ApiErr> {
     st.svc.resume(&id).await?;
     Ok(Json(OkResponse::new()))
 }
 
-async fn h_cancel(State(st): State<ApiState>, AxPath(id): AxPath<String>) -> Result<Json<OkResponse>, ApiErr> {
+async fn h_cancel(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+) -> Result<Json<OkResponse>, ApiErr> {
     st.svc.cancel(&id).await?;
     Ok(Json(OkResponse::new()))
 }
 
-async fn h_verify(State(st): State<ApiState>, AxPath(id): AxPath<String>) -> Result<Json<OkResponse>, ApiErr> {
+async fn h_verify(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+) -> Result<Json<OkResponse>, ApiErr> {
     st.svc.verify(&id).await?;
     Ok(Json(OkResponse::new()))
 }
 
-async fn h_delete_task(State(st): State<ApiState>, AxPath(id): AxPath<String>) -> Result<Json<OkResponse>, ApiErr> {
+async fn h_delete_task(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+) -> Result<Json<OkResponse>, ApiErr> {
     st.svc.remove(&id).await?;
     Ok(Json(OkResponse::new()))
 }
@@ -282,7 +302,11 @@ async fn h_set_token(
             token_present: true,
             account: Some(info),
         })),
-        Err(e) => Err(ApiErr::new(StatusCode::BAD_REQUEST, "bad_token", e.to_string())),
+        Err(e) => Err(ApiErr::new(
+            StatusCode::BAD_REQUEST,
+            "bad_token",
+            e.to_string(),
+        )),
     }
 }
 
@@ -304,19 +328,27 @@ async fn h_remote(
     let offset: u32 = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
     match st.svc.list_remote(&path, limit, offset).await {
         Ok(meta) => Ok(Json(meta)),
-        Err(e) if e.status() == Some(401) => {
-            Err(ApiErr::new(StatusCode::BAD_REQUEST, "no_token", e.to_string()))
-        }
-        Err(e) => Err(ApiErr::new(StatusCode::BAD_GATEWAY, "yandex_api", e.to_string())),
+        Err(e) if e.status() == Some(401) => Err(ApiErr::new(
+            StatusCode::BAD_REQUEST,
+            "no_token",
+            e.to_string(),
+        )),
+        Err(e) => Err(ApiErr::new(
+            StatusCode::BAD_GATEWAY,
+            "yandex_api",
+            e.to_string(),
+        )),
     }
 }
 
 async fn h_check_updates(State(st): State<ApiState>) -> Result<Json<UpdateStatus>, ApiErr> {
-    st.svc
-        .check_updates()
-        .await
-        .map(Json)
-        .map_err(|e| ApiErr::new(StatusCode::BAD_GATEWAY, "update_check_failed", e.to_string()))
+    st.svc.check_updates().await.map(Json).map_err(|e| {
+        ApiErr::new(
+            StatusCode::BAD_GATEWAY,
+            "update_check_failed",
+            e.to_string(),
+        )
+    })
 }
 
 async fn h_connection(State(st): State<ApiState>) -> Result<Json<ConnectionResponse>, ApiErr> {
@@ -348,12 +380,18 @@ fn router(st: ApiState) -> Router {
         )
         .route("/api/v1/downloads", post(h_create_download))
         .route("/api/v1/uploads", post(h_create_upload))
-        .route("/api/v1/settings", get(h_get_settings).patch(h_patch_settings))
+        .route(
+            "/api/v1/settings",
+            get(h_get_settings).patch(h_patch_settings),
+        )
         .route("/api/v1/connection", get(h_connection))
         .route("/api/v1/updates", get(h_check_updates))
         .route("/api/v1/account", get(h_account).delete(h_logout))
         .route("/api/v1/account/token", post(h_set_token))
-        .route("/api/v1/account/device", post(h_device_start).get(h_device_status))
+        .route(
+            "/api/v1/account/device",
+            post(h_device_start).get(h_device_status),
+        )
         .route("/api/v1/remote", get(h_remote).put(h_create_folder))
         .with_state(st)
         .layer(middleware::from_fn_with_state(auth_state, require_auth))

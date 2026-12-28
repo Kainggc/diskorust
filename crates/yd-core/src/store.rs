@@ -453,8 +453,13 @@ mod tests {
         assert_eq!(got.id, "t1");
         assert_eq!(got.status, TaskStatus::Queued);
 
-        store.set_task_status(&"t1".to_string(), TaskStatus::Running).unwrap();
-        assert_eq!(store.get_task("t1").unwrap().unwrap().status, TaskStatus::Running);
+        store
+            .set_task_status(&"t1".to_string(), TaskStatus::Running)
+            .unwrap();
+        assert_eq!(
+            store.get_task("t1").unwrap().unwrap().status,
+            TaskStatus::Running
+        );
     }
 
     #[test]
@@ -463,7 +468,12 @@ mod tests {
         let store = Store::open(dir.path().join("state.db")).unwrap();
         store.upsert_task(&sample_task("old", 1)).unwrap();
         store.upsert_task(&sample_task("new", 2)).unwrap();
-        let ids: Vec<_> = store.list_tasks().unwrap().into_iter().map(|t| t.id).collect();
+        let ids: Vec<_> = store
+            .list_tasks()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
         assert_eq!(ids, vec!["new".to_string(), "old".to_string()]);
     }
 
@@ -479,7 +489,12 @@ mod tests {
                 .unwrap();
         }
         store.replace_files("t1", &[sample_file("t1", 5)]).unwrap();
-        let idx: Vec<u32> = store.list_files("t1").unwrap().iter().map(|f| f.idx).collect();
+        let idx: Vec<u32> = store
+            .list_files("t1")
+            .unwrap()
+            .iter()
+            .map(|f| f.idx)
+            .collect();
         assert_eq!(idx, vec![5]);
         assert_eq!(store.list_files("t10").unwrap().len(), 2);
         assert_eq!(store.list_files("t1x").unwrap().len(), 2);
@@ -521,14 +536,13 @@ mod tests {
         let p = dir.path().join("state.db");
         {
             let store = Store::open(&p).unwrap();
-            assert_eq!(
-                store.get_setting(SCHEMA_KEY).unwrap().as_deref(),
-                Some("1")
-            );
+            assert_eq!(store.get_setting(SCHEMA_KEY).unwrap().as_deref(), Some("1"));
             // Эмулируем базу, записанную более новой версией программы.
             store.set_setting(SCHEMA_KEY, "99").unwrap();
         }
-        let err = Store::open(&p).err().expect("новая схема должна отклоняться");
+        let err = Store::open(&p)
+            .err()
+            .expect("новая схема должна отклоняться");
         assert!(matches!(err, CoreError::InvalidInput(_)), "{err}");
         assert!(err.to_string().contains("схема 99"));
     }
@@ -586,7 +600,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("state.db")).unwrap();
         store.upsert_task(&sample_task("t1", 1)).unwrap();
-        store.replace_files("t1", &[sample_file("t1", 2), sample_file("t1", 0)]).unwrap();
+        store
+            .replace_files("t1", &[sample_file("t1", 2), sample_file("t1", 0)])
+            .unwrap();
         let files = store.list_files("t1").unwrap();
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].idx, 0);
@@ -605,7 +621,9 @@ mod tests {
     fn upsert_files_merges_and_updates() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("state.db")).unwrap();
-        store.replace_files("t1", &[sample_file("t1", 0), sample_file("t1", 1)]).unwrap();
+        store
+            .replace_files("t1", &[sample_file("t1", 0), sample_file("t1", 1)])
+            .unwrap();
         let mut f1 = sample_file("t1", 1);
         f1.bytes_done = 42;
         f1.status = crate::model::FileStatus::Downloading;
@@ -636,9 +654,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("state.db")).unwrap();
         store.set_setting("concurrency", "16").unwrap();
-        assert_eq!(store.get_setting("concurrency").unwrap().as_deref(), Some("16"));
+        assert_eq!(
+            store.get_setting("concurrency").unwrap().as_deref(),
+            Some("16")
+        );
         store.set_setting("concurrency", "8").unwrap();
-        assert_eq!(store.get_setting("concurrency").unwrap().as_deref(), Some("8"));
+        assert_eq!(
+            store.get_setting("concurrency").unwrap().as_deref(),
+            Some("8")
+        );
         assert!(store.get_setting("none").unwrap().is_none());
     }
 }

@@ -205,7 +205,6 @@ pub struct UpdateStatus {
 /// приложение видит интернет (понятно, включён ли VPN).
 pub type ConnectionResponse = ConnectionInfo;
 
-
 /// Ответ `GET/POST/DELETE /api/v1/account`: подключён ли аккаунт Яндекс.Диска.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AccountResponse {

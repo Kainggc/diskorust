@@ -145,7 +145,11 @@ pub(crate) fn override_palette(cx: &mut App, dark: bool) {
 
 pub(crate) fn apply_theme(cx: &mut App, dark: bool) {
     Theme::change(
-        if dark { ThemeMode::Dark } else { ThemeMode::Light },
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
         None,
         cx,
     );
@@ -179,9 +183,10 @@ pub(crate) fn file_status_color(s: FileStatus, p: Pal) -> Hsla {
     match s {
         FileStatus::Done => p.ok,
         FileStatus::Failed => p.err,
-        FileStatus::Paused | FileStatus::Pending | FileStatus::Skipped | FileStatus::AlreadyExists => {
-            p.muted
-        }
+        FileStatus::Paused
+        | FileStatus::Pending
+        | FileStatus::Skipped
+        | FileStatus::AlreadyExists => p.muted,
         _ => p.run,
     }
 }

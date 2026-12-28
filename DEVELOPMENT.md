@@ -33,35 +33,61 @@ cargo build --release -p yd-app -p yd-cli -p yd-mcp
 
 ## Проверка зависимостей и CI
 
+Версия Rust закреплена в `rust-toolchain.toml` (`1.100.0`, компоненты clippy/rustfmt)
+и продублирована в workflow; обновлять их вместе.
+
 ```bash
-cargo audit              # уязвимости RustSec (настройки — .cargo/audit.toml)
-cargo deny check         # уязвимости, лицензии, бан-лист, источники (deny.toml)
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check         # ворота: уязвимости, лицензии, бан-лист, источники (deny.toml)
 ```
 
 `deny.toml` проверяет граф зависимостей Windows-сборки (`x86_64-pc-windows-msvc`).
-Advisories «unmaintained» для транзитивных крейтов (`paste`, `ttf-parser`, `chrono` в `rmcp`)
-перечислены в `.cargo/audit.toml` с причинами; обновление ждёт апстрим GPUI/`rmcp`.
-В CI (`.github/workflows/ci.yml`) действия закреплены по SHA коммита,
-запускаются тесты, clippy, `cargo audit` и `cargo deny check`.
+Локально по желанию можно запускать `cargo audit` (`.cargo/audit.toml` игнорирует
+информационные unmaintained-советники `paste`/`ttf-parser`/`chrono` и Linux-only `zbus`).
+В CI (`.github/workflows/ci.yml`) действия закреплены по SHA коммита, `permissions: contents: read`;
+запускаются форматирование, тесты, clippy и `cargo deny check` (как единые ворота
+по зависимостям — отдельный `cargo audit` в CI не используется).
 
-## Подпись exe (Authenticode, опционально)
+## Релиз и поставка (`.github/workflows/release.yml`)
 
-Подпись убирает предупреждения SmartScreen, но требует code-signing сертификата
-(в репозиторий и в CI он не кладётся). Скрипт `scripts/sign-release.ps1` подписывает
-`yadirust.exe`, `yadirust-mcp.exe`, `yadirust-cli.exe` из `target/release`
-(SHA-256 + timestamp, затем проверяет подпись через `Get-AuthenticodeSignature`):
+Workflow запускается на тег `v*` (или вручную через `workflow_dispatch` с полем `tag`) и:
+
+1. проходит те же ворота (fmt, clippy, tests, `cargo deny check`);
+2. собирает `target/release/{yadirust,yadirust-cli,yadirust-mcp}.exe`;
+3. генерирует CycloneDX SBOM (`cargo cyclonedx`): `sbom-app.cdx.json`, `sbom-cli.cdx.json`,
+   `sbom-mcp.cdx.json`;
+4. опционально подписывает exe (см. ниже, если заданы секреты подписи);
+5. упаковывает `yadirust-<версия>-win64.zip` (бинари, README, CHANGELOG, LICENSE,
+   docs/mcp-examples.md, SBOM) и пишет `SHA256SUMS.txt` (SHA-256 архива и SBOM);
+6. создаёт GitHub artifact attestation (`actions/attest-build-provenance`) для архива
+   и `SHA256SUMS.txt` (проверка: `gh attestation verify <файл> -R redgitor/yadirust`);
+7. прикрепляет архив, `SHA256SUMS.txt` и SBOM к GitHub Release (и в artifacts).
+
+В свойствах `yadirust.exe`, `yadirust-cli.exe`, `yadirust-mcp.exe` встроены версия,
+описание, продукт и автор (`winresource` в `build.rs`).
+
+### Подпись exe (Authenticode)
+
+Сертификат не хранится в репозитории. Для публичного OSS-проекта рекомендуются
+Azure Trusted Signing или SignPath for OSS (секреты и подпись на стороне сервиса);
+в этом workflow предусмотрена также подпись через PFX-секрет GitHub:
+`YADIRUST_SIGN_PFX_BASE64` (base64 от .pfx) и `YADIRUST_SIGN_PFX_PASSWORD`.
+Если секрет не задан — шаг подписи пропускается с сообщением, релиз собирается неподписанным.
+
+Локальная подпись — `scripts/sign-release.ps1` (SHA-256 + timestamp, затем проверка
+через `Get-AuthenticodeSignature`):
 
 ```powershell
-$env:YADIRUST_SIGN_PFX = "C:\certs\yadirust.pfx"
+$env:YADIRUST_SIGN_PFX = "C:\\certs\\yadirust.pfx"
 $env:YADIRUST_SIGN_PFX_PASSWORD = "..."   # не хранить в git/истории
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\sign-release.ps1
 ```
 
-Вместо PFX можно указать отпечаток сертификата из `CurrentUser\My`:
+Вместо PFX можно указать отпечаток сертификата из `CurrentUser\\My`:
 `$env:YADIRUST_SIGN_THUMBPRINT = "..."`. Проверить наличие signtool и среды без
-подписи: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -CheckOnly`.
-Если сертификата нет — релиз собирается неподписанным (как раньше).
+подписи: `... scripts\\sign-release.ps1 -CheckOnly`.
 
 ## Крейты
 

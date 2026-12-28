@@ -171,7 +171,10 @@ pub fn parse_ip_reply(body: &[u8]) -> ApiResult<String> {
             return Ok(s);
         }
     }
-    if t.len() <= 64 && t.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':') {
+    if t.len() <= 64
+        && t.chars()
+            .all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':')
+    {
         return Ok(t.to_string());
     }
     Err(ApiError::Decode(format!(
@@ -286,7 +289,10 @@ mod tests {
             info.summary_ru(),
             "Подключение к ЯД: RU — Москва · PJSC Rostelecom"
         );
-        assert!(!info.summary_ru().contains("203.0.113.10"), "IP не должен быть в сводке");
+        assert!(
+            !info.summary_ru().contains("203.0.113.10"),
+            "IP не должен быть в сводке"
+        );
         // гео не ответило — «не определено»
         let bare = ConnectionInfo {
             ip: "203.0.113.10".into(),

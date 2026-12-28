@@ -31,10 +31,7 @@ pub enum TaskStatus {
 
 impl TaskStatus {
     pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::Failed | Self::Canceled
-        )
+        matches!(self, Self::Completed | Self::Failed | Self::Canceled)
     }
 
     pub fn is_active(self) -> bool {
@@ -66,7 +63,10 @@ pub enum TaskSource {
     PublicLink { url: String, public_key: String },
     /// Локальные пути (для выгрузки на свой Диск): `dest_dir` — папка на
     /// Диске, куда выгружаем (например `/backups` или `/`).
-    LocalPaths { paths: Vec<PathBuf>, dest_dir: String },
+    LocalPaths {
+        paths: Vec<PathBuf>,
+        dest_dir: String,
+    },
     /// Пути на своём Диске (для листинга/скачивания).
     AccountPaths { paths: Vec<String> },
 }

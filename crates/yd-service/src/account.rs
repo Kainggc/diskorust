@@ -48,11 +48,7 @@ pub fn load_token() -> Option<String> {
     match e.get_password() {
         Ok(t) => {
             let t = t.trim().to_string();
-            if t.is_empty() {
-                None
-            } else {
-                Some(t)
-            }
+            if t.is_empty() { None } else { Some(t) }
         }
         Err(_) => None,
     }

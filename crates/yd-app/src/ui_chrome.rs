@@ -1,10 +1,10 @@
 //! Отрисовка шапки окна и нижней панели журнала.
 
+use crate::Root;
+use crate::icon_image;
 use crate::prelude::*;
 use crate::theme::*;
 use crate::util::*;
-use crate::icon_image;
-use crate::Root;
 
 impl Root {
     pub(crate) fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -105,14 +105,9 @@ impl Root {
             );
         }
         header
-            .child(
-                Button::new("add")
-                    .primary()
-                    .label("Скачать")
-                    .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
-                        this.on_add(window, cx)
-                    })),
-            )
+            .child(Button::new("add").primary().label("Скачать").on_click(
+                cx.listener(|this, _ev: &ClickEvent, window, cx| this.on_add(window, cx)),
+            ))
             .child(
                 Button::new("upload")
                     .label("Выгрузить на Диск…")
@@ -121,14 +116,9 @@ impl Root {
                     })),
             )
             .child(div().flex_1())
-            .child(
-                Button::new("settings")
-                    .ghost()
-                    .label("Настройки")
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.open_settings(window, cx)
-                    })),
-            )
+            .child(Button::new("settings").ghost().label("Настройки").on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(window, cx)),
+            ))
             .into_any_element()
     }
 
@@ -190,29 +180,24 @@ impl Root {
                     .context_menu(move |menu, _, _| {
                         let ent = conn_entity.clone();
                         let cell = show_ip_cell.clone();
-                        menu.item(
-                            PopupMenuItem::new("Проверить подключение").on_click(
-                                move |_, _window, cx: &mut App| {
-                                    ent.update(cx, |this, cx| {
-                                        this.request_connection();
-                                        cx.notify();
-                                    });
-                                },
-                            ),
-                        )
-                        .item(
-                            PopupMenuItem::new(show_ip_label).on_click(move |_, _, _| {
-                                cell.set(!cell.get());
-                            }),
-                        )
+                        menu.item(PopupMenuItem::new("Проверить подключение").on_click(
+                            move |_, _window, cx: &mut App| {
+                                ent.update(cx, |this, cx| {
+                                    this.request_connection();
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                        .item(PopupMenuItem::new(show_ip_label).on_click(move |_, _, _| {
+                            cell.set(!cell.get());
+                        }))
                     }),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(pal.muted)
-                    .child(if open { "Свернуть" } else { "Развернуть" }),
-            );
+            .child(div().text_xs().text_color(pal.muted).child(if open {
+                "Свернуть"
+            } else {
+                "Развернуть"
+            }));
         let mut panel = div()
             .w_full()
             .flex()

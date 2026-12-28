@@ -107,8 +107,7 @@ impl MailRuClient {
                 }
             }
             None => {
-                let snippet =
-                    String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).into_owned();
+                let snippet = String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).into_owned();
                 if http_status.is_success() {
                     Err(ApiError::Decode(format!(
                         "ответ Облака Mail.ru не JSON: {snippet}"
@@ -138,7 +137,12 @@ impl MailRuClient {
     }
 
     /// Страница листинга публичной папки.
-    pub async fn list_folder(&self, weblink: &str, offset: u32, limit: u32) -> ApiResult<MailRuPage> {
+    pub async fn list_folder(
+        &self,
+        weblink: &str,
+        offset: u32,
+        limit: u32,
+    ) -> ApiResult<MailRuPage> {
         let url = format!(
             "{}?weblink={}&offset={}&limit={}&api=2",
             self.api_url("folder"),
@@ -330,9 +334,18 @@ fn now_ms() -> u64 {
 mod tests {
     #[test]
     fn file_url_base_is_upgraded_to_https() {
-        assert_eq!(super::force_https("http://cloclo1.cloud.mail.ru"), "https://cloclo1.cloud.mail.ru");
-        assert_eq!(super::force_https("https://cloclo1.cloud.mail.ru/"), "https://cloclo1.cloud.mail.ru");
-        assert_eq!(super::force_https("cloclo1.cloud.mail.ru"), "https://cloclo1.cloud.mail.ru");
+        assert_eq!(
+            super::force_https("http://cloclo1.cloud.mail.ru"),
+            "https://cloclo1.cloud.mail.ru"
+        );
+        assert_eq!(
+            super::force_https("https://cloclo1.cloud.mail.ru/"),
+            "https://cloclo1.cloud.mail.ru"
+        );
+        assert_eq!(
+            super::force_https("cloclo1.cloud.mail.ru"),
+            "https://cloclo1.cloud.mail.ru"
+        );
     }
 
     use super::*;
