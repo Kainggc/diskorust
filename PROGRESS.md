@@ -1,5 +1,9 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — этап 10: публичная ссылка — сервис и контрольный API (сессия 8, доп. 34)
+- DTO `PublicLink {path,url,public_key}`, `PublishResponse {links}`; `AppService::publish_path/unpublish_path/publish_task/unpublish_task` (пути задачи выгрузки = `join_remote(dest_dir, имя локального корня)`); `POST/DELETE /api/v1/tasks/{id}/publish`; `ControlError`/`ApiErr`: `CoreError::Api` → 502 `api_error`; `ControlClient::publish_task/unpublish_task`.
+- Тест `control_api::upload_file_via_control_api` расширен: после выгрузки `publish_task` → ссылка `https://yadi.sk/d/…` на `/backups/upl.txt`, `unpublish_task` → Ok. Тесты зелёные.
+
 ## 28.12.2026 — этап 10: публичная ссылка — API публикации (сессия 8, доп. 34)
 - `yd-api`: `publish(path)` (`PUT /v1/disk/resources/publish` → `Link`), `unpublish(path)` (`PUT /v1/disk/resources/unpublish`), `resource_public(path)` (`GET /v1/disk/resources?path=&fields=public_key,public_url` → `(public_url, public_key)`); wiremock-тест `publish_unpublish_and_public_fields`. `yd-core`: `CoreError::Api(String)` для ошибок API в сервисе.
 

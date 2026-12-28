@@ -32,6 +32,23 @@ pub struct CreateUploadRequest {
     pub concurrency: Option<usize>,
 }
 
+/// Публичная ссылка на ресурс своего Диска.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PublicLink {
+    /// Путь на Диске, например `/backups/ролик`.
+    pub path: String,
+    /// Публичная ссылка вида `https://yadi.sk/d/…`.
+    pub url: String,
+    #[serde(default)]
+    pub public_key: Option<String>,
+}
+
+/// Ответ `POST /api/v1/tasks/{id}/publish`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PublishResponse {
+    pub links: Vec<PublicLink>,
+}
+
 /// Частичное обновление настроек (`PATCH /api/v1/settings`).
 /// `None` — поле не менять.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

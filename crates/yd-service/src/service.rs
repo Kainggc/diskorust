@@ -364,6 +364,91 @@ impl AppService {
             .await
     }
 
+    // ---------- Публичные ссылки (publish / unpublish) ----------
+
+    fn api_core_err(e: yd_api::ApiError) -> CoreError {
+        CoreError::Api(e.to_string())
+    }
+
+    /// Опубликовать один путь на своём Диске и вернуть публичную ссылку.
+    pub async fn publish_path(&self, path: &str) -> CoreResult<PublicLink> {
+        if !self.api.has_token() {
+            return Err(CoreError::InvalidInput(
+                "аккаунт Яндекс.Диска не подключён: введите OAuth-токен в настройках".into(),
+            ));
+        }
+        self.api.publish(path).await.map_err(Self::api_core_err)?;
+        let (url, key) = self.api.resource_public(path).await.map_err(Self::api_core_err)?;
+        let url = url.ok_or_else(|| {
+            CoreError::Api(format!("Яндекс не вернул публичную ссылку для {path}"))
+        })?;
+        Ok(PublicLink {
+            path: path.to_string(),
+            url,
+            public_key: key,
+        })
+    }
+
+    /// Закрыть публичный доступ к пути на своём Диске.
+    pub async fn unpublish_path(&self, path: &str) -> CoreResult<()> {
+        if !self.api.has_token() {
+            return Err(CoreError::InvalidInput(
+                "аккаунт Яндекс.Диска не подключён: введите OAuth-токен в настройках".into(),
+            ));
+        }
+        self.api.unpublish(path).await.map_err(Self::api_core_err)
+    }
+
+    /// Корневые пути на Диске, соответствующие выгруженным путям задачи.
+    fn upload_task_paths(&self, id: &str) -> CoreResult<Vec<String>> {
+        let task = self
+            .engine
+            .snapshot_task(id)?
+            .ok_or_else(|| CoreError::NotFound(format!("задача {id}")))?;
+        if task.kind != yd_core::TaskKind::Upload {
+            return Err(CoreError::InvalidInput(
+                "публичная ссылка доступна только для задачи выгрузки".into(),
+            ));
+        }
+        match &task.source {
+            yd_core::TaskSource::LocalPaths { paths, dest_dir } => {
+                let mut out = Vec::new();
+                for p in paths {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .ok_or_else(|| {
+                            CoreError::InvalidInput(format!("у пути нет имени: {}", p.display()))
+                        })?;
+                    out.push(yd_engine::upload::join_remote(dest_dir, &name));
+                }
+                Ok(out)
+            }
+            _ => Err(CoreError::InvalidInput(
+                "задача не является выгрузкой на Диск".into(),
+            )),
+        }
+    }
+
+    /// Опубликовать выгруженное содержимое задачи выгрузки (все её корневые пути).
+    pub async fn publish_task(&self, id: &str) -> CoreResult<PublishResponse> {
+        let paths = self.upload_task_paths(id)?;
+        let mut links = Vec::with_capacity(paths.len());
+        for p in paths {
+            links.push(self.publish_path(&p).await?);
+        }
+        Ok(PublishResponse { links })
+    }
+
+    /// Закрыть публичный доступ для всех корневых путей задачи выгрузки.
+    pub async fn unpublish_task(&self, id: &str) -> CoreResult<()> {
+        let paths = self.upload_task_paths(id)?;
+        for p in paths {
+            self.unpublish_path(&p).await?;
+        }
+        Ok(())
+    }
+
     // ---------- Подключение ----------
 
     /// Из какой страны/через какой IP приложение ходит в интернет.

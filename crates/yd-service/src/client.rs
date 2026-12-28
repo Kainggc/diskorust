@@ -122,6 +122,36 @@ impl ControlClient {
         }
     }
 
+    /// Опубликовать выгруженную задачу (получить публичные ссылки).
+    pub async fn publish_task(&self, task_id: &str) -> Result<PublishResponse, ControlError> {
+        let resp = self
+            .req(
+                reqwest::Method::POST,
+                &format!("/api/v1/tasks/{task_id}/publish"),
+            )
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Закрыть публичный доступ к выгруженной задаче.
+    pub async fn unpublish_task(&self, task_id: &str) -> Result<(), ControlError> {
+        let resp = self
+            .req(
+                reqwest::Method::DELETE,
+                &format!("/api/v1/tasks/{task_id}/publish"),
+            )
+            .send()
+            .await?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            let status = resp.status().as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            Err(ControlError::Api { status, body })
+        }
+    }
+
     /// Переименовать задачу (`None`/пусто — вернуть название по умолчанию).
     pub async fn rename_task(
         &self,

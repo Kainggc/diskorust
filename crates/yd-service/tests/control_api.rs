@@ -46,6 +46,8 @@ async fn start_mock(data: Vec<u8>) -> String {
         .route("/v1/disk", get(m_disk))
         .route("/v1/disk/resources", get(m_remote).put(m_folder))
         .route("/v1/disk/resources/upload", get(m_upload_href))
+        .route("/v1/disk/resources/publish", put(m_publish))
+        .route("/v1/disk/resources/unpublish", put(m_unpublish))
         .route("/upload_target", put(m_upload_put))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -112,6 +114,16 @@ async fn m_remote(
         return (StatusCode::UNAUTHORIZED, "no").into_response();
     }
     let path = q.get("path").cloned().unwrap_or_else(|| "/".to_string());
+    if q.contains_key("fields") {
+        // Запрос публичных атрибутов ресурса (public_key/public_url).
+        let key = format!("PUB{}", path.len());
+        return axum::Json(serde_json::json!({
+            "path": path,
+            "public_key": key,
+            "public_url": format!("https://yadi.sk/d/{key}")
+        }))
+        .into_response();
+    }
     axum::Json(serde_json::json!({
         "name": "disk", "type": "dir", "path": path,
         "_embedded": {
@@ -156,6 +168,35 @@ async fn m_upload_href(
     axum::Json(serde_json::json!({
         "href": format!("{base}/upload_target?path={path}"),
         "method": "PUT",
+        "templated": false
+    }))
+    .into_response()
+}
+
+async fn m_publish(
+    State(_st): State<MockState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !authed(&headers) {
+        return (StatusCode::UNAUTHORIZED, "no").into_response();
+    }
+    let path = q.get("path").cloned().unwrap_or_default();
+    axum::Json(serde_json::json!({
+        "href": format!("/v1/disk/resources?path={path}"),
+        "method": "GET",
+        "templated": false
+    }))
+    .into_response()
+}
+
+async fn m_unpublish(State(_st): State<MockState>, headers: HeaderMap) -> Response {
+    if !authed(&headers) {
+        return (StatusCode::UNAUTHORIZED, "no").into_response();
+    }
+    axum::Json(serde_json::json!({
+        "href": "/v1/disk/resources",
+        "method": "GET",
         "templated": false
     }))
     .into_response()
@@ -395,6 +436,19 @@ async fn upload_file_via_control_api() {
     assert_eq!(d.files[0].status, yd_core::FileStatus::Done);
     assert_eq!(d.files[0].remote_path, "/backups/upl.txt");
     assert_eq!(d.files[0].bytes_done, 8);
+
+    // Публичная ссылка на выгруженный файл и снятие с публикации.
+    let pub_resp = client.publish_task(&accepted.task_id).await.unwrap();
+    assert_eq!(pub_resp.links.len(), 1);
+    assert_eq!(pub_resp.links[0].path, "/backups/upl.txt");
+    assert!(
+        pub_resp.links[0].url.starts_with("https://yadi.sk/d/"),
+        "{}",
+        pub_resp.links[0].url
+    );
+    assert!(pub_resp.links[0].public_key.is_some());
+    client.unpublish_task(&accepted.task_id).await.unwrap();
+
     // Задачу убираем за собой.
     client.remove_task(&accepted.task_id).await.unwrap();
     let _ = server;

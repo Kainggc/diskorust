@@ -82,6 +82,7 @@ impl From<CoreError> for ApiErr {
         let (status, code) = match &e {
             CoreError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             CoreError::InvalidInput(_) => (StatusCode::BAD_REQUEST, "bad_request"),
+            CoreError::Api(_) => (StatusCode::BAD_GATEWAY, "api_error"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         };
         ApiErr::new(status, code, e.to_string())
@@ -162,6 +163,21 @@ async fn h_create_upload(
 ) -> Result<(StatusCode, Json<TaskAccepted>), ApiErr> {
     let task_id = st.svc.create_upload(req).await?;
     Ok((StatusCode::ACCEPTED, Json(TaskAccepted { task_id })))
+}
+
+async fn h_publish(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+) -> Result<Json<PublishResponse>, ApiErr> {
+    Ok(Json(st.svc.publish_task(&id).await?))
+}
+
+async fn h_unpublish(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+) -> Result<Json<OkResponse>, ApiErr> {
+    st.svc.unpublish_task(&id).await?;
+    Ok(Json(OkResponse::new()))
 }
 
 async fn h_pause(State(st): State<ApiState>, AxPath(id): AxPath<String>) -> Result<Json<OkResponse>, ApiErr> {
@@ -281,6 +297,7 @@ fn router(st: ApiState) -> Router {
         .route("/api/v1/tasks/{id}/resume", post(h_resume))
         .route("/api/v1/tasks/{id}/cancel", post(h_cancel))
         .route("/api/v1/tasks/{id}/verify", post(h_verify))
+        .route("/api/v1/tasks/{id}/publish", post(h_publish).delete(h_unpublish))
         .route("/api/v1/downloads", post(h_create_download))
         .route("/api/v1/uploads", post(h_create_upload))
         .route("/api/v1/settings", get(h_get_settings).patch(h_patch_settings))
