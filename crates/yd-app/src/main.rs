@@ -23,7 +23,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use yd_api::{ConnectionInfo, DiskInfo};
 use yd_core::{AppPaths, ByteFormat, FileStatus, Task, TaskStatus};
-use yd_service::{AppService, ControlServer, CreateDownloadRequest, SettingsPatch, TaskDetail};
+use yd_service::{
+    AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, SettingsPatch, TaskDetail,
+};
 
 // ---------- вспомогательные функции ----------
 
@@ -272,6 +274,14 @@ fn task_url(t: &Task) -> String {
     }
 }
 
+/// Родительская папка пути на Диске (`/backups/2026` → `/backups`, `/x` → `/`).
+fn parent_dir(path: &str) -> String {
+    match path.rfind('/') {
+        Some(0) | None => "/".to_string(),
+        Some(i) => path[..i].to_string(),
+    }
+}
+
 /// Какое поле заполнить путём, выбранным в системном диалоге «Выбор папки».
 #[derive(Clone, Copy)]
 enum PickKind {
@@ -389,6 +399,30 @@ struct Root {
     account_err: Option<String>,
     /// Развёрнута ли в «Настройках» инструкция «Как получить токен?».
     token_help_open: bool,
+    /// Открыто окно «Выгрузка на Диск».
+    upload_open: bool,
+    /// Выбранные локальные файлы/папки (чипы в окне выгрузки).
+    upload_picks: Vec<PathBuf>,
+    /// Выбранная папка на Диске (куда выгружаем).
+    upload_dest: String,
+    /// Текущая папка в браузере папок на Диске.
+    upload_cur_dir: String,
+    /// Раскрыт ли браузер папок на Диске.
+    upload_picker_open: bool,
+    /// Подпапки текущей папки на Диске (None — ещё грузятся).
+    upload_folders: Option<Vec<String>>,
+    /// Ошибка загрузки списка папок (нет токена, сеть).
+    upload_folders_err: Option<String>,
+    /// Показано ли поле «новая папка».
+    upload_new_open: bool,
+    /// Поле названия новой папки.
+    upload_new_input: Entity<InputState>,
+    /// Чекбокс «Перезаписывать существующие файлы на Диске».
+    upload_overwrite: bool,
+    /// Результат системного диалога выбора файлов/папки для выгрузки.
+    upload_browse: Arc<Mutex<Option<Vec<PathBuf>>>>,
+    /// Результат фонового листинга папки на Диске: (путь, подпапки).
+    upload_remote_slot: Arc<Mutex<Option<(String, Result<Vec<String>, String>)>>>,
 }
 
 impl Root {
@@ -424,6 +458,7 @@ impl Root {
             InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
         });
         let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Название задачи"));
+        let upload_new_input = cx.new(|cx| InputState::new(window, cx).placeholder("Название новой папки"));
         let token_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
@@ -466,6 +501,18 @@ impl Root {
             account_info: None,
             account_err: None,
             token_help_open: false,
+            upload_open: false,
+            upload_picks: Vec::new(),
+            upload_dest: "/".to_string(),
+            upload_cur_dir: "/".to_string(),
+            upload_picker_open: false,
+            upload_folders: None,
+            upload_folders_err: None,
+            upload_new_open: false,
+            upload_new_input,
+            upload_overwrite: false,
+            upload_browse: Arc::new(Mutex::new(None)),
+            upload_remote_slot: Arc::new(Mutex::new(None)),
         };
         root.refresh();
         root.request_connection();
@@ -555,6 +602,29 @@ impl Root {
         }
         self.update_speed();
         self.update_file_speeds();
+        // Результат системного диалога «Выбрать файлы…/папку…» для выгрузки.
+        if let Some(paths) = self.upload_browse.lock().unwrap().take() {
+            for p in paths {
+                if !self.upload_picks.contains(&p) {
+                    self.upload_picks.push(p);
+                }
+            }
+        }
+        // Результат листинга папки на Диске (только для текущей папки браузера).
+        if let Some((dir, res)) = self.upload_remote_slot.lock().unwrap().take() {
+            if dir == self.upload_cur_dir {
+                match res {
+                    Ok(dirs) => {
+                        self.upload_folders = Some(dirs);
+                        self.upload_folders_err = None;
+                    }
+                    Err(e) => {
+                        self.upload_folders = None;
+                        self.upload_folders_err = Some(e);
+                    }
+                }
+            }
+        }
     }
 
     /// Пересчитать сглаженную скорость по приращению скачанных байт.
@@ -736,6 +806,168 @@ impl Root {
         if let Some(id) = self.selected.clone() {
             self.detail = self.svc.task_detail(&id, false).ok();
         }
+        cx.notify();
+    }
+
+    /// Открыть окно «Выгрузка на Диск». `picks` — уже выбранные пути
+    /// (например, перетащенные из проводника).
+    fn open_upload(&mut self, picks: Option<Vec<PathBuf>>, cx: &mut Context<Self>) {
+        let mut v: Vec<PathBuf> = Vec::new();
+        if let Some(ps) = picks {
+            for p in ps {
+                if !v.contains(&p) {
+                    v.push(p);
+                }
+            }
+        }
+        self.upload_open = true;
+        self.upload_picks = v;
+        self.upload_dest = "/".to_string();
+        self.upload_cur_dir = "/".to_string();
+        self.upload_picker_open = false;
+        self.upload_folders = None;
+        self.upload_folders_err = None;
+        self.upload_new_open = false;
+        self.upload_overwrite = self.svc.settings().overwrite_uploads;
+        cx.notify();
+    }
+
+    /// Системный диалог выбора файлов или папки (в фоне; результат подхватит тикер).
+    fn pick_upload(&self, folder: bool) {
+        let slot = self.upload_browse.clone();
+        std::thread::spawn(move || {
+            let picked = if folder {
+                rfd::FileDialog::new().pick_folder().map(|p| vec![p])
+            } else {
+                rfd::FileDialog::new().pick_files()
+            };
+            if let Some(v) = picked {
+                if !v.is_empty() {
+                    *slot.lock().unwrap() = Some(v);
+                }
+            }
+        });
+    }
+
+    /// Запросить список подпапок папки на своём Диске (в фоне; результат подхватит тикер).
+    fn request_upload_dir(&self, path: &str) {
+        let svc = self.svc.clone();
+        let slot = self.upload_remote_slot.clone();
+        let path = path.to_string();
+        self.rt.spawn(async move {
+            let res = svc
+                .list_remote(&path, 500, 0)
+                .await
+                .map(|meta| {
+                    let mut dirs: Vec<String> = meta
+                        .embedded
+                        .map(|l| l.items)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|it| it.is_dir())
+                        .filter_map(|it| it.name)
+                        .collect();
+                    dirs.sort_by_key(|s| s.to_lowercase());
+                    dirs
+                })
+                .map_err(|e| {
+                    if e.to_string().contains("не подключён") {
+                        "Аккаунт не подключён: вставьте токен в «Настройках».".to_string()
+                    } else {
+                        format!("список папок: {e}")
+                    }
+                });
+            *slot.lock().unwrap() = Some((path, res));
+        });
+    }
+
+    /// Перейти в папку в браузере папок на Диске.
+    fn upload_goto(&mut self, dir: String, cx: &mut Context<Self>) {
+        self.upload_cur_dir = dir.clone();
+        self.upload_picker_open = true;
+        self.upload_folders = None;
+        self.upload_folders_err = None;
+        self.upload_new_open = false;
+        self.request_upload_dir(&dir);
+        cx.notify();
+    }
+
+    /// Свернуть/раскрыть браузер папок на Диске.
+    fn toggle_upload_picker(&mut self, cx: &mut Context<Self>) {
+        if self.upload_picker_open {
+            self.upload_picker_open = false;
+            self.upload_new_open = false;
+            cx.notify();
+            return;
+        }
+        let dir = self.upload_dest.clone();
+        self.upload_cur_dir = dir.clone();
+        self.upload_picker_open = true;
+        self.upload_folders = None;
+        self.upload_folders_err = None;
+        self.upload_new_open = false;
+        self.request_upload_dir(&dir);
+        cx.notify();
+    }
+
+    /// Создать (выбрать) новую папку внутри текущей — на Диске она создастся
+    /// при выгрузке (движок создаёт папки назначения сам).
+    fn create_upload_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.upload_new_input.read(cx).value().trim().to_string();
+        let name: String = raw
+            .chars()
+            .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+            .collect();
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            self.push_log("Ошибка: введите название новой папки.");
+            cx.notify();
+            return;
+        }
+        let dir = if self.upload_cur_dir == "/" {
+            format!("/{name}")
+        } else {
+            format!("{}/{name}", self.upload_cur_dir)
+        };
+        self.upload_new_open = false;
+        self.upload_cur_dir = dir;
+        self.upload_folders = Some(Vec::new());
+        self.upload_folders_err = None;
+        self.upload_new_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Запустить выгрузку из окна «Выгрузка на Диск».
+    fn submit_upload(&mut self, cx: &mut Context<Self>) {
+        if self.upload_picks.is_empty() {
+            self.push_log("Ошибка: выберите файлы или папку для выгрузки.");
+            cx.notify();
+            return;
+        }
+        let paths = std::mem::take(&mut self.upload_picks);
+        let dest = self.upload_dest.clone();
+        let overwrite = self.upload_overwrite;
+        let first = paths
+            .first()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "файлы".to_string());
+        self.upload_open = false;
+        self.upload_picker_open = false;
+        self.upload_new_open = false;
+        let ok = format!("Выгрузка запущена: {first} → {dest}");
+        self.act(ok, move |svc| async move {
+            svc.create_upload(CreateUploadRequest {
+                paths,
+                dest_dir: dest,
+                overwrite: Some(overwrite),
+                concurrency: None,
+            })
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        });
         cx.notify();
     }
 
@@ -1067,6 +1299,13 @@ impl Root {
                     .label("Скачать")
                     .on_click(cx.listener(|this, _ev: &ClickEvent, window, cx| {
                         this.on_add(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("upload")
+                    .label("Загрузить на Диск…")
+                    .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
+                        this.open_upload(None, cx);
                     })),
             )
             .child(div().flex_1())
@@ -1750,6 +1989,34 @@ impl Root {
         let has_done = !is_upload
             && detail.files.iter().any(|f| f.status == FileStatus::Done);
         col = col.child(self.render_actions(status, &t.id, &title_text, has_done, cx));
+        col = col.child(
+            div()
+                .id("drop-hint")
+                .cursor_pointer()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .px_3()
+                .py_2()
+                .rounded(px(10.))
+                .border_1()
+                .border_dashed()
+                .border_color(pal.field_border)
+                .bg(pal.card)
+                .text_xs()
+                .text_color(pal.muted)
+                .hover(|s| s.border_color(pal.accent))
+                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.open_upload(None, cx)))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child("Перетащите файлы или папки сюда"),
+                )
+                .child("…или нажмите, чтобы выбрать вручную"),
+        );
 
         // Файлы: карточка-таблица (путь, размер, прогресс, скорость, статус).
         let mut rows = div()
@@ -2058,6 +2325,506 @@ impl Root {
                             ),
                     ),
             )
+            .into_any_element()
+    }
+
+    /// Окно «Выгрузка на Диск»: что выгрузить (файлы/папки), папка на Диске
+    /// (браузер папок), «Перезаписывать существующие файлы», «Отмена / Загрузить».
+    fn render_upload(&self, cx: &mut Context<Self>) -> AnyElement {
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+
+        let mut panel = div()
+            .id("upload-panel")
+            .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+            .w(px(560.))
+            .max_w(relative(0.92))
+            .bg(panel_bg)
+            .text_color(pal.text)
+            .rounded(px(12.))
+            .border_1()
+            .border_color(pal.border)
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3();
+
+        // Заголовок + закрыть.
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .text_lg()
+                        .font_weight(FontWeight::BOLD)
+                        .child("Выгрузка на Диск"),
+                )
+                .child(
+                    Button::new("upload-close")
+                        .ghost()
+                        .label("✕")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                            this.upload_open = false;
+                            this.upload_picker_open = false;
+                            this.upload_new_open = false;
+                            cx.notify();
+                        })),
+                ),
+        );
+
+        // Что выгрузить.
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Что выгрузить"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("upload-pick-files")
+                            .label("Выбрать файлы…")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.pick_upload(false);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("upload-pick-folder")
+                            .label("Выбрать папку…")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.pick_upload(true);
+                                cx.notify();
+                            })),
+                    ),
+            );
+        if !self.upload_picks.is_empty() {
+            let mut chips = div().flex().flex_row().flex_wrap().gap_1();
+            for (i, p) in self.upload_picks.iter().enumerate() {
+                chips = chips.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(pal.card_border)
+                        .bg(pal.card)
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .child(div().max_w(px(360.)).truncate().child(p.display().to_string()))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("upload-pick-x-{i}")))
+                                .cursor_pointer()
+                                .text_color(pal.muted)
+                                .hover(|s| s.text_color(pal.err))
+                                .child("✕")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    if i < this.upload_picks.len() {
+                                        this.upload_picks.remove(i);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            block = block.child(chips);
+        }
+        block = block.child(
+            div()
+                .text_xs()
+                .text_color(pal.muted)
+                .whitespace_normal()
+                .child("Можно выбрать и файлы, и папки — папки обходятся целиком вместе с подпапками."),
+        );
+        panel = panel.child(block);
+
+        // Папка на Диске (браузер папок твоего Диска).
+        let mut dest_block = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Папка на Диске"),
+            )
+            .child(
+                div()
+                    .id("upload-dest")
+                    .cursor_pointer()
+                    .w_full()
+                    .h(px(32.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(pal.field_border)
+                    .bg(pal.card)
+                    .hover(|s| s.border_color(pal.accent))
+                    .child(div().text_color(pal.warn).child("▰"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.upload_dest.clone()),
+                    )
+                    .child(div().text_xs().text_color(pal.muted).child(if self.upload_picker_open {
+                        "свернуть ▴"
+                    } else {
+                        "изменить ▾"
+                    }))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                        this.toggle_upload_picker(cx)
+                    })),
+            );
+        if self.upload_picker_open {
+            let mut pk = div().flex().flex_col().gap_1();
+            // Хлебные крошки.
+            let mut crumbs = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .flex_wrap()
+                .text_xs()
+                .text_color(pal.muted)
+                .child("Папка:");
+            crumbs = crumbs.child(
+                div()
+                    .id("upload-crumb-root")
+                    .cursor_pointer()
+                    .text_color(pal.accent)
+                    .hover(|s| s.underline())
+                    .child("/")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                        this.upload_goto("/".into(), cx)
+                    })),
+            );
+            let mut acc = String::new();
+            for (ci, seg) in self
+                .upload_cur_dir
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .enumerate()
+            {
+                acc.push('/');
+                acc.push_str(seg);
+                let target = acc.clone();
+                crumbs = crumbs
+                    .child(div().child("/"))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("upload-crumb-{ci}")))
+                            .cursor_pointer()
+                            .text_color(pal.accent)
+                            .hover(|s| s.underline())
+                            .child(seg.to_string())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                this.upload_goto(target.clone(), cx)
+                            })),
+                    );
+            }
+            if self.upload_cur_dir == self.upload_dest {
+                crumbs = crumbs.child(div().text_color(pal.ok).child("✓ выбрана"));
+            }
+            pk = pk.child(crumbs);
+
+            // Список подпапок.
+            let mut list = div()
+                .id("upload-folder-list")
+                .flex()
+                .flex_col()
+                .max_h(px(170.))
+                .overflow_y_scroll()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(pal.card_border)
+                .bg(pal.card);
+            if self.upload_cur_dir != "/" {
+                let up = parent_dir(&self.upload_cur_dir);
+                list = list.child(
+                    div()
+                        .id("upload-up")
+                        .cursor_pointer()
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .text_color(pal.muted)
+                        .hover(|s| s.bg(pal.button_hover))
+                        .child(".. наверх")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.upload_goto(up.clone(), cx)
+                        })),
+                );
+            }
+            if let Some(err) = self.upload_folders_err.clone() {
+                list = list.child(
+                    div()
+                        .px_3()
+                        .py_3()
+                        .text_xs()
+                        .text_color(pal.err)
+                        .whitespace_normal()
+                        .child(err),
+                );
+            } else if let Some(folders) = self.upload_folders.clone() {
+                if folders.is_empty() {
+                    list = list.child(
+                        div()
+                            .px_3()
+                            .py_3()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_normal()
+                            .child("Подпапок нет — можно выбрать эту папку или создать новую."),
+                    );
+                }
+                for name in folders {
+                    let dir = if self.upload_cur_dir == "/" {
+                        format!("/{name}")
+                    } else {
+                        format!("{}/{name}", self.upload_cur_dir)
+                    };
+                    let is_chosen = dir == self.upload_dest;
+                    let mut row = div()
+                        .id(SharedString::from(format!("upload-dir-{dir}")))
+                        .cursor_pointer()
+                        .px_3()
+                        .py_2()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .hover(|s| s.bg(pal.button_hover))
+                        .child(div().text_color(pal.warn).child("▰"))
+                        .child(div().flex_1().min_w_0().truncate().child(name));
+                    if is_chosen {
+                        row = row.child(div().text_xs().text_color(pal.ok).child("✓ выбрана"));
+                    }
+                    let dir2 = dir.clone();
+                    list = list.child(row.on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.upload_goto(dir2.clone(), cx)
+                    })));
+                }
+            } else {
+                list = list.child(
+                    div()
+                        .px_3()
+                        .py_3()
+                        .text_xs()
+                        .text_color(pal.muted)
+                        .child("Загрузка списка папок…"),
+                );
+            }
+            pk = pk.child(list);
+
+            // Новая папка.
+            if self.upload_new_open {
+                pk = pk.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .pt_1()
+                        .child(
+                            div()
+                                .id("upload-new-wrap")
+                                .flex_1()
+                                .min_w_0()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                                )
+                                .child(Input::new(&self.upload_new_input)),
+                        )
+                        .child(
+                            Button::new("upload-new-create")
+                                .primary()
+                                .label("Создать")
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                    this.create_upload_folder(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("upload-new-cancel")
+                                .ghost()
+                                .label("Отмена")
+                                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                    this.upload_new_open = false;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            pk = pk.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .pt_1()
+                    .child(
+                        Button::new("upload-new-open")
+                            .ghost()
+                            .label("+ Новая папка…")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.upload_new_open = true;
+                                this.upload_new_input
+                                    .update(cx, |st, cx| st.set_value("", window, cx));
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("upload-picker-cancel")
+                            .label("Отмена")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.upload_picker_open = false;
+                                this.upload_new_open = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("upload-picker-choose")
+                            .primary()
+                            .label("Выбрать эту папку")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.upload_dest = this.upload_cur_dir.clone();
+                                this.upload_picker_open = false;
+                                this.upload_new_open = false;
+                                let msg = format!("Папка на Диске: {}", this.upload_dest);
+                                this.push_log(msg);
+                                cx.notify();
+                            })),
+                    ),
+            );
+            dest_block = dest_block.child(pk);
+        }
+        dest_block = dest_block.child(
+            div()
+                .text_xs()
+                .text_color(pal.muted)
+                .whitespace_normal()
+                .child("Папки берутся из твоего Диска. Зайди в нужную папку и нажми «Выбрать эту папку» — или создай новую (на Диске она появится при выгрузке)."),
+        );
+        panel = panel.child(dest_block);
+
+        // Перезапись.
+        let ow = self.upload_overwrite;
+        panel = panel.child(
+            Checkbox::new("upload-overwrite")
+                .checked(ow)
+                .label("Перезаписывать существующие файлы на Диске")
+                .on_click(cx.listener(|this, checked: &bool, _w, cx| {
+                    this.upload_overwrite = *checked;
+                    cx.notify();
+                })),
+        );
+
+        // Превью.
+        let preview = if self.upload_picks.is_empty() {
+            "Ничего не выбрано — выберите файлы или папку.".to_string()
+        } else {
+            let parts: Vec<String> = self
+                .upload_picks
+                .iter()
+                .map(|p| {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| p.display().to_string());
+                    if p.is_dir() {
+                        format!("папка «{name}»")
+                    } else {
+                        format!("файл «{name}»")
+                    }
+                })
+                .collect();
+            format!("Будет выгружено: {} → {}", parts.join(", "), self.upload_dest)
+        };
+        panel = panel.child(
+            div()
+                .text_xs()
+                .text_color(pal.muted)
+                .whitespace_normal()
+                .px_3()
+                .py_2()
+                .rounded(px(8.))
+                .border_1()
+                .border_dashed()
+                .border_color(pal.card_border)
+                .bg(pal.card)
+                .child(preview),
+        );
+
+        // Кнопки.
+        panel = panel.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("upload-cancel")
+                        .label("Отмена")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                            this.upload_open = false;
+                            this.upload_picker_open = false;
+                            this.upload_new_open = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("upload-submit")
+                        .primary()
+                        .label("Загрузить")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.submit_upload(cx))),
+                ),
+        );
+
+        div()
+            .id("upload-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.upload_open = false;
+                this.upload_picker_open = false;
+                this.upload_new_open = false;
+                cx.notify();
+            }))
+            .child(panel)
             .into_any_element()
     }
 
@@ -2698,6 +3465,7 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pal = palette(Theme::global(cx).mode.is_dark());
+        let drop_entity = cx.entity();
         let mut root = div()
             .id("root")
             .relative()
@@ -2743,6 +3511,22 @@ impl Render for Root {
         if self.confirm_delete.is_some() {
             root = root.child(self.render_confirm(cx));
         }
+        if self.upload_open {
+            root = root.child(self.render_upload(cx));
+        }
+        // Перетаскивание файлов/папок из проводника в окно: gpui отдаёт пути
+        // в ExternalPaths, открываем окно выгрузки с уже добавленными путями.
+        root = root.on_drop(move |paths: &ExternalPaths, _window: &mut Window, cx: &mut App| {
+            let ps: Vec<PathBuf> = paths.paths().to_vec();
+            if ps.is_empty() {
+                return;
+            }
+            drop_entity.update(cx, |this, cx| {
+                this.open_upload(Some(ps), cx);
+                this.push_log("Перетащено в окно — выберите папку на Диске и нажмите «Загрузить»");
+                cx.notify();
+            });
+        });
         root
     }
 }
