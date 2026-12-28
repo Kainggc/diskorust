@@ -55,11 +55,9 @@ enum Cmd {
     Pause { task_id: String },
     /// Продолжить задачу.
     Resume { task_id: String },
-    /// Отменить задачу.
-    Cancel { task_id: String },
     /// Пересчитать хэши файлов задачи (verify-only, без сети).
     Verify { task_id: String },
-    /// Удалить задачу из списка (файлы на диске не трогаются).
+    /// Удалить задачу из списка (скачанные файлы остаются, недокачанные .part удаляются).
     Remove { task_id: String },
     /// Показать или изменить настройки.
     Settings {
@@ -229,17 +227,13 @@ async fn main() -> Result<()> {
             client.resume_task(&task_id).await?;
             println!("Продолжено: {task_id}");
         }
-        Cmd::Cancel { task_id } => {
-            client.cancel_task(&task_id).await?;
-            println!("Отменено: {task_id}");
-        }
         Cmd::Verify { task_id } => {
             client.verify_task(&task_id).await?;
             println!("Проверка запущена: {task_id}");
         }
         Cmd::Remove { task_id } => {
             client.remove_task(&task_id).await?;
-            println!("Удалено из списка: {task_id}");
+            println!("Удалено из списка: {task_id} (скачанные файлы остались, недокачанные части удалены)");
         }
         Cmd::Settings {
             default_dest,

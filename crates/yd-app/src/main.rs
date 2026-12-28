@@ -272,6 +272,8 @@ struct Root {
     selected: Option<String>,
     detail: Option<TaskDetail>,
     speed: Option<SpeedCalc>,
+    /// Подтверждение удаления: (id задачи, название) — показывается модалка.
+    confirm_delete: Option<(String, String)>,
     /// Журнал действий (новые записи сверху).
     log: Vec<LogEntry>,
     /// Развёрнут ли журнал внизу окна.
@@ -348,6 +350,7 @@ impl Root {
             selected: None,
             detail: None,
             speed: None,
+            confirm_delete: None,
             log: Vec::new(),
             log_open: true,
             rename_open: false,
@@ -1223,22 +1226,6 @@ impl Root {
                     })),
             );
         }
-        if active || status == TaskStatus::Paused {
-            let id = id.to_string();
-            let name = name.clone();
-            row = row.child(
-                Button::new("act-cancel")
-                    .label("Отменить")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                        let id = id.clone();
-                        let ok = format!("Отменено: {name}");
-                        this.act(ok, move |svc| async move {
-                            svc.cancel(&id).await.map_err(|e| e.to_string())
-                        });
-                        cx.notify();
-                    })),
-            );
-        }
         if can_verify {
             let id = id.to_string();
             let name = name.clone();
@@ -1261,11 +1248,7 @@ impl Root {
                 .danger()
                 .label("Удалить")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                    let id = id.clone();
-                    let ok = format!("Удалено из списка: {name}");
-                    this.act(ok, move |svc| async move {
-                        svc.remove(&id).await.map_err(|e| e.to_string())
-                    });
+                    this.confirm_delete = Some((id.clone(), name.clone()));
                     cx.notify();
                 })),
         );
@@ -1611,6 +1594,100 @@ impl Root {
                 .child(rows),
         )
         .into_any_element()
+    }
+
+    /// Модалка подтверждения удаления задачи.
+    fn render_confirm(&self, cx: &mut Context<Self>) -> AnyElement {
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+        let Some((_id, name)) = self.confirm_delete.clone() else {
+            return div().into_any_element();
+        };
+        div()
+            .id("confirm-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.confirm_delete = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("confirm-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(480.))
+                    .max_w(relative(0.9))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child("Удалить задачу?"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(pal.text)
+                            .whitespace_normal()
+                            .child(format!("Точно удалить задачу «{name}»?")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_normal()
+                            .child("Скачанные файлы останутся на диске — удаляется только задача из списка. Недокачанные .part-файлы этой задачи будут удалены."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("confirm-cancel")
+                                    .label("Отмена")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.confirm_delete = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("confirm-remove")
+                                    .danger()
+                                    .label("Удалить")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        if let Some((id, name)) = this.confirm_delete.take() {
+                                            let ok = format!(
+                                                "Удалено из списка: {name} — скачанные файлы остались на диске"
+                                            );
+                                            this.act(ok, move |svc| async move {
+                                                svc.remove(&id).await.map_err(|e| e.to_string())
+                                            });
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1995,6 +2072,9 @@ impl Render for Root {
         root = root.child(self.render_log(cx));
         if self.settings_open {
             root = root.child(self.render_settings(cx));
+        }
+        if self.confirm_delete.is_some() {
+            root = root.child(self.render_confirm(cx));
         }
         root
     }
