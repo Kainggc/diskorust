@@ -36,7 +36,7 @@ impl DiskClient {
     /// Клиент с произвольным базовым URL (для тестов/wiremock).
     pub fn with_base(api_base: impl Into<String>, token: Option<String>) -> Self {
         let http = reqwest::Client::builder()
-            .user_agent(concat!("YadiskRust/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Yadirust/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(15))
             .pool_max_idle_per_host(64)
             .pool_idle_timeout(std::time::Duration::from_secs(90))

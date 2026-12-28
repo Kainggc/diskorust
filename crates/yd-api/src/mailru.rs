@@ -44,7 +44,7 @@ impl MailRuClient {
     /// Клиент с произвольным базовым адресом (для тестов/моков).
     pub fn with_base(base: impl Into<String>) -> Self {
         let http = reqwest::Client::builder()
-            .user_agent(concat!("YadiskRust/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Yadirust/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(15))
             .pool_max_idle_per_host(64)
             .pool_idle_timeout(Duration::from_secs(90))

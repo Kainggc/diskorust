@@ -78,7 +78,7 @@ mod tests {
             response_type: "code".into(),
             client_id: "abc".into(),
             device_id: "11111111-2222".into(),
-            device_name: "YaDisk Rust".into(),
+            device_name: "Yadirust".into(),
         };
         let url = req.url();
         assert!(url.starts_with(AUTHORIZE_URL));

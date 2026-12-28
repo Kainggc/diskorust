@@ -5,7 +5,7 @@
 //!
 //! GUI владеет `AppService` (store + движок) и контрольным HTTP-API:
 //! при старте поднимается loopback-сервер и пишется `control.json`, чтобы
-//! `yadisk-mcp` и `yd` (CLI) могли подключаться к запущенному приложению.
+//! `yadirust-mcp` и `yd` (CLI) могли подключаться к запущенному приложению.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -352,7 +352,7 @@ impl Root {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::BOLD)
-                            .child("YaDisk Rust"),
+                            .child("Yadirust"),
                     )
                     .child(
                         div()
@@ -981,7 +981,7 @@ fn main() {
     let svc = match AppService::new(paths) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("YaDisk Rust: не удалось запустить сервис: {e}");
+            eprintln!("Yadirust: не удалось запустить сервис: {e}");
             return;
         }
     };
@@ -1014,7 +1014,14 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Yadirust".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| Root::new(svc.clone(), rt_handle.clone(), window, cx))
             })
             .detach_and_log_err(cx);

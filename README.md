@@ -1,6 +1,6 @@
-# YaDisk Rust
+# Yadirust
 
-Клиент Яндекс.Диска на Rust + GPUI: загрузка по публичным ссылкам (пофайлово, многопоточно, с докачкой и проверкой хэшей), загрузка файлов на свой диск, MCP-сервер для ИИ-агентов.
+Клиент Яндекс.Диска и Облака Mail.ru на Rust + GPUI: загрузка по публичным ссылкам (пофайлово, многопоточно, с докачкой и проверкой хэшей), загрузка файлов на свой диск, MCP-сервер для ИИ-агентов.
 
 Автор: Redgitor Petrov · Лицензия: GPL-3.0 ([LICENSE](LICENSE))
 
@@ -15,7 +15,7 @@
 rustup show           # нужна цепочка stable-x86_64-pc-windows-msvc
 cargo check --workspace
 cargo test --workspace
-cargo run -p yd-app   # окно GUI (каркас)
+cargo run -p yd-app   # окно GUI (yadirust.exe)
 ```
 
 ## Крейты

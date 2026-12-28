@@ -6,7 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [[bin]]
-name = "yadisk-mcp"
+name = "yadirust-mcp"
 path = "src/main.rs"
 
 [dependencies]

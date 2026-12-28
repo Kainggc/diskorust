@@ -1,4 +1,4 @@
-//! `yd` — тонкий CLI над контрольным API запущенного приложения (`yadisk.exe`).
+//! `yd` — тонкий CLI над контрольным API запущенного приложения (`yadirust.exe`).
 //!
 //! Все команды идут через `ControlClient` (loopback + Bearer из `control.json`).
 //! Если GUI закрыт — понятная ошибка «приложение не запущено».
@@ -10,7 +10,7 @@ use yd_core::{AppPaths, TaskStatus};
 use yd_service::{ControlClient, CreateDownloadRequest, SettingsPatch};
 
 #[derive(Parser, Debug)]
-#[command(name = "yd", version, about = "CLI для YaDisk Rust (через запущенное приложение)")]
+#[command(name = "yd", version, about = "CLI для Yadirust (через запущенное приложение)")]
 struct Args {
     /// Путь к control.json (по умолчанию — профиль текущего пользователя).
     #[arg(long, global = true)]
@@ -109,14 +109,14 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| AppPaths::resolve().control_json());
     let client = ControlClient::discover(&control_json)
         .with_context(|| format!(
-            "не удалось подключиться к приложению (control.json: {}). Запущено ли yadisk.exe?",
+            "не удалось подключиться к приложению (control.json: {}). Запущено ли yadirust.exe?",
             control_json.display()
         ))?;
 
     match args.cmd {
         Cmd::Status => {
             let st = client.status().await?;
-            println!("YaDisk Rust {} (API v{})", st.app_version, st.api_version);
+            println!("Yadirust {} (API v{})", st.app_version, st.api_version);
             println!("PID: {}   одновременных загрузок: {}   активных задач: {}",
                 st.pid, st.concurrency, st.active_tasks);
             match client.connection_info().await {

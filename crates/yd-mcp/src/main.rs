@@ -1,5 +1,5 @@
-//! `yadisk-mcp` — MCP-сервер (stdio), тонкий мост к контрольному API
-//! запущенного GUI (`yadisk.exe`).
+//! `yadirust-mcp` — MCP-сервер (stdio), тонкий мост к контрольному API
+//! запущенного GUI (`yadirust.exe`).
 //!
 //! Инструменты v1: yd_list_tasks, yd_get_task, yd_add_download, yd_add_upload,
 //! yd_pause_task, yd_resume_task, yd_cancel_task, yd_verify_task,
@@ -7,7 +7,7 @@
 //! (+ yd_get_settings, yd_get_connection).
 //!
 //! Подключение в MCP-хосте (Hermes / Claude Desktop):
-//! `{"command": "yadisk-mcp.exe"}`.
+//! `{"command": "yadirust-mcp.exe"}`.
 
 use clap::Parser;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -22,7 +22,7 @@ use yd_service::{
 };
 
 #[derive(Parser, Debug)]
-#[command(name = "yadisk-mcp", version, about = "MCP-сервер для YaDisk Rust (stdio)")]
+#[command(name = "yadirust-mcp", version, about = "MCP-сервер для Yadirust (stdio)")]
 struct Args {
     /// Путь к control.json запущенного приложения (по умолчанию в APPDATA).
     #[arg(long)]
@@ -60,7 +60,7 @@ impl YadiskMcp {
         ControlClient::discover(&self.control_json).map_err(|e| {
             let env = ErrorEnvelope::new(
                 "not_running",
-                format!("приложение YaDisk Rust (yadisk.exe) не запущено или недоступно: {e}"),
+                format!("приложение Yadirust (yadirust.exe) не запущено или недоступно: {e}"),
             );
             mcp_err(serde_json::to_string(&env).unwrap_or_else(|_| e.to_string()))
         })
@@ -285,12 +285,12 @@ impl ServerHandler for YadiskMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(rmcp::model::Implementation::new(
-                "yadisk-mcp",
+                "yadirust-mcp",
                 env!("CARGO_PKG_VERSION"),
             ))
             .with_instructions(
-            "YaDisk Rust: скачивание публичных ссылок Яндекс.Диска (докачка, пауза, verify-only) и выгрузка на свой Диск. \
-             Приложение должно быть запущено (yadisk.exe). Начни с yd_get_status, затем yd_add_download и опрашивай yd_get_task.",
+            "Yadirust: скачивание публичных ссылок Яндекс.Диска и Облака Mail.ru (докачка, пауза, verify-only) и выгрузка на свой Диск. \
+             Приложение должно быть запущено (yadirust.exe). Начни с yd_get_status, затем yd_add_download и опрашивай yd_get_task.",
         )
     }
 }
@@ -303,9 +303,9 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| AppPaths::resolve().control_json());
 
     if args.info {
-        println!("MCP-сервер YaDisk Rust (stdio).");
+        println!("MCP-сервер Yadirust (stdio).");
         println!("control.json: {}", control_file.display());
-        println!("Подключение в MCP-хосте: {{\"command\": \"<путь>\\\\yadisk-mcp.exe\"}}");
+        println!("Подключение в MCP-хосте: {{\"command\": \"<путь>\\\\yadirust-mcp.exe\"}}");
         return Ok(());
     }
 
