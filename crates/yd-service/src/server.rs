@@ -157,14 +157,11 @@ async fn h_create_download(
 }
 
 async fn h_create_upload(
-    State(_st): State<ApiState>,
-    Json(_req): Json<CreateUploadRequest>,
-) -> Result<Json<TaskAccepted>, ApiErr> {
-    Err(ApiErr::new(
-        StatusCode::NOT_IMPLEMENTED,
-        "not_implemented",
-        "выгрузка на Диск — этап 10, пока не реализовано",
-    ))
+    State(st): State<ApiState>,
+    Json(req): Json<CreateUploadRequest>,
+) -> Result<(StatusCode, Json<TaskAccepted>), ApiErr> {
+    let task_id = st.svc.create_upload(req).await?;
+    Ok((StatusCode::ACCEPTED, Json(TaskAccepted { task_id })))
 }
 
 async fn h_pause(State(st): State<ApiState>, AxPath(id): AxPath<String>) -> Result<Json<OkResponse>, ApiErr> {

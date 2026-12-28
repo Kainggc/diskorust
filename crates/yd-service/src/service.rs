@@ -183,6 +183,37 @@ impl AppService {
         Ok(id)
     }
 
+    /// Создать задачу выгрузки локальных файлов/папок на свой Диск и сразу
+    /// её запустить. Нужен подключённый аккаунт (OAuth-токен).
+    pub async fn create_upload(&self, req: CreateUploadRequest) -> CoreResult<TaskId> {
+        if !self.api.has_token() {
+            return Err(CoreError::InvalidInput(
+                "аккаунт Яндекс.Диска не подключён: введите OAuth-токен в настройках".into(),
+            ));
+        }
+        let s = self.settings();
+        let concurrency = req.concurrency.unwrap_or(s.concurrency);
+        if concurrency == 0 || concurrency > MAX_CONCURRENCY {
+            return Err(CoreError::InvalidInput(format!(
+                "concurrency должно быть от 1 до {MAX_CONCURRENCY}"
+            )));
+        }
+        let options = TaskOptions {
+            concurrency: Some(concurrency),
+            verify: s.verify_after_download,
+            keep_part_on_cancel: s.keep_part_on_cancel,
+            preserve_root_folder: s.preserve_root_folder,
+            overwrite_uploads: req.overwrite.unwrap_or(s.overwrite_uploads),
+        };
+        let id = self
+            .engine
+            .create_upload_task(req.paths, &req.dest_dir, options)?;
+        self.engine
+            .handle(Command::StartUpload { task_id: id.clone() })
+            .await?;
+        Ok(id)
+    }
+
     fn ensure_exists(&self, id: &str) -> CoreResult<()> {
         if self.engine.snapshot_task(id)?.is_none() {
             return Err(CoreError::NotFound(format!("задача {id}")));

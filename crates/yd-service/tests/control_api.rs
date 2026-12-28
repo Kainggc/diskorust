@@ -4,7 +4,7 @@
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, put};
 use axum::Router;
 use md5::{Digest, Md5};
 use std::collections::HashMap;
@@ -23,6 +23,7 @@ struct MockState {
     base: Arc<Mutex<String>>,
     data: Arc<Vec<u8>>,
     md5: String,
+    uploaded: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
 fn gen_data(len: usize, seed: u8) -> Vec<u8> {
@@ -36,13 +37,16 @@ async fn start_mock(data: Vec<u8>) -> String {
         base: Arc::new(Mutex::new(String::new())),
         data: Arc::new(data),
         md5: hex::encode(h.finalize()),
+        uploaded: Arc::new(Mutex::new(HashMap::new())),
     };
     let app = Router::new()
         .route("/v1/disk/public/resources", get(m_resources))
         .route("/v1/disk/public/resources/download", get(m_href))
         .route("/file", get(m_file))
         .route("/v1/disk", get(m_disk))
-        .route("/v1/disk/resources", get(m_remote))
+        .route("/v1/disk/resources", get(m_remote).put(m_folder))
+        .route("/v1/disk/resources/upload", get(m_upload_href))
+        .route("/upload_target", put(m_upload_put))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -130,6 +134,46 @@ async fn m_href(State(st): State<MockState>, Query(_q): Query<HashMap<String, St
 
 async fn m_file(State(st): State<MockState>) -> Response {
     (StatusCode::OK, st.data.as_ref().clone()).into_response()
+}
+
+async fn m_folder(State(_st): State<MockState>, headers: HeaderMap) -> Response {
+    if !authed(&headers) {
+        return (StatusCode::UNAUTHORIZED, "no").into_response();
+    }
+    (StatusCode::CREATED, axum::Json(serde_json::json!({"ok": true}))).into_response()
+}
+
+async fn m_upload_href(
+    State(st): State<MockState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if !authed(&headers) {
+        return (StatusCode::UNAUTHORIZED, "no").into_response();
+    }
+    let path = q.get("path").cloned().unwrap_or_default();
+    let base = st.base.lock().unwrap().clone();
+    axum::Json(serde_json::json!({
+        "href": format!("{base}/upload_target?path={path}"),
+        "method": "PUT",
+        "templated": false
+    }))
+    .into_response()
+}
+
+async fn m_upload_put(
+    State(st): State<MockState>,
+    Query(q): Query<HashMap<String, String>>,
+    body: axum::body::Body,
+) -> Response {
+    let path = q.get("path").cloned().unwrap_or_default();
+    match axum::body::to_bytes(body, usize::MAX).await {
+        Ok(b) => {
+            st.uploaded.lock().unwrap().insert(path, b.to_vec());
+            (StatusCode::CREATED, axum::Json(serde_json::json!({"ok": true}))).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, format!("тело: {e}")).into_response(),
+    }
 }
 
 // ---------- тесты ----------
@@ -255,7 +299,7 @@ async fn client_download_default_folder_and_settings() {
     let detail = wait_terminal(&client, &id).await;
     assert_eq!(detail.task.status, yd_core::TaskStatus::Completed);
 
-    // 6) Ошибки: неизвестная задача → 404, выгрузка → 501, плохая ссылка → 400.
+    // 6) Ошибки: неизвестная задача → 404, выгрузка без токена → 400, плохая ссылка → 400.
     match client.get_task("no-such-task").await.unwrap_err() {
         ControlError::Api { status, .. } => assert_eq!(status, 404),
         other => panic!("ожидали 404, получили {other:?}"),
@@ -275,10 +319,10 @@ async fn client_download_default_folder_and_settings() {
         .unwrap_err()
     {
         ControlError::Api { status, body } => {
-            assert_eq!(status, 501);
-            assert!(body.contains("not_implemented"), "{body}");
+            assert_eq!(status, 400);
+            assert!(body.contains("не подключён"), "{body}");
         }
-        other => panic!("ожидали 501, получили {other:?}"),
+        other => panic!("ожидали 400 (нет токена), получили {other:?}"),
     }
     match client
         .add_download(&CreateDownloadRequest {
@@ -313,6 +357,47 @@ async fn client_download_default_folder_and_settings() {
 
     server.stop().await;
     drop(svc);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upload_file_via_control_api() {
+    let mock_base = start_mock(gen_data(16, 1)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_data_dir(dir.path().join("data"));
+    let svc = AppService::with_options(paths.clone(), Some(mock_base), false).unwrap();
+    let server = svc.start_control().await.unwrap();
+    let client = ControlClient::discover(&paths.control_json()).unwrap();
+
+    let f = dir.path().join("upl.txt");
+    std::fs::write(&f, b"upl-data").unwrap();
+    let req = || CreateUploadRequest {
+        paths: vec![f.clone()],
+        dest_dir: "/backups".into(),
+        overwrite: None,
+        concurrency: None,
+    };
+
+    // Без токена — 400 «не подключён».
+    match client.add_upload(&req()).await.unwrap_err() {
+        ControlError::Api { status, body } => {
+            assert_eq!(status, 400);
+            assert!(body.contains("не подключён"), "{body}");
+        }
+        other => panic!("ожидали 400, получили {other:?}"),
+    }
+
+    // Подключаем аккаунт и выгружаем файл.
+    client.set_token("goodtoken").await.unwrap();
+    let accepted = client.add_upload(&req()).await.unwrap();
+    let d = wait_done(&client, &accepted.task_id).await;
+    assert_eq!(d.task.status, yd_core::TaskStatus::Completed);
+    assert_eq!(d.files.len(), 1);
+    assert_eq!(d.files[0].status, yd_core::FileStatus::Done);
+    assert_eq!(d.files[0].remote_path, "/backups/upl.txt");
+    assert_eq!(d.files[0].bytes_done, 8);
+    // Задачу убираем за собой.
+    client.remove_task(&accepted.task_id).await.unwrap();
+    let _ = server;
 }
 
 async fn wait_terminal(client: &ControlClient, id: &str) -> yd_service::TaskDetail {

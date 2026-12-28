@@ -1,5 +1,9 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — этап 10: выгрузка через контрольный API и сервис (сессия 8, доп. 24)
+- `AppService::create_upload` (требует токен; `overwrite` из запроса или настройки `overwrite_uploads`; `concurrency` из запроса или настроек) → `Engine::create_upload_task` + `Command::StartUpload`; `POST /api/v1/uploads` вместо заглушки 501 → 202 `{task_id}`.
+- Тест `control_api::upload_file_via_control_api`: без токена 400 «не подключён», с токеном выгрузка → `Completed`, файл `/backups/upl.txt` `Done` 8 байт; ожидание 501 в старом тесте заменено на 400. `yd-service` 3 + 4 теста зелёные.
+
 ## 28.12.2026 — этап 10: движок выгрузки на свой Диск (сессия 8, доп. 24)
 - `yd-engine/src/upload.rs`: обход локальных путей `scan_local` (папки рекурсивно, пустые папки тоже, сортировка по имени), `worker_loop` + `upload_one`: на файл свежий `upload_href(path, overwrite)` → `PUT` потоком (чанки 256 КБ) с прогрессом по байтам; папка назначения создаётся `create_folder` (409 — ок); ретраи 429/5xx/сеть/протухшая ссылка (свежий href); `overwrite=false` и файл уже есть (409) → файл `Skipped`; при ретрае счётчики файла сбрасываются (PUT с нуля).
 - `Engine`: `create_upload_task(paths, dest_dir на Диске, options)` (абсолютные пути, `title` = имя первого пути, `dest_dir` задачи = общий локальный родитель), `start_upload`, `Command::StartUpload` (проверка токена: без токена — `InvalidInput` «аккаунт… не подключён»), `Resume`/`StartDownload` → `start_dispatch` по виду задачи; `upload_coordinator` (обход → создание папок → пул воркеров → тикер/чекпоинты → итог `Completed`, если все `Done`/`Skipped`, иначе `Failed`); verify-only для задачи выгрузки запрещён (`InvalidInput`).
