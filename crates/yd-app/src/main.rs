@@ -295,13 +295,22 @@ impl Root {
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = Theme::global(cx).colors;
         let dark = Theme::global(cx).mode.is_dark();
-        let conn_text = match self.conn.lock().unwrap().as_ref() {
-            None => "Проверка подключения…".to_string(),
+        let (conn_text, conn_color): (String, Hsla) = match self.conn.lock().unwrap().as_ref() {
+            None => ("Проверка подключения…".to_string(), colors.muted_foreground),
             Some(Ok(c)) => {
-                let org = c.org.as_deref().unwrap_or("—");
-                format!("{} ({}) · {} · {}", c.country, c.country_code, c.ip, org)
+                // Если Яндекс видит другой IP (раздельная маршрутизация VPN) —
+                // подсвечиваем жёлтым.
+                let color = if c.yandex_differs() {
+                    rgb(0xd99a1c).into()
+                } else {
+                    colors.muted_foreground
+                };
+                (c.summary_ru(), color)
             }
-            Some(Err(_)) => "Подключение: не удалось определить".to_string(),
+            Some(Err(_)) => (
+                "Подключение: не удалось определить".to_string(),
+                colors.muted_foreground,
+            ),
         };
         div()
             .flex()
@@ -336,8 +345,9 @@ impl Root {
                     .id("conn")
                     .cursor_pointer()
                     .text_xs()
-                    .whitespace_nowrap()
-                    .text_color(colors.muted_foreground)
+                    .text_color(conn_color)
+                    .max_w(px(640.))
+                    .truncate()
                     .child(conn_text)
                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                         this.request_connection();

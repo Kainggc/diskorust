@@ -37,7 +37,7 @@
 - [x] ControlClient + DTO — готово (тест `client_download_default_folder_and_settings`: создаёт загрузку, читает статус/список/детали, verify, удаление, ошибки 404/501/400/401).
 - [x] AppService связывает store+engine — готово (`cargo test -p yd-service` зелёный: 3 юнит + 2 интеграционных; настройки хранятся в Store и перечитываются после переоткрытия).
 - [x] Папка скачивания: папка по умолчанию в настройках (`default_dest_dir`, по умолчанию `Загрузки\YaDiskRust`) + выбор другой папки на задачу (`dest_dir: None` → папка по умолчанию) — готово (тест: оба варианта, `PATCH /api/v1/settings`; в GUI осталось добавить кнопку «Обзор…»). 
-- [x] Показ подключения (страна/IP/провайдер — видно, идёт ли трафик через VPN) — готово в бэкенде: `yd-api::netcheck::connection_info` (ipwho.is тем же HTTP-клиентом), `GET /api/v1/connection`; в GUI — индикатор (этап 7). 
+- [x] Показ подключения (страна/IP/провайдер — видно, идёт ли трафик через VPN) — готово: `yd-api::netcheck::connection_info` (ipwho.is тем же HTTP-клиентом) + отдельная проверка «IP глазами Яндекса» (`ipv4-internet.yandex.net/api/v0/ip`, с Origin/Referer → иначе `"127.0.0.1"`), гео и для яндекс-IP; `ConnectionInfo::summary_ru()`, флаг `yandex_differs()`; `GET /api/v1/connection`; в GUI — плашка в шапке (при раздельной маршрутизации жёлтым), в CLI — `yd connection` с выводом; проверено на живом VPN: «Яндекс напрямую: RU · 203.0.113.10 · Rostelecom | интернет (VPN): DE · 198.51.100.7».
 - [x] Анализ облака Mail.ru — готово: отчёт `docs/analysis-mailru-cloud.md` (только анализ, код не писали).
 
 ## 7–8. GUI (yd-app)
