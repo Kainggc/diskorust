@@ -254,6 +254,13 @@ struct SpeedCalc {
     bps: f64,
 }
 
+/// Запись журнала действий (внизу окна).
+struct LogEntry {
+    time: String,
+    text: String,
+    error: bool,
+}
+
 struct Root {
     svc: Arc<AppService>,
     rt: tokio::runtime::Handle,
@@ -265,14 +272,18 @@ struct Root {
     selected: Option<String>,
     detail: Option<TaskDetail>,
     speed: Option<SpeedCalc>,
+    /// Журнал действий (новые записи сверху).
+    log: Vec<LogEntry>,
+    /// Развёрнут ли журнал внизу окна.
+    log_open: bool,
     /// Открыта строка переименования задачи (для `rename_target`).
     rename_open: bool,
     rename_target: Option<String>,
     rename_input: Entity<InputState>,
     /// `None` — идёт проверка; `Some(Ok)` / `Some(Err)` — результат.
     conn: Arc<Mutex<Option<Result<ConnectionInfo, String>>>>,
-    pending_msg: Arc<Mutex<Option<String>>>,
-    msg: Option<String>,
+    /// Сообщения от фоновых операций (попадают в журнал при следующем тике).
+    pending_msg: Arc<Mutex<Vec<String>>>,
     default_dir: PathBuf,
     /// Единицы общего счётчика прогресса (ГБ/МБ).
     total_fmt: ByteFormat,
@@ -337,12 +348,13 @@ impl Root {
             selected: None,
             detail: None,
             speed: None,
+            log: Vec::new(),
+            log_open: true,
             rename_open: false,
             rename_target: None,
             rename_input,
             conn: Arc::new(Mutex::new(None)),
-            pending_msg: Arc::new(Mutex::new(None)),
-            msg: None,
+            pending_msg: Arc::new(Mutex::new(Vec::new())),
             default_dir,
             total_fmt,
             files_fmt,
@@ -386,12 +398,36 @@ impl Root {
         root
     }
 
+    /// Добавить запись в журнал внизу окна (ошибки подсвечиваются красным).
+    fn push_log(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        let error = text.starts_with("Ошибка")
+            || text.starts_with("Не удалось")
+            || text.starts_with("Токен не принят")
+            || text.contains("не создана");
+        self.log.insert(
+            0,
+            LogEntry {
+                time: chrono::Local::now().format("%H:%M:%S").to_string(),
+                text,
+                error,
+            },
+        );
+        if self.log.len() > 500 {
+            self.log.truncate(500);
+        }
+    }
+
     fn refresh(&mut self) {
         if let Ok(tasks) = self.svc.list_tasks() {
             self.tasks = tasks;
         }
-        if let Some(m) = self.pending_msg.lock().unwrap().take() {
-            self.msg = Some(m);
+        let msgs: Vec<String> = {
+            let mut g = self.pending_msg.lock().unwrap();
+            g.drain(..).collect()
+        };
+        for m in msgs {
+            self.push_log(m);
         }
         if let Some(res) = self.account_slot.lock().unwrap().take() {
             match res {
@@ -510,7 +546,7 @@ impl Root {
                 },
                 Err(e) => format!("Ошибка: {e}"),
             };
-            *pending.lock().unwrap() = Some(m);
+            pending.lock().unwrap().push(m);
         });
         self.rename_open = false;
         self.rename_target = None;
@@ -520,7 +556,7 @@ impl Root {
     /// Открыть папку в проводнике Windows (если её ещё нет — сообщить).
     fn open_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if !path.exists() {
-            self.msg = Some(format!("Папка ещё не создана: {}", path.display()));
+            self.push_log(format!("Папка ещё не создана: {}", path.display()));
             cx.notify();
             return;
         }
@@ -592,7 +628,7 @@ impl Root {
     fn on_save_token(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let token = self.token_input.read(cx).value().trim().to_string();
         if token.is_empty() {
-            self.msg = Some("Вставьте OAuth-токен Яндекс.Диска.".into());
+            self.push_log("Вставьте OAuth-токен Яндекс.Диска.");
             cx.notify();
             return;
         }
@@ -602,11 +638,11 @@ impl Root {
         self.rt.spawn(async move {
             match svc.set_token(&token).await {
                 Ok(info) => {
-                    *pending.lock().unwrap() = Some(format!("Аккаунт подключён: {}", account_login(&info)));
+                    pending.lock().unwrap().push(format!("Аккаунт подключён: {}", account_login(&info)));
                     *account_slot.lock().unwrap() = Some(Ok(Some(info)));
                 }
                 Err(e) => {
-                    *pending.lock().unwrap() = Some(format!("Токен не принят: {e}"));
+                    pending.lock().unwrap().push(format!("Токен не принят: {e}"));
                 }
             }
         });
@@ -620,12 +656,12 @@ impl Root {
         self.account_info = None;
         self.account_err = None;
         self.account_token_present = false;
-        self.msg = Some("Аккаунт отключён, токен удалён из Windows.".into());
+        self.push_log("Аккаунт отключён, токен удалён из Windows.");
         cx.notify();
     }
 
     /// Выполнить асинхронное действие над сервисом; ошибку показать в баннере.
-    fn act<F, Fut>(&self, make: F)
+    fn act<F, Fut>(&self, ok_msg: String, make: F)
     where
         F: FnOnce(Arc<AppService>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
@@ -633,8 +669,9 @@ impl Root {
         let svc = self.svc.clone();
         let pending = self.pending_msg.clone();
         self.rt.spawn(async move {
-            if let Err(e) = make(svc).await {
-                *pending.lock().unwrap() = Some(format!("Ошибка: {e}"));
+            match make(svc).await {
+                Ok(()) => pending.lock().unwrap().push(ok_msg),
+                Err(e) => pending.lock().unwrap().push(format!("Ошибка: {e}")),
             }
         });
     }
@@ -662,7 +699,7 @@ impl Root {
     fn on_add(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let url = self.url_input.read(cx).value().trim().to_string();
         if url.is_empty() {
-            self.msg = Some("Вставьте публичную ссылку (Яндекс.Диск или Облако Mail.ru).".into());
+            self.push_log("Вставьте публичную ссылку (Яндекс.Диск или Облако Mail.ru).");
             cx.notify();
             return;
         }
@@ -683,9 +720,8 @@ impl Root {
                 Ok(id) => format!("Задача создана: {}", short_id(&id)),
                 Err(e) => format!("Ошибка: {e}"),
             };
-            *pending.lock().unwrap() = Some(m);
+            pending.lock().unwrap().push(m);
         });
-        self.msg = None;
         self.url_input
             .update(cx, |st, cx| st.set_value("", window, cx));
         cx.notify();
@@ -694,7 +730,7 @@ impl Root {
     fn on_save_default_dir(&mut self, _: &ClickEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let dest = self.settings_dir_input.read(cx).value().trim().to_string();
         if dest.is_empty() {
-            self.msg = Some("Впишите путь к папке скачивания по умолчанию.".into());
+            self.push_log("Впишите путь к папке скачивания по умолчанию.");
             cx.notify();
             return;
         }
@@ -710,7 +746,7 @@ impl Root {
                 Ok(r) => format!("Папка по умолчанию теперь: {}", r.default_dest_dir.display()),
                 Err(e) => format!("Ошибка: {e}"),
             };
-            *pending.lock().unwrap() = Some(m);
+            pending.lock().unwrap().push(m);
         });
         cx.notify();
     }
@@ -743,7 +779,7 @@ impl Root {
                 Ok(_) => "Единицы сохранены.".to_string(),
                 Err(e) => format!("Ошибка: {e}"),
             };
-            *pending.lock().unwrap() = Some(m);
+            pending.lock().unwrap().push(m);
         });
         cx.notify();
     }
@@ -941,32 +977,90 @@ impl Root {
             .into_any_element()
     }
 
-    fn render_banner(&self, text: String, cx: &mut Context<Self>) -> AnyElement {
+    /// Сворачиваемый журнал действий внизу окна (новые записи сверху).
+    fn render_log(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette(Theme::global(cx).mode.is_dark());
-        div()
+        let open = self.log_open;
+        let header = div()
+            .id("log-header")
+            .cursor_pointer()
             .flex()
             .flex_row()
             .items_center()
-            .gap_3()
-            .mx_4()
-            .mb_2()
-            .px_3()
+            .gap_2()
+            .px_4()
             .py_2()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(pal.card_border)
-            .bg(pal.card)
-            .child(div().flex_1().text_sm().text_color(pal.text).child(text))
+            .hover(|s| s.bg(pal.card))
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.log_open = !this.log_open;
+                cx.notify();
+            }))
             .child(
-                Button::new("banner-close")
-                    .ghost()
-                    .label("Скрыть")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                        this.msg = None;
-                        cx.notify();
-                    })),
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.muted)
+                    .child(format!("ЖУРНАЛ · {}", self.log.len())),
             )
-            .into_any_element()
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .child(if open { "Свернуть" } else { "Развернуть" }),
+            );
+        let mut panel = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .bg(pal.panel)
+            .border_t_1()
+            .border_color(pal.border)
+            .child(header);
+        if open {
+            let mut list = div()
+                .id("log-list")
+                .flex()
+                .flex_col()
+                .h(px(150.))
+                .w_full()
+                .overflow_y_scroll()
+                .px_4()
+                .pb_2();
+            if self.log.is_empty() {
+                list = list.child(div().text_xs().text_color(pal.muted).child("Пока пусто."));
+            }
+            for e in &self.log {
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap_2()
+                        .py_1()
+                        .child(
+                            div()
+                                .w(px(56.))
+                                .flex_none()
+                                .font_family("Consolas")
+                                .text_xs()
+                                .text_color(pal.muted)
+                                .child(e.time.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .whitespace_normal()
+                                .text_color(if e.error { pal.err } else { pal.text })
+                                .child(e.text.clone()),
+                        ),
+                );
+            }
+            panel = panel.child(list);
+        }
+        panel.into_any_element()
     }
 
     fn render_master(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1081,22 +1175,31 @@ impl Root {
             .into_any_element()
     }
 
-    fn render_actions(&self, status: TaskStatus, id: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn render_actions(
+        &self,
+        status: TaskStatus,
+        id: &str,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let active = matches!(
             status,
             TaskStatus::Queued | TaskStatus::Scanning | TaskStatus::Running | TaskStatus::Verifying
         );
         let can_verify = !active;
         let mut row = div().flex().flex_row().items_center().gap_2();
+        let name = name.to_string();
 
         if active {
             let id = id.to_string();
+            let name = name.clone();
             row = row.child(
                 Button::new("act-pause")
                     .label("Пауза")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         let id = id.clone();
-                        this.act(move |svc| async move {
+                        let ok = format!("Пауза: {name}");
+                        this.act(ok, move |svc| async move {
                             svc.pause(&id).await.map_err(|e| e.to_string())
                         });
                         cx.notify();
@@ -1105,13 +1208,15 @@ impl Root {
         }
         if status == TaskStatus::Paused {
             let id = id.to_string();
+            let name = name.clone();
             row = row.child(
                 Button::new("act-resume")
                     .primary()
                     .label("Продолжить")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         let id = id.clone();
-                        this.act(move |svc| async move {
+                        let ok = format!("Продолжено: {name}");
+                        this.act(ok, move |svc| async move {
                             svc.resume(&id).await.map_err(|e| e.to_string())
                         });
                         cx.notify();
@@ -1120,12 +1225,14 @@ impl Root {
         }
         if active || status == TaskStatus::Paused {
             let id = id.to_string();
+            let name = name.clone();
             row = row.child(
                 Button::new("act-cancel")
                     .label("Отменить")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         let id = id.clone();
-                        this.act(move |svc| async move {
+                        let ok = format!("Отменено: {name}");
+                        this.act(ok, move |svc| async move {
                             svc.cancel(&id).await.map_err(|e| e.to_string())
                         });
                         cx.notify();
@@ -1134,12 +1241,14 @@ impl Root {
         }
         if can_verify {
             let id = id.to_string();
+            let name = name.clone();
             row = row.child(
                 Button::new("act-verify")
                     .label("Проверить хэши")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         let id = id.clone();
-                        this.act(move |svc| async move {
+                        let ok = format!("Проверка хэшей запущена: {name}");
+                        this.act(ok, move |svc| async move {
                             svc.verify(&id).await.map_err(|e| e.to_string())
                         });
                         cx.notify();
@@ -1153,7 +1262,8 @@ impl Root {
                 .label("Удалить")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     let id = id.clone();
-                    this.act(move |svc| async move {
+                    let ok = format!("Удалено из списка: {name}");
+                    this.act(ok, move |svc| async move {
                         svc.remove(&id).await.map_err(|e| e.to_string())
                     });
                     cx.notify();
@@ -1396,7 +1506,7 @@ impl Root {
         if let Some(e) = &t.error {
             col = col.child(div().text_sm().text_color(pal.err).child(e.clone()));
         }
-        col = col.child(self.render_actions(status, &t.id, cx));
+        col = col.child(self.render_actions(status, &t.id, &title_text, cx));
 
         // Файлы: карточка со строками (путь моноширинный, размер, статус).
         let mut rows = div()
@@ -1862,9 +1972,6 @@ impl Render for Root {
             .text_sm()
             .child(self.render_header(cx))
             .child(self.render_add_bar(cx));
-        if let Some(m) = self.msg.clone() {
-            root = root.child(self.render_banner(m, cx));
-        }
         // Подвижный разделитель: ширина списка задач тянется мышью (240–680 px),
         // деталь занимает оставшееся место и подстраивается под ширину.
         root = root.child(
@@ -1885,6 +1992,7 @@ impl Render for Root {
                         .child(resizable_panel().child(self.render_detail(cx))),
                 ),
         );
+        root = root.child(self.render_log(cx));
         if self.settings_open {
             root = root.child(self.render_settings(cx));
         }

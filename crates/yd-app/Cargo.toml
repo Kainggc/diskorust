@@ -15,4 +15,5 @@ yd-api = { workspace = true }
 yd-service = { workspace = true }
 gpui-kit = "1.1"
 rfd = { workspace = true }
+chrono = "0.4"
 tokio = { workspace = true }
