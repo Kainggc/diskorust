@@ -1,0 +1,49 @@
+# Нефункциональные требования: масштаб, безопасность, надёжность, ограничения
+
+ID: **N-1…**.
+
+## Масштаб и производительность
+
+- **N-1. Целевой объём.** Задачи на 2 ТБ и сотни тысяч файлов: список задач и окно файлов должны открываться без фризов, память не растёт с числом файлов в задаче (читается только окно), обход ссылки и очередь не деградируют квадратично.
+  Проверка: `many_files_download_fast_and_persist`; архитектурные меры — ниже.
+- **N-2. Хранение без полных сканов.** Файлы задачи читаются/заменяются/удаляются диапазоном ключей (`task_id:…`), постранично (`files_page`/`files_count`); `TaskDetail` — окно `offset/limit`, GUI — окно 400 (+400 до 4000).
+  Проверка: `files_page_and_count`, `task_detail_page_returns_window_and_total`, `DETAIL_WINDOW`.
+- **N-3. UI-поток не ждёт диск.** Снимки для GUI строятся в фоновом `snapshot_loop` по событиям движка; тяжёлые записи redb и хэши выполняются в `spawn_blocking`/воркерах; файлы задач пишутся с `Durability::None` + периодический `flush_dirty`.
+  Проверка: код, `many_files_download_fast_and_persist`.
+- **N-4. Дерево файлов за O(D+F).** `build_file_rows` не содержит вложенных переборов по папкам.
+  Проверка: `util::tests::file_rows_tree_order_depth_and_collapse`.
+- **N-5. Только Rust.** Ядро, API, движок, сервис, GUI, CLI, MCP — Rust (redb вместо SQLite, GPUI без Tauri/Electron/Python); C/ASM допустимы только транзитивно в TLS/криптографии.
+  Проверка: `Cargo.toml`/`Cargo.lock`.
+
+## Безопасность
+
+- **N-6. Секреты только в хранилище ОС.** OAuth-токен и Client secret — в диспетчере учётных данных Windows; в `state.db`/логах/`control.json` их нет; старые копии секрета в базе стираются сжатием базы (S-5).
+  Проверка: `grep oauth_client_secret state.db` = 0, `cmdkey /list`, `settings_api_does_not_leak_oauth_secret`.
+- **N-7. Локальный API закрыт.** Только `127.0.0.1`, Bearer на всех маршрутах, constant-time сравнение, без CORS/cookie; файлы `control.json`/`state.db` — DACL только владелец/SYSTEM/администраторы (S-6). Локальный API равносилен правам пользователя — доступ к `control.json` не передавать.
+  Проверка: `auth_required_and_status_ok`, `token_compare`, `icacls`.
+- **N-8. Токен не утекает в сеть и логи.** Токен передаётся только Яндексу в заголовке `Authorization: OAuth …`; запросы по одноразовым `href` (скачивание/загрузка файлов) идут без токена; OAuth device flow — `client_secret` в теле POST-формы, не в URL; все адреса API https (Mail.ru — `force_https`). Секреты не пишутся в журнал/вывод.
+  Проверка: код `client.rs` (`auth`, `download_start`, `upload_put`), `oauth.rs`, `mailru.rs`, `file_url_base_is_upgraded_to_https`.
+- **N-9. Файловая безопасность.** Каждый компонент пути с сервера санитизируется (D-6); симлинки не обходятся; скачанные файлы не запускаются и не распаковываются; `open_url` — только `http/https`; команды ОС только `explorer.exe` с путём/URL без shell.
+  Проверка: `sanitize_strips_windows_illegal_chars`, код `open_url`/`open_folder`.
+- **N-10. Ссылки и SSRF.** Принимаются только хосты Яндекса и `cloud.mail.ru`; сетевые запросы идут на фиксированные https-хосты API; query-параметры экранируются.
+  Проверка: `link::tests::*`, `client.rs` (`.query()`).
+- **N-11. Обновления без самозамены.** Проверка обновлений — только `GET api.github.com/repos/redgitor/yadirust/releases/latest`; программа не скачивает и не подменяет бинарь сама, пользователь открывает страницу релиза (URL проверяется на http/https). Автопроверка не чаще раза в сутки и отключается настройкой.
+  Проверка: `update::tests::*`, `update_check_via_control_api`.
+- **N-12. Целостность и версии.** Хэши проверяются по умолчанию; база и настройки имеют версию схемы и защищены от открытия более старой программой (S-3); `state.db` — redb (транзакции).
+  Проверка: `schema_version_is_recorded_and_newer_db_is_refused`, `newer_settings_schema_is_refused`.
+- **N-13. Зависимости.** В CI — `cargo test --workspace` и `cargo clippy --workspace --all-targets -- -D warnings`. Автоматический аудит CVE (`cargo audit`/`cargo deny`) не настроен — известный пробел.
+  Проверка: `.github/workflows/ci.yml`.
+
+## Надёжность
+
+- **N-14. Таймауты и ретраи.** connect 15 с, чтение/молчание потока 60 с (`DEFAULT_READ_TIMEOUT`) — зависший поток обрывается и уходит в ретрай; ретраи с backoff на 429/5xx/сетевых/протухшем href; 404 без ретраев (D-10).
+  Проверка: `stall_tests::stalled_response_body_times_out`, `retries_on_503_and_expired_href`, `non_retryable_404_…`.
+- **N-15. Восстановление после сбоя.** После перезапуска активные задачи → `Paused`, докачка с `.part` (E-9); итоговый файл появляется только после завершения/проверки; при удалении задачи `.part` не-`Done` удаляются (E-7).
+  Проверка: `recover_on_startup_marks_active_paused_and_resumes_from_part`, `remove_task_…`.
+
+## Ограничения (осознанные)
+
+- **N-16. Синхронизация папок не реализуется** (отложено на после релиза, только отдельные выбранные папки; в CHANGELOG не упоминается).
+- **N-17. Mail.ru — только скачивание** по публичной ссылке; выгрузки и аккаунта Mail.ru нет.
+- **N-18. Одна копия GUI на папку данных.** `control.json`/`state.db` принадлежат запущенному `yadirust.exe`; второй экземпляр на ту же папку данных не предусмотрен. Один аккаунт (хранилище ОС) на все копии (S-8).
+- **N-19. Платформа.** Windows 10/11 x64; портативная поставка (`dist/yadirust-<версия>-win64.zip`); GUI в release без консольного окна.

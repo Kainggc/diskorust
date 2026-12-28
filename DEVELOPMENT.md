@@ -4,6 +4,7 @@
 
 ## Документы проекта
 
+- Спецификации поведения (контракт для кода и тестов): [specs/](specs/README.md)
 - Идея и фичи: [IDEA.md](IDEA.md)
 - Требования: [REQUIREMENTS.md](REQUIREMENTS.md)
 - Архитектура и план: [PLAN.md](PLAN.md)

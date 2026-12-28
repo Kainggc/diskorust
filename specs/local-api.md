@@ -1,0 +1,37 @@
+# Локальный HTTP API (loopback)
+
+Область: `yd-service::{server, dto, client, control, service}`. ID: **A-1…**. GUI-процесс (`yadirust.exe`) — единственный владелец Store и движка; `yadirust-cli.exe` и `yadirust-mcp.exe` — тонкие клиенты `ControlClient`.
+
+- **A-1. Привязка и авторизация.** Сервер слушает только `127.0.0.1` (порт выбирается ОС). Все маршруты требуют `Authorization: Bearer <token>`; токен — 192+ бита случайности, сравнение constant-time; без/с неверным токеном — `401` с конвертом ошибки. CORS и cookie не используются.
+  Проверка: `control_api::auth_required_and_status_ok`, `server::tests::token_compare`.
+- **A-2. Обнаружение — `control.json`.** Рядом с `yadirust.exe` (или в `YADIRUST_DATA_DIR`) пишется `{api_version, port, token, pid}`; удаляется при штатной остановке. Права файла — см. S-6. Клиенты берут путь через свой `--control-file` или ищут рядом с собой/в своей папке данных.
+  Проверка: `control::tests::control_info_roundtrip`, `control_api::client_download_default_folder_and_settings`.
+- **A-3. Конверт ошибок.** `{"error":{"code","message"}}`. Маппинг: `NotFound` → 404 `not_found`, `InvalidInput` → 400 `bad_request`, `CoreError::Api` → 502 `api_error`, прочее → 500 `internal`. Специальные коды: 401 `unauthorized`, 400 `bad_token`, 400 `no_token`, 502 `yandex_api`, 502 `update_check_failed`.
+  Проверка: `client_download_default_folder_and_settings`, `account_token_flow_and_remote_listing`.
+- **A-4. Маршруты `/api/v1`:**
+
+| Метод и путь | Назначение / тело / ответ |
+|---|---|
+| `GET /status` | `StatusResponse {app_version, api_version, pid, concurrency, active_tasks}` |
+| `GET /tasks` | список `Task` (новые сверху) |
+| `GET /tasks/{id}?offset=&limit=&only_failed=` | `TaskDetail {task, files, total, offset, limit}`; без `offset`/`limit` — весь список; `only_failed=1` — только проблемные |
+| `DELETE /tasks/{id}` | удалить задачу (E-7) → `OkResponse` |
+| `PATCH /tasks/{id}/title` | `{title}` (пусто/null — вернуть имя по умолчанию) → `TaskDetail` |
+| `POST /tasks/{id}/pause` · `/resume` · `/cancel` · `/verify` | управление задачей (правила — E-4…E-8) |
+| `POST /tasks/{id}/files/skip` | `{indices, skipped}` — «не скачивать» / вернуть (D-11…D-13) |
+| `GET/POST/DELETE /tasks/{id}/publish` | сохранённые ссылки; опубликовать (`PublishResponse {links}`); снять с публикации (U-6, U-7) |
+| `POST /downloads` | `CreateDownloadRequest {url, dest_dir?, concurrency?, verify?, …}` → `202 TaskAccepted {task_id}` |
+| `POST /uploads` | `CreateUploadRequest {paths, dest_dir, overwrite?, concurrency?}` → `202 TaskAccepted` |
+| `GET/PATCH /settings` | `SettingsResponse {settings, default_dest_dir, oauth_client_secret_set}` / `SettingsPatch` (S-2) |
+| `GET /connection` | `ConnectionInfo` (IP/страна/город/провайдер «глазами Яндекса») |
+| `GET /updates` | `UpdateStatus {current, latest, has_update, url, notes?, assets}` |
+| `GET/DELETE /account` | `AccountResponse` (логин, занято/всего) / отключить аккаунт (удалить токен) |
+| `POST /account/token` | `{token}` — проверить и сохранить токен; ошибки 400 `bad_token` |
+| `POST/GET /account/device` | запустить вход по коду / состояние `DeviceState` |
+| `GET/PUT /remote` | содержимое папки на Диске (`?path=&limit=&offset=`) / создать папку `{path}` (U-8) |
+
+  Проверка: `control_api::*`, `client::tests` в `yd-service`.
+- **A-5. Окно файлов (`TaskDetail`).** `total` — сколько файлов подходит под фильтр; `files` — окно `offset..offset+limit`; `limit=0` — без ограничения (весь список); `offset` за пределами — пустой список. Поля `total/offset/limit` имеют `serde(default)` (совместимость со старыми ответами).
+  Проверка: `service::tests::task_detail_page_returns_window_and_total`.
+- **A-6. Секреты через API не уходят.** `GET/PATCH /settings` и MCP `yd_get_settings` всегда отдают `oauth_client_secret = null`; признак — `oauth_client_secret_set`. OAuth-токен через API не отдаётся никогда (только `token_present`/признак подключения).
+  Проверка: `settings_api_does_not_leak_oauth_secret` (в т.ч. сырой JSON).

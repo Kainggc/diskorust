@@ -48,8 +48,8 @@ Yadisk-rust/
    ├─ yd-api/       клиент REST API Яндекс.Диска (reqwest): публичные ресурсы, свой диск, upload/download href, mkdir, OAuth device flow. Ошибки API, ретраи, 429/Retry-After.
    ├─ yd-engine/    движок: очередь задач, пул воркеров (16), Range-докачка, .part, верификация хэшей, пауза/возобновление/отмена, рекурсивный обход, verify-only, загрузка на диск, события (broadcast).
    ├─ yd-service/   фасад приложения: AppService (store + engine + runtime), команды/снимки состояния, контрольный HTTP-сервер (loopback + токен), ControlClient, файл обнаружения control.json.
-   ├─ yd-app/       GUI-бинарь `yadisk.exe`: GPUI-окна, вьюхи, подписка на события движка.
-   ├─ yd-mcp/       бинарь `yadisk-mcp.exe`: stdio MCP-сервер (rmcp), инструменты → ControlClient.
+   ├─ yd-app/       GUI-бинарь `yadirust.exe`: GPUI-окна, вьюхи, подписка на события движка.
+   ├─ yd-mcp/       бинарь `yadirust-mcp.exe`: stdio MCP-сервер (rmcp), инструменты → ControlClient.
    └─ yd-cli/       (опционально, тонкий) бинарь `yadirust-cli.exe` (был `yd.exe`): команды status/download/verify/upload → ControlClient.
 ```
 
@@ -133,7 +133,7 @@ Yadisk-rust/
 
 Конфигурация MCP-хоста:
 ```json
-{"command": "yadisk-mcp.exe"}
+{"command": "yadirust-mcp.exe"}
 ```
 (или абсолютный путь; при необходимости `--control-file <путь>`).
 

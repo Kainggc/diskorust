@@ -1,0 +1,51 @@
+# Настройки, хранение и портативность
+
+Область: `yd-core::{settings, store}`, `yd-service::account`, `AppService::{settings, update_settings}`. ID: **S-1…**.
+
+## Значения по умолчанию
+
+- **S-1. `AppSettings` (JSON в `state.db`, таблица `settings`, ключ настроек).**
+
+| Поле | По умолчанию | Назначение |
+|---|---|---|
+| `schema_version` | 1 | версия схемы настроек |
+| `concurrency` | 16 | одновременных загрузок, 1..=128 |
+| `verify_after_download` | true | проверять хэши при скачивании |
+| `keep_part_on_cancel` | true | оставлять `.part` после отмены |
+| `preserve_root_folder` | true | сохранять корневую папку ссылки |
+| `overwrite_uploads` | false | перезаписывать при выгрузке |
+| `default_dest_dir` | None → `Загрузки\yadirust` | папка скачивания по умолчанию |
+| `total_format` | МБ | единицы общего счётчика |
+| `files_format` | ГБ | единицы размеров файлов |
+| `log_open` | false | журнал развёрнут |
+| `oauth_client_id` | None | ClientID приложения для входа по коду |
+| `oauth_client_secret` | None | Client secret (в `state.db` НЕ пишется, см. S-3) |
+| `oauth_device_id` | None | id устройства для device flow |
+| `account_auth_method` | None | `code` или `token` — как подключён аккаунт |
+| `check_updates_on_start` | true | проверять обновления при запуске |
+| `last_update_check` | None | мс Unix последней проверки (автопроверка не чаще раза в сутки) |
+
+  Проверка: `settings::tests::byte_format_gb_and_mb`, `explicit_default_dir_wins_over_user_downloads`, `service::tests::settings_persist_and_default_dir_applies`.
+- **S-2. Изменение настроек.** `PATCH /api/v1/settings` → `AppService::update_settings`: валидирует и сохраняет в Store; при ошибке валидации ничего не меняется. Валидации: `concurrency` 1..=128; `default_dest_dir` не пустой; пустая строка в `oauth_client_id`/`oauth_client_secret` очищает поле. `concurrency` применяется движком сразу (новые и возобновлённые задачи; идущая продолжает с прежним числом). Остальные настройки читаются при создании задачи/в GUI.
+  Проверка: `settings_persist_and_default_dir_applies` (в т.ч. `engine().concurrency() == 4`), `settings_api_does_not_leak_oauth_secret`.
+
+## Версии схемы и база
+
+- **S-3. Версии схемы.** `SETTINGS_SCHEMA_VERSION = 1`; настройки от более новой версии программы (`schema_version > 1`) отклоняются при запуске (400/ошибка старта) — старая версия не перезапишет незнакомые поля. `DB_SCHEMA_VERSION = 1` хранится в `settings` под ключом `db_schema_version`; база от более новой версии не открывается (`InvalidInput`, текст «база state.db создана более новой версией…»).
+  Проверка: `store::tests::schema_version_is_recorded_and_newer_db_is_refused`, `service::tests::newer_settings_schema_is_refused`.
+- **S-4. Хранилище (redb, чистый Rust).** Таблицы: `tasks` (id → JSON `Task`), `files` (ключ `task_id:idx` → JSON `FileEntry`), `settings` (строка → строка), `public_links` (task_id → JSON `Vec<PublicLink>`). Списки/замены/удаления файлов идут по диапазону ключей задачи (`range(«task_id:»..«task_id;»)`) без полного скана; список файлов читается страницами (`files_page`/`files_count`). Задачи в списке — новые сверху.
+  Проверка: `task_roundtrip`, `tasks_sorted_newest_first`, `files_of_other_tasks_are_not_touched`, `files_page_and_count`, `files_replace_and_list_ordered`, `delete_task_removes_files`, `settings_roundtrip`.
+
+## Секреты
+
+- **S-5. OAuth-токен и Client secret — в диспетчере учётных данных Windows** (`keyring`, служба `yadirust`): токен `yandex-disk-oauth-token`, секрет `yandex-oauth-client-secret`. В файлы и `state.db` не пишутся. `AppSettings.oauth_client_secret` помечен `skip_serializing`; при запуске старый секрет из `state.db` переносится в хранилище, стирается из настроек и база сжимается (`Store::compact`, `CompactionMode::Maximum`) — остатков секрета в файле нет. Ошибка хранилища при сохранении секрета → 400, остальные настройки не меняются. Секрет наружу не отдаётся: в ответах API/MCP поле всегда `null`, признак — `oauth_client_secret_set`.
+  Проверка: `settings_api_does_not_leak_oauth_secret`, живая проверка (`cmdkey /list`, `grep oauth_client_secret state.db` = 0).
+- **S-6. Права на файлы.** `control.json` (Bearer-токен локального API) и `state.db` получают Windows DACL «только владелец, SYSTEM, администраторы» без наследования (`file_acl::restrict_to_owner`, SDDL `D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)`); best-effort, на не-Windows — no-op.
+  Проверка: `file_acl::tests::restrict_creates_owner_only_dacl`, живая проверка `icacls`.
+
+## Портативность и расположение данных
+
+- **S-7. Портативные данные.** По умолчанию всё рядом с `yadirust.exe`: `state.db`, `control.json`, `logs\`. Переопределение — переменная окружения `YADIRUST_DATA_DIR`. `%APPDATA%` не используется; старые данные из `%APPDATA%\YaDiskRust` при первом запуске переносятся.
+  Проверка: `control_info_roundtrip`, живая проверка.
+- **S-8. Токен/секрет общие на пользователя Windows.** Хранилище ключей не привязано к папке программы: копии Yadirust на одном ПК видят один аккаунт; задачи, настройки и публичные ссылки у каждой копии свои (в её `state.db`). Отключение аккаунта (`logout`) удаляет токен для всех копий.
+  Проверка: вручную (следствие S-5).
