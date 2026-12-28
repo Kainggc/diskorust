@@ -1524,6 +1524,7 @@ impl Root {
         let dest = t.dest_dir.clone();
         let link_url = task_url(t);
         let title_text = task_title(t);
+        let is_upload = t.kind == yd_core::TaskKind::Upload;
 
         let mut col = div()
             .w_full()
@@ -1571,8 +1572,14 @@ impl Root {
                                             .child(task_status_text(status)),
                                     ),
                             )
-                            .child(
-                                div()
+                            .child(match &t.source {
+                                yd_core::TaskSource::LocalPaths { dest_dir, .. } => div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .truncate()
+                                    .child(format!("На Диск: {dest_dir}"))
+                                    .into_any_element(),
+                                _ => div()
                                     .id("open-link")
                                     .cursor_pointer()
                                     .text_xs()
@@ -1582,8 +1589,9 @@ impl Root {
                                     .child(source_short(&link_url))
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                                         this.open_url(link_url.clone(), cx)
-                                    })),
-                            ),
+                                    }))
+                                    .into_any_element(),
+                            }),
                     )
                     .child({
                         let id = t.id.clone();
@@ -1696,7 +1704,10 @@ impl Root {
                     .flex()
                     .flex_row()
                     .gap_2()
-                    .child(stat(tf.format_counter(t.done_bytes), "скачано"))
+                    .child(stat(
+                        tf.format_counter(t.done_bytes),
+                        if is_upload { "выгружено" } else { "скачано" },
+                    ))
                     .child(stat(tf.format_counter(remaining), "осталось"))
                     .child(stat(
                         format!("{} из {}", t.done_files, t.total_files),
@@ -1736,7 +1747,8 @@ impl Root {
         if let Some(e) = &t.error {
             col = col.child(div().text_sm().text_color(pal.err).child(e.clone()));
         }
-        let has_done = detail.files.iter().any(|f| f.status == FileStatus::Done);
+        let has_done = !is_upload
+            && detail.files.iter().any(|f| f.status == FileStatus::Done);
         col = col.child(self.render_actions(status, &t.id, &title_text, has_done, cx));
 
         // Файлы: карточка-таблица (путь, размер, прогресс, скорость, статус).
@@ -1777,13 +1789,23 @@ impl Root {
                     .px_3()
                     .py_3()
                     .text_color(pal.muted)
-                    .child("Список файлов ещё не получен (идёт обход ссылки)."),
+                    .child("Список файлов ещё не получен (идёт обход)."),
             );
         }
         for f in detail.files.iter().take(shown) {
-            let disp = match root {
-                Some(r) => f.local_rel.strip_prefix(r).unwrap_or(&f.local_rel),
-                None => &f.local_rel,
+            let disp: String = if is_upload {
+                // У выгрузки показываем путь на Диске (локальный — в «Папка:»).
+                f.remote_path.clone()
+            } else {
+                match root {
+                    Some(r) => f
+                        .local_rel
+                        .strip_prefix(r)
+                        .unwrap_or(&f.local_rel)
+                        .display()
+                        .to_string(),
+                    None => f.local_rel.display().to_string(),
+                }
             };
             // Прогресс файла: доля байт и цвет по статусу.
             let frac = if f.size > 0 {
@@ -1799,7 +1821,7 @@ impl Root {
                 format!("{}%", (frac * 100.0).round() as i32)
             };
             let bar_color = file_status_color(f.status, pal);
-            let speed_text = if f.status == FileStatus::Downloading {
+            let speed_text = if matches!(f.status, FileStatus::Downloading | FileStatus::Uploading) {
                 match self.file_speed.get(&f.idx) {
                     Some(s) if s.bps > 0.0 => {
                         let v = s.bps * 8.0 / 1_000_000.0;
@@ -1847,7 +1869,7 @@ impl Root {
                             .font_family("Consolas")
                             .text_xs()
                             .text_color(pal.text)
-                            .child(disp.display().to_string()),
+                            .child(disp),
                     )
                     .child(
                         div()
