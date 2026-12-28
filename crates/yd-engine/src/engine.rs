@@ -1783,7 +1783,9 @@ impl Engine {
                 entries.push(slot.to_entry(rt.task_id()));
             }
         }
-        self.store.upsert_files(&entries)?;
+        // Частый чекпоинт прогресса: без fsync (следующий durable-коммит
+        // сводки задачи / пауза / завершение зафиксирует данные на диске).
+        self.store.upsert_files_relaxed(&entries)?;
         for &i in &idxs {
             if let Some(slot) = slots.get(i as usize) {
                 let _ = self.events.send(EngineEvent::FileChanged {
@@ -1922,12 +1924,28 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
                     total_bytes: rt.total_bytes.load(Ordering::Relaxed),
                     bytes_per_sec: bps,
                 });
-                if let Err(e) = engine.flush_dirty(&rt) {
-                    tracing::warn!("чекпоинт файлов: {e}");
+                // Запись в redb — в blocking-пул: fsync не блокирует
+                // async-потоки, на которых идут загрузки и хэширование.
+                {
+                    let eng = engine.clone();
+                    let rt2 = rt.clone();
+                    match tokio::task::spawn_blocking(move || eng.flush_dirty(&rt2)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => tracing::warn!("чекпоинт файлов: {e}"),
+                        Err(e) => tracing::warn!("чекпоинт файлов: {e}"),
+                    }
                 }
                 if now.duration_since(last_persist) >= TASK_PERSIST_INTERVAL {
-                    if let Err(e) = engine.store.upsert_task(&rt.snapshot()) {
-                        tracing::warn!("чекпоинт задачи: {e}");
+                    let eng = engine.clone();
+                    let rt2 = rt.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        eng.store.upsert_task(&rt2.snapshot())
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => tracing::warn!("чекпоинт задачи: {e}"),
+                        Err(e) => tracing::warn!("чекпоинт задачи: {e}"),
                     }
                     last_persist = now;
                 }

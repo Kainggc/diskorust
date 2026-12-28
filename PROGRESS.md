@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — аудит: блокирующие записи redb и I/O вынесены из async-потоков движка (сессия 8, доп. 67)
+- `Store::upsert_files_relaxed` — коммит с `Durability::None` (без fsync) для частых чекпоинтов прогресса; `flush_dirty` движка пишет через него. На диск данные попадают со следующим durable-коммитом (сводка задачи раз в секунду, пауза/финиш). Новый вариант `CoreError::Durability` (ошибка `set_durability`).
+- `ticker_loop`: `flush_dirty` и `upsert_task` (снимок) выполняются в `tokio::task::spawn_blocking` — fsync не блокирует async-воркеры, где идут 16 загрузок и потоковое хэширование. (Сам `h.update` в poll скачивания остался; его разгружают увеличенные воркеры.)
+- GUI: tokio-рантайм `worker_threads` 2 → `available_parallelism().clamp(4, 8)`; `set_files_skipped`/`unskip_all` из GUI — в `spawn_blocking` (чтение/запись redb не в async-потоке) + будильник снимка.
+- Тест `relaxed_upsert_merges_and_persists` (yd-core: 13). Все тесты зелёные; GUI пересобран (PID 62456, 0.9.0); версия не менялась.
+
 ## 28.12.2026 — аудит: окно файлов задачи (пагинация) и счётчики пропущенных (сессия 8, доп. 66)
 - `Store`: `files_count` (подсчёт ключей диапазона без разбора JSON) и `files_page(task, offset, limit)` (пропуск ключей без парсинга, читается только окно).
 - `Engine`: `files_total`, `files_page` (активная задача — из слотов, иначе Store), `unskip_all_files` («Все» — индексы ищет движок), `repair_skipped_counters` (разовый пересчёт у старых задач).

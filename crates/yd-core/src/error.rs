@@ -22,6 +22,9 @@ pub enum CoreError {
     #[error("ошибка фиксации (redb): {0}")]
     Commit(#[from] redb::CommitError),
 
+    #[error("ошибка долговечности транзакции (redb): {0}")]
+    Durability(String),
+
     #[error("ошибка сериализации: {0}")]
     Json(#[from] serde_json::Error),
 

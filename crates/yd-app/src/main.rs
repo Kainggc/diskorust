@@ -1526,13 +1526,15 @@ impl Root {
         }
         let svc = self.svc.clone();
         let pending = self.pending_msg.clone();
-        self.rt.spawn(async move {
+        // set_files_skipped читает/пишет redb — в blocking-пул, не в async-поток.
+        self.rt.spawn_blocking(move || {
             if let Err(e) = svc.set_files_skipped(&id, &indices, skipped) {
                 pending.lock().unwrap().push(format!(
                     "Ошибка: не удалось изменить выбор файлов: {e}"
                 ));
             }
         });
+        let _ = self.snap_tx.send(());
         cx.notify();
     }
 
@@ -1553,7 +1555,7 @@ impl Root {
     fn unskip_all(&mut self, id: String, cx: &mut Context<Self>) {
         let svc = self.svc.clone();
         let pending = self.pending_msg.clone();
-        self.rt.spawn(async move {
+        self.rt.spawn_blocking(move || {
             if let Err(e) = svc.unskip_all_files(&id) {
                 pending
                     .lock()
@@ -5570,8 +5572,15 @@ fn main() {
     };
 
     // Токен-рантайм для сетевых действий движка (GPUI-поток его не блокирует).
+    // Воркеров — по числу ядер (4..=8): на них идут до 16 параллельных
+    // загрузок и потоковое хэширование; блокирующие записи redb вынесены в
+    // blocking-пул (spawn_blocking), поэтому воркеры им не заняты.
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(4, 8);
     let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(workers)
         .enable_all()
         .build()
         .expect("tokio runtime");

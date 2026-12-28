@@ -1,6 +1,6 @@
 use crate::error::{CoreError, CoreResult};
 use crate::model::{FileEntry, Task, TaskId, TaskStatus};
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
 use std::path::Path;
 
 /// Задачи: id → JSON(Task).
@@ -253,6 +253,30 @@ impl Store {
         Ok(files)
     }
 
+    /// Как `upsert_files`, но без fsync (`Durability::None`) — для частых
+    /// чекпоинтов прогресса (движок пишет их несколько раз в секунду). Данные
+    /// попадают на диск со следующим durable-коммитом (сводка задачи раз в
+    /// секунду, пауза, завершение): меньше износ SSD и не блокируются потоки.
+    pub fn upsert_files_relaxed(&self, files: &[FileEntry]) -> CoreResult<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let mut write_txn = self.db.begin_write()?;
+        write_txn
+            .set_durability(Durability::None)
+            .map_err(|e| CoreError::Durability(e.to_string()))?;
+        {
+            let mut table = write_txn.open_table(FILES)?;
+            for f in files {
+                let key = file_key(&f.task_id, f.idx);
+                let bytes = serde_json::to_vec(f)?;
+                table.insert(key.as_str(), bytes.as_slice())?;
+            }
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
     /// Удалить все файлы задачи (перед повторной записью списка при сканировании).
     pub fn clear_files(&self, task_id: &str) -> CoreResult<()> {
         let (lo, hi) = task_file_bounds(task_id);
@@ -385,6 +409,26 @@ mod tests {
         store.delete_task("t10").unwrap();
         assert!(store.list_files("t10").unwrap().is_empty());
         assert_eq!(store.list_files("t1x").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn relaxed_upsert_merges_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("state.db");
+        {
+            let store = Store::open(&p).unwrap();
+            store.replace_files("r1", &[sample_file("r1", 0)]).unwrap();
+            let mut f = sample_file("r1", 1);
+            f.status = crate::model::FileStatus::Done;
+            // None-коммит фиксируется на диск следующим durable-коммитом.
+            store.upsert_files_relaxed(&[f]).unwrap();
+            store.upsert_task(&sample_task("r1", 1)).unwrap();
+            assert_eq!(store.list_files("r1").unwrap().len(), 2);
+        }
+        let store = Store::open(&p).unwrap();
+        let files = store.list_files("r1").unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[1].status, crate::model::FileStatus::Done);
     }
 
     #[test]
