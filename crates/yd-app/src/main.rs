@@ -2238,7 +2238,7 @@ impl Root {
                         .child(text)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
-                            this.push_log("Ссылка скопирована — подставьте свой ClientID вместо ВАШ_CLIENT_ID");
+                            this.push_log(format!("Скопировано в буфер: {text}"));
                         }))
                         .context_menu(move |menu, _, _| {
                             menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
@@ -2325,7 +2325,26 @@ impl Root {
                                         .child(
                                             div()
                                                 .whitespace_normal()
-                                                .child("В «Доступах» выберите «Яндекс.Диск» → «Доступ к Диску». Нажмите «Создать»."),
+                                                .child("На шаге «Права доступа к данным пользователей» откройте раздел «Дополнительные» и в поле «Название доступа» введите по очереди (начните печатать — выберите подходящее из выпадающего списка; «Основные» права не нужны):"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .gap_1()
+                                                .flex_wrap()
+                                                .child(copy_link("help-scope-read", "cloud_api:disk.read", "cloud_api:disk.read"))
+                                                .child("— чтение всего Диска;")
+                                                .child(copy_link("help-scope-write", "cloud_api:disk.write", "cloud_api:disk.write"))
+                                                .child("— запись в любом месте Диска;")
+                                                .child(copy_link("help-scope-info", "cloud_api:disk.info", "cloud_api:disk.info"))
+                                                .child("— доступ к информации о Диске."),
+                                        )
+                                        .child(
+                                            div()
+                                                .whitespace_normal()
+                                                .child("После добавления прав нажмите «Продолжить», затем на шаге проверки — «Все верно, создать приложение»."),
                                         ),
                                 ),
                         )
