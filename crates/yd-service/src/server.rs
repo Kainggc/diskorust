@@ -188,6 +188,14 @@ async fn h_publish(
     Ok(Json(st.svc.publish_task(&id).await?))
 }
 
+async fn h_stored_links(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+) -> Result<Json<PublishResponse>, ApiErr> {
+    let links = st.svc.stored_public_links(&id)?;
+    Ok(Json(PublishResponse { links }))
+}
+
 async fn h_unpublish(
     State(st): State<ApiState>,
     AxPath(id): AxPath<String>,
@@ -313,7 +321,10 @@ fn router(st: ApiState) -> Router {
         .route("/api/v1/tasks/{id}/resume", post(h_resume))
         .route("/api/v1/tasks/{id}/cancel", post(h_cancel))
         .route("/api/v1/tasks/{id}/verify", post(h_verify))
-        .route("/api/v1/tasks/{id}/publish", post(h_publish).delete(h_unpublish))
+        .route(
+            "/api/v1/tasks/{id}/publish",
+            post(h_publish).get(h_stored_links).delete(h_unpublish),
+        )
         .route("/api/v1/downloads", post(h_create_download))
         .route("/api/v1/uploads", post(h_create_upload))
         .route("/api/v1/settings", get(h_get_settings).patch(h_patch_settings))

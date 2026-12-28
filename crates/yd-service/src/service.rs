@@ -254,7 +254,9 @@ impl AppService {
 
     pub async fn remove(&self, id: &str) -> CoreResult<()> {
         self.ensure_exists(id)?;
-        self.engine.handle(Command::Remove(id.to_string())).await
+        let r = self.engine.handle(Command::Remove(id.to_string())).await;
+        let _ = self.store.delete_public_links(id);
+        r
     }
 
     /// Список задач (свежие снимки из движка поверх сохранённых в Store).
@@ -594,6 +596,10 @@ impl AppService {
         for p in paths {
             links.push(self.publish_path(&p).await?);
         }
+        // Запоминаем ссылки, чтобы они были видны после перезапуска.
+        if let Ok(json) = serde_json::to_string(&links) {
+            let _ = self.store.set_public_links(id, &json);
+        }
         Ok(PublishResponse { links })
     }
 
@@ -603,7 +609,29 @@ impl AppService {
         for p in paths {
             self.unpublish_path(&p).await?;
         }
+        let _ = self.store.delete_public_links(id);
         Ok(())
+    }
+
+    /// Сохранённые публичные ссылки задачи (переживают перезапуск).
+    pub fn stored_public_links(&self, id: &str) -> CoreResult<Vec<PublicLink>> {
+        match self.store.get_public_links(id)? {
+            Some(json) => Ok(serde_json::from_str(&json)?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Все сохранённые публичные ссылки: task_id → ссылки.
+    pub fn stored_public_links_all(&self) -> CoreResult<Vec<(String, Vec<PublicLink>)>> {
+        let mut out = Vec::new();
+        for (id, json) in self.store.list_public_links()? {
+            if let Ok(links) = serde_json::from_str::<Vec<PublicLink>>(&json) {
+                if !links.is_empty() {
+                    out.push((id, links));
+                }
+            }
+        }
+        Ok(out)
     }
 
     // ---------- Подключение ----------

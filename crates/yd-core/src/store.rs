@@ -9,6 +9,8 @@ const TASKS: TableDefinition<&str, &[u8]> = TableDefinition::new("tasks");
 const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("task_files");
 /// Настройки: ключ → значение.
 const SETTINGS: TableDefinition<&str, &str> = TableDefinition::new("settings");
+/// Публичные ссылки задач: task_id → JSON(Vec<PublicLink>).
+const PUBLIC_LINKS: TableDefinition<&str, &str> = TableDefinition::new("public_links");
 
 fn file_key(task_id: &str, idx: u32) -> String {
     format!("{task_id}:{idx:010}")
@@ -36,6 +38,7 @@ impl Store {
             write_txn.open_table(TASKS)?;
             write_txn.open_table(FILES)?;
             write_txn.open_table(SETTINGS)?;
+            write_txn.open_table(PUBLIC_LINKS)?;
         }
         write_txn.commit()?;
         Ok(())
@@ -74,6 +77,49 @@ impl Store {
         }
         tasks.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         Ok(tasks)
+    }
+
+    // ----- Публичные ссылки -----
+
+    /// Сохранить публичные ссылки задачи (JSON).
+    pub fn set_public_links(&self, task_id: &str, json: &str) -> CoreResult<()> {
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(PUBLIC_LINKS)?;
+            table.insert(task_id, json)?;
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    /// Публичные ссылки задачи (JSON), если сохранялись.
+    pub fn get_public_links(&self, task_id: &str) -> CoreResult<Option<String>> {
+        let read_txn = self.db.begin_read()?;
+        let table = read_txn.open_table(PUBLIC_LINKS)?;
+        Ok(table.get(task_id)?.map(|v| v.value().to_string()))
+    }
+
+    /// Все сохранённые публичные ссылки: (task_id, JSON).
+    pub fn list_public_links(&self) -> CoreResult<Vec<(String, String)>> {
+        let read_txn = self.db.begin_read()?;
+        let table = read_txn.open_table(PUBLIC_LINKS)?;
+        let mut out = Vec::new();
+        for item in table.iter()? {
+            let (k, v) = item?;
+            out.push((k.value().to_string(), v.value().to_string()));
+        }
+        Ok(out)
+    }
+
+    /// Удалить сохранённые публичные ссылки задачи.
+    pub fn delete_public_links(&self, task_id: &str) -> CoreResult<()> {
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(PUBLIC_LINKS)?;
+            table.remove(task_id)?;
+        }
+        write_txn.commit()?;
+        Ok(())
     }
 
     pub fn set_task_status(&self, id: &TaskId, status: TaskStatus) -> CoreResult<()> {

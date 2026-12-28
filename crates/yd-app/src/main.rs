@@ -507,6 +507,12 @@ impl Root {
             },
         )
         .detach();
+        let mut public_links: HashMap<String, Vec<PublicLink>> = HashMap::new();
+        if let Ok(all) = svc.stored_public_links_all() {
+            for (id, links) in all {
+                public_links.insert(id, links);
+            }
+        }
         let settings_dir_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
         });
@@ -587,7 +593,7 @@ impl Root {
             upload_remote_slot: Arc::new(Mutex::new(None)),
             upload_folders_big: false,
             list_spec: HashMap::new(),
-            public_links: HashMap::new(),
+            public_links,
             publish_slot: Arc::new(Mutex::new(None)),
             unpublish_slot: Arc::new(Mutex::new(None)),
             upload_mkdir_slot: Arc::new(Mutex::new(None)),

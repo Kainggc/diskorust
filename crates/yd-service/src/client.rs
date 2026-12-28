@@ -220,6 +220,16 @@ impl ControlClient {
         }
     }
 
+    /// Сохранённые публичные ссылки задачи (после перезапуска).
+    pub async fn stored_links(&self, id: &str) -> Result<Vec<PublicLink>, ControlError> {
+        let resp = self
+            .req(reqwest::Method::GET, &format!("/api/v1/tasks/{id}/publish"))
+            .send()
+            .await?;
+        let r: PublishResponse = Self::parse(resp).await?;
+        Ok(r.links)
+    }
+
     /// Начать вход по коду (device flow).
     pub async fn device_start(&self) -> Result<DeviceState, ControlError> {
         let resp = self
