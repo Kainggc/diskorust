@@ -63,7 +63,7 @@ enum Cmd {
         #[arg(long)]
         concurrency: Option<usize>,
     },
-    /// Проверить, из какой страны/через какой IP приложение видит интернет (VPN?).
+    /// Подключение к Яндекс.Диску: из какой страны и через какой IP виден трафик (VPN или напрямую).
     Connection,
     /// Выгрузить локальные пути на свой Диск (пока не реализовано).
     Upload {
@@ -120,8 +120,8 @@ async fn main() -> Result<()> {
             println!("PID: {}   одновременных загрузок: {}   активных задач: {}",
                 st.pid, st.concurrency, st.active_tasks);
             match client.connection_info().await {
-                Ok(c) => println!("Яндекс видит: {}", c.summary_ru()),
-                Err(e) => println!("Яндекс видит: не удалось определить ({e})"),
+                Ok(c) => println!("{}", c.summary_ru()),
+                Err(e) => println!("Подключение к ЯД: не удалось определить ({e})"),
             }
         }
         Cmd::List => {
@@ -223,9 +223,9 @@ async fn main() -> Result<()> {
             match client.connection_info().await {
                 Ok(c) => {
                     println!("{}", c.summary_ru());
-                    println!("IP (глазами Яндекса): {}", c.ip);
-                    if !c.country.is_empty() {
-                        println!("Страна: {} ({})", c.country, c.country_code);
+                    println!("IP: {}", c.ip);
+                    if !c.country_code.is_empty() {
+                        println!("Страна: {}", c.country_code);
                     }
                     if let Some(city) = &c.city { println!("Город: {city}"); }
                     if let Some(org) = &c.org { println!("Провайдер: {org}"); }

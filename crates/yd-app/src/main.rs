@@ -10,10 +10,13 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use yd_api::ConnectionInfo;
@@ -101,6 +104,8 @@ struct Root {
     pending_msg: Arc<Mutex<Option<String>>>,
     msg: Option<String>,
     default_dir: PathBuf,
+    /// Показывать ли IP в плашке «Подключение к ЯД» (ПКМ → «Показать IP»).
+    show_ip: Rc<Cell<bool>>,
 }
 
 impl Root {
@@ -134,6 +139,7 @@ impl Root {
             pending_msg: Arc::new(Mutex::new(None)),
             msg: None,
             default_dir,
+            show_ip: Rc::new(Cell::new(false)),
         };
         root.refresh();
         root.request_connection();
@@ -296,9 +302,21 @@ impl Root {
         let colors = Theme::global(cx).colors;
         let dark = Theme::global(cx).mode.is_dark();
         let conn_text = match self.conn.lock().unwrap().as_ref() {
-            None => "Яндекс видит: проверка…".to_string(),
-            Some(Ok(c)) => format!("Яндекс видит: {}", c.summary_ru()),
-            Some(Err(_)) => "Яндекс видит: не удалось определить".to_string(),
+            None => "Подключение к ЯД: проверка…".to_string(),
+            Some(Ok(c)) => {
+                let mut t = c.summary_ru();
+                if self.show_ip.get() {
+                    t.push_str(&format!(" · IP {}", c.ip));
+                }
+                t
+            }
+            Some(Err(_)) => "Подключение к ЯД: не удалось определить".to_string(),
+        };
+        let show_ip_cell = self.show_ip.clone();
+        let show_ip_label = if self.show_ip.get() {
+            "Скрыть IP"
+        } else {
+            "Показать IP"
         };
         div()
             .flex()
@@ -340,7 +358,15 @@ impl Root {
                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                         this.request_connection();
                         cx.notify();
-                    })),
+                    }))
+                    .context_menu(move |menu, _, _| {
+                        let cell = show_ip_cell.clone();
+                        menu.item(
+                            PopupMenuItem::new(show_ip_label).on_click(move |_, _, _| {
+                                cell.set(!cell.get());
+                            }),
+                        )
+                    }),
             )
             .child(
                 Button::new("theme")

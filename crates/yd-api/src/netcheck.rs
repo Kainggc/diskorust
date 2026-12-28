@@ -44,28 +44,34 @@ pub struct ConnectionInfo {
 }
 
 impl ConnectionInfo {
-    /// Строка для шапки окна и CLI: «Страна (Код) — город · IP · провайдер».
-    pub fn summary_ru(&self) -> String {
-        let mut head = String::new();
-        if !self.country.is_empty() {
-            head.push_str(&format!("{} ({})", self.country, self.country_code));
-            if let Some(city) = self
-                .city
-                .as_deref()
-                .filter(|c| !c.is_empty() && *c != self.country)
-            {
-                head.push_str(&format!(" — {city}"));
+    /// Короткая подпись «как видит Яндекс» без IP:
+    /// «RU — Москва · PJSC Rostelecom». Страна — кодом (RU, DE…).
+    pub fn short_ru(&self) -> String {
+        let mut s = if !self.country_code.trim().is_empty() {
+            self.country_code.trim().to_string()
+        } else {
+            self.country.trim().to_string()
+        };
+        if let Some(city) = self.city.as_deref().filter(|c| !c.is_empty()) {
+            s.push_str(&format!(" — {city}"));
+        }
+        if let Some(org) = self.org.as_deref().filter(|o| !o.is_empty()) {
+            if s.is_empty() {
+                s = org.to_string();
+            } else {
+                s.push_str(&format!(" · {org}"));
             }
         }
-        let tail = match self.org.as_deref().filter(|o| !o.is_empty()) {
-            Some(org) => format!("{} · {}", self.ip, org),
-            None => self.ip.clone(),
-        };
-        if head.is_empty() {
-            tail
+        if s.is_empty() {
+            "не определено".to_string()
         } else {
-            format!("{head} · {tail}")
+            s
         }
+    }
+
+    /// Строка для шапки окна и CLI (IP скрыт): «Подключение к ЯД: RU — Москва · PJSC Rostelecom».
+    pub fn summary_ru(&self) -> String {
+        format!("Подключение к ЯД: {}", self.short_ru())
     }
 }
 
@@ -262,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn summary_full_and_partial() {
+    fn summary_short_without_ip() {
         let info = ConnectionInfo {
             ip: "203.0.113.10".into(),
             country: "Russian Federation".into(),
@@ -272,11 +278,13 @@ mod tests {
             org: Some("PJSC Rostelecom".into()),
             checked_at_ms: 1,
         };
+        assert_eq!(info.short_ru(), "RU — Москва · PJSC Rostelecom");
         assert_eq!(
             info.summary_ru(),
-            "Russian Federation (RU) — Москва · 203.0.113.10 · PJSC Rostelecom"
+            "Подключение к ЯД: RU — Москва · PJSC Rostelecom"
         );
-        // гео не ответило — остаётся только IP
+        assert!(!info.summary_ru().contains("203.0.113.10"), "IP не должен быть в сводке");
+        // гео не ответило — «не определено»
         let bare = ConnectionInfo {
             ip: "203.0.113.10".into(),
             country: String::new(),
@@ -286,6 +294,12 @@ mod tests {
             org: None,
             checked_at_ms: 1,
         };
-        assert_eq!(bare.summary_ru(), "203.0.113.10");
+        assert_eq!(bare.summary_ru(), "Подключение к ЯД: не определено");
+        // страна только названием (без кода) — fallback
+        let no_code = ConnectionInfo {
+            country: "Russia".into(),
+            ..bare
+        };
+        assert_eq!(no_code.short_ru(), "Russia");
     }
 }

@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 28.12.2026 — плашка «Подключение к ЯД»: короче, страна кодом, IP скрыт (сессия 7, доп. 3)
+- По просьбе автора: «Подключение к ЯД: RU — Moscow · PJSC Rostelecom» (вместо «Яндекс видит: Russian Federation (RU) — …»); страна кодом (`country_code`), IP по умолчанию скрыт. `ConnectionInfo::short_ru()` / `summary_ru()` (IP не включают), сводка проверяет что IP не попал.
+- GUI: ПКМ по плашке подключения → контекстное меню (gpui-component `ContextMenuExt` + `PopupMenuItem`) с пунктом «Показать IP»/«Скрыть IP»; при показе в строку добавляется « · IP 203.0.113.10» (состояние — `Rc<Cell<bool>>`, применяется на ближайшем тике 250 мс).
+- CLI: `yd status` → «Подключение к ЯД: RU — Moscow · PJSC Rostelecom»; `yd connection` → сводка + IP/страна/город/провайдер (IP отдельной строкой). Тесты netcheck обновлены (17 юнит в yd-api).
+- Живая проверка (новый GUI PID 36228): `yd status` → «Подключение к ЯД: RU — Moscow · PJSC Rostelecom»; `yd connection` → IP 203.0.113.10, RU, Moscow, PJSC Rostelecom.
+
 ## 28.12.2026 — подключение: только «глазами Яндекса» (сессия 7, доп. 2)
 - Просьба автора: оставить только информацию по Яндексу, общий интернет не показывать.
 - `yd-api::netcheck` переделан: `connection_info()` = `yandex_client_ip()` (эндпоинт Яндекса, Origin/Referer) + `geo_of_ip()` (`ipwho.is/<ip>`) только для этого IP; поля `yandex_*` и `yandex_differs()` убраны, `ConnectionInfo` теперь описывает вид Яндекса; `summary_ru()` → «Страна (Код) — город · IP · провайдер» (при недоступном гео — только IP).
