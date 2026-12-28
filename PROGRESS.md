@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — версия 0.9.1 (сессия 8, доп. 80)
+- Версия воркспейса поднята 0.9.0 → **0.9.1** (по просьбе автора после аудит-фикса п.1); `Cargo.lock` обновлён.
+- `CHANGELOG.md`: добавлен раздел «0.9.1 — Устойчивый обход больших ссылок» в конец (история в файле идёт от 0.1.0 к новым версиям).
+- Release-сборка `cargo build --release -p yd-app -p yd-cli -p yd-mcp` успешна; `yadirust-cli --version` и `yadirust-mcp --version` → 0.9.1. Архив `dist/yadirust-0.9.1-win64.zip` (19.97 МБ, 7 файлов, `testzip` ок); старый `yadirust-0.9.0-win64.zip` удалён. `TASKS.md`/`REQUIREMENTS.md` — имя архива обновлено.
+- Git: коммит «Версия 0.9.1: устойчивый обход ссылок (ретраи листинга, чекпоинт обхода)» и тег `v0.9.1`.
+
 ## 29.12.2026 — аудит, п.1: устойчивый обход ссылки и чекпоинт обхода (сессия 8, доп. 79)
 - `yd-api`: `ApiError::Api` получил поле `retry_after: Option<u64>` (`ApiError::retry_after()`), `DiskClient` (`parse`/`upload_put`/`unpublish`/`create_folder`) и `MailRuClient::get_json` сохраняют `Retry-After` из ответа; конструкторы в `netcheck`/`update`/`service` обновлены; тесты `retryable_on_429_and_5xx` (клиент), `retry_after_header_is_exposed` (Mail.ru).
 - `yd-core`: таблица `scan_checkpoints` (task_id → JSON состояния обхода; `Store::{set,get,delete}_scan_checkpoint`, удаляется в `delete_task`); тест `scan_checkpoint_roundtrip_and_delete_task_cleans`.
