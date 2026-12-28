@@ -1413,13 +1413,15 @@ impl Root {
         status: TaskStatus,
         id: &str,
         name: &str,
+        has_done: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let active = matches!(
             status,
             TaskStatus::Queued | TaskStatus::Scanning | TaskStatus::Running | TaskStatus::Verifying
         );
-        let can_verify = !active;
+        // Проверять хэши есть смысл только когда уже есть готовые файлы.
+        let can_verify = !active && has_done;
         let mut row = div().flex().flex_row().items_center().gap_2();
         let name = name.to_string();
 
@@ -1439,7 +1441,7 @@ impl Root {
                     })),
             );
         }
-        if status == TaskStatus::Paused {
+        if status == TaskStatus::Paused || status == TaskStatus::Failed {
             let id = id.to_string();
             let name = name.clone();
             row = row.child(
@@ -1729,7 +1731,8 @@ impl Root {
         if let Some(e) = &t.error {
             col = col.child(div().text_sm().text_color(pal.err).child(e.clone()));
         }
-        col = col.child(self.render_actions(status, &t.id, &title_text, cx));
+        let has_done = detail.files.iter().any(|f| f.status == FileStatus::Done);
+        col = col.child(self.render_actions(status, &t.id, &title_text, has_done, cx));
 
         // Файлы: карточка-таблица (путь, размер, прогресс, скорость, статус).
         let mut rows = div()

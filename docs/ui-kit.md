@@ -132,6 +132,12 @@ Button::new("id").label("Удалить").danger()             // мягкая �
 Button::new("id").label("Настройки").ghost()            // без фона
 Button::new("id").label("ГБ").primary()                 // активный пункт переключателя
 ```
+- Действия задачи (`render_actions(status, id, name, has_done, cx)`): «Пауза» — для активных
+  (Queued/Scanning/Running/Verifying); «Продолжить» (primary) — для `Paused` **и `Failed`**
+  (докачка после ошибки); «Проверить хэши» — только если задача не активна **и есть готовые файлы**
+  (`has_done = detail.files.iter().any(|f| f.status == FileStatus::Done)`); «Удалить» — всегда.
+  Verify-only в движке проверяет только скачанные файлы (Done / Failed без `.part`), а недокачанную
+  задачу по итогу оставляет `Paused`.
 - Любое фоновое действие задачи — через `this.act(ok_msg, move |svc| async move { … })`:
   `act` пишет в журнал и успех (`ok_msg`), и ошибку.
 - Деструктивное — только через модалку `render_confirm` (кнопка открывает подтверждение, в подтверждении —
