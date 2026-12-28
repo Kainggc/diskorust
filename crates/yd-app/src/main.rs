@@ -1576,7 +1576,8 @@ impl Root {
             )
             .child(
                 Button::new("dest-browse")
-                    .label("Выбрать папку…")
+                    .label("Куда сохранить…")
+                    .tooltip("Папка, куда скачается следующая ссылка. По умолчанию — папка из настроек. Сбросить выбор — крестик рядом с путём.")
                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                         this.pick_folder(PickKind::TaskDest);
                         cx.notify();
@@ -1592,10 +1593,18 @@ impl Root {
                     .max_w(px(220.))
                     .child(
                         div()
+                            .id("dest-path")
                             .min_w_0()
                             .truncate()
                             .text_xs()
                             .text_color(pal.muted)
+                            .tooltip({
+                                let full = d.display().to_string();
+                                move |window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(full.clone())
+                                        .build(window, cx)
+                                }
+                            })
                             .child(format!(
                                 "→ {}",
                                 ellipsize_start(&d.display().to_string(), 30)
@@ -1605,6 +1614,7 @@ impl Root {
                         Button::new("dest-reset")
                             .ghost()
                             .label("×")
+                            .tooltip("Сбросить выбранную папку — скачивать в папку по умолчанию")
                             .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                                 this.dest_choice = None;
                                 cx.notify();
