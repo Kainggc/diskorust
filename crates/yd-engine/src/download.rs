@@ -4,14 +4,18 @@
 use crate::engine::{Engine, EngineConfig, FileSlot, TaskRuntime};
 use crate::verify::{part_path, Hasher};
 use futures::StreamExt;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
+use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
-use yd_api::{ApiError, DiskClient, MailRuClient, MailRuMeta, PublicSource, detect_public_link};
+use tokio_util::sync::CancellationToken;
+use yd_api::{ApiError, MailRuMeta, PublicSource, detect_public_link};
 use yd_core::{FileStatus, HashAlgo, TaskOptions, TaskSource};
 
 /// Число элементов на страницу при обходе публичной папки.
@@ -30,7 +34,7 @@ pub struct DownloadRequest {
 }
 
 /// Запись о файле, полученная обходом публичного ресурса (до сохранения в Store).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoteFile {
     /// Путь внутри публичного ресурса (`/dir/f.bin`); `/` — файл, отданный
     /// публичной ссылкой напрямую (для него `path` в API не передаётся).
@@ -42,6 +46,44 @@ pub struct RemoteFile {
     pub sha256: Option<String>,
     /// Хэш «mrCloud» Облака Mail.ru.
     pub mrcloud_hash: Option<String>,
+}
+
+/// Папка, которую ещё предстоит обойти (элемент очереди чекпоинта обхода).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ScanFolder {
+    /// `None` — корень публичной ссылки Яндекса; `Some(путь)` — папка Яндекса
+    /// (`/dir`) или weblink Облака Mail.ru.
+    pub remote: Option<String>,
+    /// Локальный префикс пути (санитизированные имена папок).
+    pub prefix: PathBuf,
+    /// Смещение следующей страницы внутри этой папки.
+    #[serde(default)]
+    pub offset: u32,
+}
+
+/// Состояние обхода публичной ссылки. Сохраняется в `state.db` как чекпоинт,
+/// чтобы после сбоя/паузы/перезапуска продолжить обход с сохранённой папки и
+/// смещения, а не начинать с нуля.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ScanState {
+    /// Имя корня ссылки (для названия задачи).
+    pub root_title: Option<String>,
+    /// Санитизированное имя корня (префикс при `preserve_root_folder`).
+    pub root_name: String,
+    /// Очередь папок к обходу (BFS); у первой — текущее смещение.
+    pub pending: VecDeque<ScanFolder>,
+    /// Уже найденные файлы.
+    pub files: Vec<RemoteFile>,
+}
+
+impl ScanState {
+    fn totals(&self) -> (usize, u64) {
+        (self.files.len(), self.files.iter().map(|f| f.size).sum())
+    }
+
+    fn seen(&self) -> HashSet<PathBuf> {
+        self.files.iter().map(|f| f.local_rel.clone()).collect()
+    }
 }
 
 /// Результат обхода публичной ссылки.
@@ -76,116 +118,244 @@ pub fn path_param(remote_path: &str) -> Option<&str> {
     }
 }
 
-/// Рекурсивный обход публичной ссылки (BFS по папкам, пагинация по `offset`).
-///
-/// Имена санитизируются; дубли путей не допускаются (счётчик для совпадений).
-pub async fn scan_public(
-    api: &DiskClient,
-    public_key: &str,
-    preserve_root: bool,
-    cancel: &tokio_util::sync::CancellationToken,
-    mut on_progress: impl FnMut(usize, u64),
-) -> Result<ScanResult, ApiError> {
-    let root = api.public_meta(public_key, None, 1, 0).await?;
-    let root_name = sanitize_name(root.name.as_deref().unwrap_or("download"));
-    let root_title = root
-        .name
-        .clone()
-        .map(|n| n.trim().to_string())
-        .filter(|n| !n.is_empty());
+/// Интервал периодического сохранения чекпоинта обхода (секунды).
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(10);
 
-    if root.is_file() {
-        return Ok(ScanResult::Done {
-            root_name: root_title,
-            files: vec![RemoteFile {
-                remote_path: "/".to_string(),
-                local_rel: PathBuf::from(root_name),
-                size: root.size.unwrap_or(0),
-                md5: root.md5.clone(),
-                sha256: root.sha256.clone(),
-                mrcloud_hash: None,
-            }],
-        });
+/// Максимальная задержка повтора по `Retry-After` (секунды): защита от
+/// «подождите сутки» в заголовке сервера.
+pub(crate) const MAX_RETRY_AFTER_SECS: u64 = 300;
+
+/// Сон с отменой по токену: `true` — отменили (пауза/удаление задачи).
+pub(crate) async fn sleep_cancel_token(cancel: &CancellationToken, d: Duration) -> bool {
+    tokio::select! {
+        _ = cancel.cancelled() => true,
+        _ = tokio::time::sleep(d) => false,
     }
+}
 
-    let base_prefix = if preserve_root {
-        PathBuf::from(root_name)
-    } else {
-        PathBuf::new()
-    };
+/// Итог повторяемого запроса листинга.
+enum RetryResult<T> {
+    Ok(T),
+    Canceled,
+    Failed(ApiError),
+}
 
-    let mut dirs: VecDeque<(Option<String>, PathBuf)> = VecDeque::new();
-    dirs.push_back((None, base_prefix));
-
-    let mut files: Vec<RemoteFile> = Vec::new();
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut total_files = 0usize;
-    let mut total_bytes = 0u64;
-
-    while let Some((folder_path, prefix)) = dirs.pop_front() {
-        let mut offset: u32 = 0;
-        loop {
-            if cancel.is_cancelled() {
-                return Ok(ScanResult::Canceled);
-            }
-            let page = api
-                .public_meta(public_key, folder_path.as_deref(), PAGE_LIMIT, offset)
-                .await?;
-            let Some(list) = page.embedded else { break };
-            if list.items.is_empty() {
-                break;
-            }
-            for item in &list.items {
-                let name = sanitize_name(item.name.as_deref().unwrap_or("unnamed"));
-                if item.is_dir() {
-                    let child_remote = item.path.clone().unwrap_or_default();
-                    dirs.push_back((Some(child_remote), prefix.join(name)));
-                } else if item.is_file() {
-                    let remote = item.path.clone().unwrap_or_default();
-                    let size = item.size.unwrap_or(0);
-                    let mut local_rel = prefix.join(&name);
-                    // Страховка от коллизий имён после санитизации.
-                    let mut n = 1u32;
-                    while !seen.insert(local_rel.clone()) {
-                        let stem = local_rel
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("file")
-                            .to_string();
-                        let ext = local_rel
-                            .extension()
-                            .and_then(|s| s.to_str())
-                            .map(|e| format!(".{e}"))
-                            .unwrap_or_default();
-                        let parent = local_rel.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-                        local_rel = parent.join(format!("{stem} ({n}){ext}"));
-                        n += 1;
-                    }
-                    files.push(RemoteFile {
-                        remote_path: remote,
-                        local_rel,
-                        size,
-                        md5: item.md5.clone(),
-                        sha256: item.sha256.clone(),
-                        mrcloud_hash: None,
-                    });
-                    total_files += 1;
-                    total_bytes += size;
+/// Выполнить запрос листинга с ретраями: повторяются сетевые сбои, 429 и 5xx;
+/// задержка — из `Retry-After` (не более 300 с) либо экспоненциальный backoff.
+/// Всего попыток — `cfg.retries` (включая первую).
+async fn retry_listing<'a, T, F>(
+    cfg: &EngineConfig,
+    cancel: &CancellationToken,
+    mut call: F,
+) -> RetryResult<T>
+where
+    F: FnMut() -> Pin<Box<dyn Future<Output = Result<T, ApiError>> + Send + 'a>>,
+{
+    let max_attempts = cfg.retries.max(1);
+    let mut failures: u32 = 0;
+    loop {
+        if cancel.is_cancelled() {
+            return RetryResult::Canceled;
+        }
+        match call().await {
+            Ok(v) => return RetryResult::Ok(v),
+            Err(e) => {
+                failures += 1;
+                if !e.is_retryable() || failures >= max_attempts {
+                    return RetryResult::Failed(e);
                 }
-            }
-            offset += list.items.len() as u32;
-            on_progress(total_files, total_bytes);
-            if list.total > 0 {
-                if offset >= list.total {
-                    break;
+                let delay = match e.retry_after() {
+                    Some(secs) => Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)),
+                    None => backoff(cfg, failures),
+                };
+                if sleep_cancel_token(cancel, delay).await {
+                    return RetryResult::Canceled;
                 }
             }
         }
     }
+}
+
+/// Сохранить чекпоинт обхода в `state.db` (запись — в blocking-пуле).
+async fn save_scan_checkpoint(engine: &Arc<Engine>, task_id: &str, state: &ScanState) {
+    let Ok(bytes) = serde_json::to_vec(state) else {
+        return;
+    };
+    let store = engine.store.clone();
+    let id = task_id.to_string();
+    match tokio::task::spawn_blocking(move || store.set_scan_checkpoint(&id, &bytes)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("не удалось сохранить чекпоинт обхода: {e}"),
+        Err(e) => tracing::warn!("не удалось сохранить чекпоинт обхода: {e}"),
+    }
+}
+
+/// Рекурсивный обход публичной ссылки Яндекса (BFS по папкам, пагинация по
+/// `offset`). Каждая страница листинга повторяется при сетевых сбоях/429/5xx
+/// (backoff + `Retry-After`), а состояние обхода сохраняется чекпоинтом —
+/// после сбоя/паузы обход продолжается с сохранённой папки и смещения.
+///
+/// Имена санитизируются; дубли путей не допускаются (счётчик для совпадений).
+pub async fn scan_public(
+    engine: &Arc<Engine>,
+    public_key: &str,
+    preserve_root: bool,
+    task_id: &str,
+    checkpoint: Option<ScanState>,
+    cancel: &CancellationToken,
+    mut on_progress: impl FnMut(usize, u64),
+) -> Result<ScanResult, ApiError> {
+    let cfg = &engine.config;
+    let api = &engine.api;
+
+    let mut state = match checkpoint {
+        Some(cp) => cp,
+        None => {
+            let root = match retry_listing(cfg, cancel, || {
+                Box::pin(api.public_meta(public_key, None, 1, 0))
+            })
+            .await
+            {
+                RetryResult::Ok(r) => r,
+                RetryResult::Canceled => return Ok(ScanResult::Canceled),
+                RetryResult::Failed(e) => return Err(e),
+            };
+            let root_title = root
+                .name
+                .clone()
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty());
+            let root_name = sanitize_name(root.name.as_deref().unwrap_or("download"));
+
+            if root.is_file() {
+                return Ok(ScanResult::Done {
+                    root_name: root_title,
+                    files: vec![RemoteFile {
+                        remote_path: "/".to_string(),
+                        local_rel: PathBuf::from(&root_name),
+                        size: root.size.unwrap_or(0),
+                        md5: root.md5.clone(),
+                        sha256: root.sha256.clone(),
+                        mrcloud_hash: None,
+                    }],
+                });
+            }
+
+            let base_prefix = if preserve_root {
+                PathBuf::from(&root_name)
+            } else {
+                PathBuf::new()
+            };
+            let mut pending = VecDeque::new();
+            pending.push_back(ScanFolder {
+                remote: None,
+                prefix: base_prefix,
+                offset: 0,
+            });
+            ScanState {
+                root_title,
+                root_name,
+                pending,
+                files: Vec::new(),
+            }
+        }
+    };
+
+    let mut seen: HashSet<PathBuf> = state.seen();
+    let mut last_save = Instant::now();
+    while let Some(front) = state.pending.front().cloned() {
+        if cancel.is_cancelled() {
+            save_scan_checkpoint(engine, task_id, &state).await;
+            return Ok(ScanResult::Canceled);
+        }
+        let page = match retry_listing(cfg, cancel, || {
+            Box::pin(api.public_meta(
+                public_key,
+                front.remote.as_deref(),
+                PAGE_LIMIT,
+                front.offset,
+            ))
+        })
+        .await
+        {
+            RetryResult::Ok(p) => p,
+            RetryResult::Canceled => {
+                save_scan_checkpoint(engine, task_id, &state).await;
+                return Ok(ScanResult::Canceled);
+            }
+            RetryResult::Failed(e) => {
+                save_scan_checkpoint(engine, task_id, &state).await;
+                return Err(e);
+            }
+        };
+        let Some(list) = page.embedded else {
+            state.pending.pop_front();
+            continue;
+        };
+        if list.items.is_empty() {
+            state.pending.pop_front();
+            continue;
+        }
+        for item in &list.items {
+            let name = sanitize_name(item.name.as_deref().unwrap_or("unnamed"));
+            if item.is_dir() {
+                let child_remote = item.path.clone().unwrap_or_default();
+                state.pending.push_back(ScanFolder {
+                    remote: Some(child_remote),
+                    prefix: front.prefix.join(name),
+                    offset: 0,
+                });
+            } else if item.is_file() {
+                let remote = item.path.clone().unwrap_or_default();
+                let size = item.size.unwrap_or(0);
+                let mut local_rel = front.prefix.join(&name);
+                // Страховка от коллизий имён после санитизации.
+                let mut n = 1u32;
+                while !seen.insert(local_rel.clone()) {
+                    let stem = local_rel
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("file")
+                        .to_string();
+                    let ext = local_rel
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(|e| format!(".{e}"))
+                        .unwrap_or_default();
+                    let parent = local_rel
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_default();
+                    local_rel = parent.join(format!("{stem} ({n}){ext}"));
+                    n += 1;
+                }
+                state.files.push(RemoteFile {
+                    remote_path: remote,
+                    local_rel,
+                    size,
+                    md5: item.md5.clone(),
+                    sha256: item.sha256.clone(),
+                    mrcloud_hash: None,
+                });
+            }
+        }
+        let new_offset = front.offset + list.items.len() as u32;
+        if list.total > 0 && new_offset >= list.total {
+            state.pending.pop_front();
+        } else if let Some(cur) = state.pending.front_mut() {
+            cur.offset = new_offset;
+        }
+        let (total_files, total_bytes) = state.totals();
+        on_progress(total_files, total_bytes);
+        if last_save.elapsed() >= CHECKPOINT_INTERVAL {
+            save_scan_checkpoint(engine, task_id, &state).await;
+            last_save = Instant::now();
+        }
+    }
 
     Ok(ScanResult::Done {
-        root_name: root_title,
-        files,
+        root_name: state.root_title,
+        files: state.files,
     })
 }
 
@@ -231,106 +401,151 @@ fn mailru_child_weblink(parent: &str, item: &MailRuMeta) -> String {
 }
 
 /// Рекурсивный обход публичной ссылки Облака Mail.ru (BFS по папкам).
+/// Листинг повторяется при сетевых сбоях/429/5xx (backoff + `Retry-After`),
+/// состояние обхода сохраняется чекпоинтом.
 ///
 /// У файлов `remote_path` — полный weblink (по нему потом берётся ссылка на
 /// скачивание), `mrcloud_hash` — хэш из листинга (для проверки целостности).
 pub async fn scan_mailru(
-    client: &MailRuClient,
+    engine: &Arc<Engine>,
     weblink: &str,
     preserve_root: bool,
-    cancel: &tokio_util::sync::CancellationToken,
+    task_id: &str,
+    checkpoint: Option<ScanState>,
+    cancel: &CancellationToken,
     mut on_progress: impl FnMut(usize, u64),
 ) -> Result<ScanResult, ApiError> {
-    let root = client.meta(weblink).await?;
-    let root_name = sanitize_name(if root.name.is_empty() {
-        "download"
-    } else {
-        &root.name
-    });
-    let root_title = {
-        let n = root.name.trim().to_string();
-        if n.is_empty() { None } else { Some(n) }
-    };
+    let cfg = &engine.config;
+    let client = &engine.mailru;
 
-    if root.is_file() {
-        return Ok(ScanResult::Done {
-            root_name: root_title,
-            files: vec![RemoteFile {
-                remote_path: weblink.to_string(),
-                local_rel: PathBuf::from(root_name),
-                size: root.size.unwrap_or(0),
-                md5: None,
-                sha256: None,
-                mrcloud_hash: root.hash.clone(),
-            }],
-        });
-    }
-    if !root.is_dir() {
-        return Err(ApiError::Decode(format!(
-            "неизвестный тип объекта Облака Mail.ru: {:?}",
-            root.kind
-        )));
-    }
+    let mut state = match checkpoint {
+        Some(cp) => cp,
+        None => {
+            let root = match retry_listing(cfg, cancel, || Box::pin(client.meta(weblink))).await {
+                RetryResult::Ok(r) => r,
+                RetryResult::Canceled => return Ok(ScanResult::Canceled),
+                RetryResult::Failed(e) => return Err(e),
+            };
+            let root_name = sanitize_name(if root.name.is_empty() {
+                "download"
+            } else {
+                &root.name
+            });
+            let root_title = {
+                let n = root.name.trim().to_string();
+                if n.is_empty() { None } else { Some(n) }
+            };
 
-    let base_prefix = if preserve_root {
-        PathBuf::from(root_name)
-    } else {
-        PathBuf::new()
-    };
-
-    let mut dirs: VecDeque<(String, PathBuf)> = VecDeque::new();
-    dirs.push_back((weblink.to_string(), base_prefix));
-
-    let mut files: Vec<RemoteFile> = Vec::new();
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut total_files = 0usize;
-    let mut total_bytes = 0u64;
-
-    while let Some((folder_wl, prefix)) = dirs.pop_front() {
-        let mut offset: u32 = 0;
-        loop {
-            if cancel.is_cancelled() {
-                return Ok(ScanResult::Canceled);
-            }
-            let page = client.list_folder(&folder_wl, offset, PAGE_LIMIT).await?;
-            if page.items.is_empty() {
-                break;
-            }
-            for item in &page.items {
-                let name = sanitize_name(if item.name.is_empty() {
-                    "unnamed"
-                } else {
-                    &item.name
-                });
-                let child_wl = mailru_child_weblink(&folder_wl, item);
-                if item.is_dir() {
-                    dirs.push_back((child_wl, prefix.join(&name)));
-                } else if item.is_file() {
-                    let size = item.size.unwrap_or(0);
-                    let local_rel = unique_local(&prefix, &name, &mut seen);
-                    files.push(RemoteFile {
-                        remote_path: child_wl,
-                        local_rel,
-                        size,
+            if root.is_file() {
+                return Ok(ScanResult::Done {
+                    root_name: root_title,
+                    files: vec![RemoteFile {
+                        remote_path: weblink.to_string(),
+                        local_rel: PathBuf::from(&root_name),
+                        size: root.size.unwrap_or(0),
                         md5: None,
                         sha256: None,
-                        mrcloud_hash: item.hash.clone(),
-                    });
-                    total_files += 1;
-                    total_bytes += size;
-                }
+                        mrcloud_hash: root.hash.clone(),
+                    }],
+                });
             }
-            offset += page.items.len() as u32;
-            on_progress(total_files, total_bytes);
-            if offset >= page.total {
-                break;
+            if !root.is_dir() {
+                return Err(ApiError::Decode(format!(
+                    "неизвестный тип объекта Облака Mail.ru: {:?}",
+                    root.kind
+                )));
             }
+
+            let base_prefix = if preserve_root {
+                PathBuf::from(&root_name)
+            } else {
+                PathBuf::new()
+            };
+            let mut pending = VecDeque::new();
+            pending.push_back(ScanFolder {
+                remote: Some(weblink.to_string()),
+                prefix: base_prefix,
+                offset: 0,
+            });
+            ScanState {
+                root_title,
+                root_name,
+                pending,
+                files: Vec::new(),
+            }
+        }
+    };
+
+    let mut seen: HashSet<PathBuf> = state.seen();
+    let mut last_save = Instant::now();
+    while let Some(front) = state.pending.front().cloned() {
+        if cancel.is_cancelled() {
+            save_scan_checkpoint(engine, task_id, &state).await;
+            return Ok(ScanResult::Canceled);
+        }
+        let folder_wl = front.remote.clone().unwrap_or_default();
+        let page = match retry_listing(cfg, cancel, || {
+            Box::pin(client.list_folder(&folder_wl, front.offset, PAGE_LIMIT))
+        })
+        .await
+        {
+            RetryResult::Ok(p) => p,
+            RetryResult::Canceled => {
+                save_scan_checkpoint(engine, task_id, &state).await;
+                return Ok(ScanResult::Canceled);
+            }
+            RetryResult::Failed(e) => {
+                save_scan_checkpoint(engine, task_id, &state).await;
+                return Err(e);
+            }
+        };
+        if page.items.is_empty() {
+            state.pending.pop_front();
+            continue;
+        }
+        for item in &page.items {
+            let name = sanitize_name(if item.name.is_empty() {
+                "unnamed"
+            } else {
+                &item.name
+            });
+            let child_wl = mailru_child_weblink(&folder_wl, item);
+            if item.is_dir() {
+                state.pending.push_back(ScanFolder {
+                    remote: Some(child_wl),
+                    prefix: front.prefix.join(&name),
+                    offset: 0,
+                });
+            } else if item.is_file() {
+                let size = item.size.unwrap_or(0);
+                let local_rel = unique_local(&front.prefix, &name, &mut seen);
+                state.files.push(RemoteFile {
+                    remote_path: child_wl,
+                    local_rel,
+                    size,
+                    md5: None,
+                    sha256: None,
+                    mrcloud_hash: item.hash.clone(),
+                });
+            }
+        }
+        let new_offset = front.offset + page.items.len() as u32;
+        if page.total > 0 && new_offset >= page.total {
+            state.pending.pop_front();
+        } else if let Some(cur) = state.pending.front_mut() {
+            cur.offset = new_offset;
+        }
+        let (total_files, total_bytes) = state.totals();
+        on_progress(total_files, total_bytes);
+        if last_save.elapsed() >= CHECKPOINT_INTERVAL {
+            save_scan_checkpoint(engine, task_id, &state).await;
+            last_save = Instant::now();
         }
     }
 
     Ok(ScanResult::Done {
-        root_name: root_title,
-        files,
+        root_name: state.root_title,
+        files: state.files,
     })
 }
 
@@ -415,10 +630,7 @@ fn retry_after(resp: &reqwest::Response) -> Option<Duration> {
 
 /// Сон с отменой: `true` — отменили (пауза/отмена задачи).
 pub(crate) async fn sleep_cancel(rt: &TaskRuntime, d: Duration) -> bool {
-    tokio::select! {
-        _ = rt.cancel.cancelled() => true,
-        _ = tokio::time::sleep(d) => false,
-    }
+    sleep_cancel_token(&rt.cancel, d).await
 }
 
 async fn prehash_part(part: &Path, offset: u64, algo: HashAlgo) -> std::io::Result<Hasher> {

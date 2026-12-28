@@ -449,6 +449,7 @@ impl AppService {
             status: 401,
             code: "NoToken".into(),
             message: "аккаунт Яндекс.Диска не подключён: введите OAuth-токен".into(),
+            retry_after: None,
         }
     }
 
@@ -491,6 +492,7 @@ impl AppService {
                 status: 400,
                 code: "EmptyToken".into(),
                 message: "пустой токен".into(),
+                retry_after: None,
             });
         }
         let prev = self.api.token();
@@ -511,6 +513,7 @@ impl AppService {
                     status: 400,
                     code: "BadToken".into(),
                     message: format!("Яндекс не принял токен: {e}"),
+                    retry_after: None,
                 })
             }
         }

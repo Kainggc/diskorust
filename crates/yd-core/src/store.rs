@@ -11,6 +11,9 @@ const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("task_files");
 const SETTINGS: TableDefinition<&str, &str> = TableDefinition::new("settings");
 /// Публичные ссылки задач: task_id → JSON(Vec<PublicLink>).
 const PUBLIC_LINKS: TableDefinition<&str, &str> = TableDefinition::new("public_links");
+/// Чекпоинты обхода публичной ссылки: task_id → JSON состояния обхода
+/// (позволяет продолжить обход с сохранённой папки/смещения после сбоя).
+const SCAN_CHECKPOINTS: TableDefinition<&str, &[u8]> = TableDefinition::new("scan_checkpoints");
 
 /// Версия схемы базы `state.db` (ключ `db_schema_version` в таблице настроек).
 /// При несовместимом изменении таблиц увеличивать: старый бинарь откажется
@@ -91,6 +94,7 @@ impl Store {
             write_txn.open_table(FILES)?;
             write_txn.open_table(SETTINGS)?;
             write_txn.open_table(PUBLIC_LINKS)?;
+            write_txn.open_table(SCAN_CHECKPOINTS)?;
         }
         write_txn.commit()?;
         Ok(())
@@ -197,6 +201,39 @@ impl Store {
             for key in stale {
                 files.remove(key.as_str())?;
             }
+            let mut cps = write_txn.open_table(SCAN_CHECKPOINTS)?;
+            cps.remove(id)?;
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    // ----- Чекпоинты обхода ссылок -----
+
+    /// Сохранить чекпоинт обхода задачи (JSON состояния обхода).
+    pub fn set_scan_checkpoint(&self, task_id: &str, json: &[u8]) -> CoreResult<()> {
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(SCAN_CHECKPOINTS)?;
+            table.insert(task_id, json)?;
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    /// Прочитать чекпоинт обхода задачи (None — не сохранён).
+    pub fn get_scan_checkpoint(&self, task_id: &str) -> CoreResult<Option<Vec<u8>>> {
+        let read_txn = self.db.begin_read()?;
+        let table = read_txn.open_table(SCAN_CHECKPOINTS)?;
+        Ok(table.get(task_id)?.map(|v| v.value().to_vec()))
+    }
+
+    /// Удалить чекпоинт обхода задачи (нет записи — не ошибка).
+    pub fn delete_scan_checkpoint(&self, task_id: &str) -> CoreResult<()> {
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(SCAN_CHECKPOINTS)?;
+            table.remove(task_id)?;
         }
         write_txn.commit()?;
         Ok(())
@@ -453,6 +490,28 @@ mod tests {
         store.delete_task("t10").unwrap();
         assert!(store.list_files("t10").unwrap().is_empty());
         assert_eq!(store.list_files("t1x").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn scan_checkpoint_roundtrip_and_delete_task_cleans() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("state.db")).unwrap();
+        store.set_scan_checkpoint("t1", br#"{"a":1}"#).unwrap();
+        assert_eq!(
+            store.get_scan_checkpoint("t1").unwrap().as_deref(),
+            Some(&br#"{"a":1}"#[..])
+        );
+        store.set_scan_checkpoint("t1", br#"{"a":2}"#).unwrap();
+        assert_eq!(
+            store.get_scan_checkpoint("t1").unwrap().as_deref(),
+            Some(&br#"{"a":2}"#[..])
+        );
+        store.set_scan_checkpoint("t2", b"x").unwrap();
+        store.delete_task("t1").unwrap();
+        assert!(store.get_scan_checkpoint("t1").unwrap().is_none());
+        assert!(store.get_scan_checkpoint("t2").unwrap().is_some());
+        store.delete_scan_checkpoint("t2").unwrap();
+        assert!(store.get_scan_checkpoint("t2").unwrap().is_none());
     }
 
     #[test]

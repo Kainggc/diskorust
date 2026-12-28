@@ -94,9 +94,21 @@ impl DiskClient {
         }
     }
 
+    /// `Retry-After` ответа в секундах (целое число секунд).
+    fn retry_after_secs(resp: &reqwest::Response) -> Option<u64> {
+        resp.headers()
+            .get(reqwest::header::RETRY_AFTER)?
+            .to_str()
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    }
+
     /// Разобрать ответ: 2xx → JSON, иначе → `ApiError::Api` с кодом и текстом.
     async fn parse<T: DeserializeOwned>(resp: reqwest::Response) -> ApiResult<T> {
         let status = resp.status();
+        let retry_after = Self::retry_after_secs(&resp);
         let bytes = resp.bytes().await?;
         if status.is_success() {
             serde_json::from_slice(&bytes).map_err(|e| {
@@ -104,11 +116,11 @@ impl DiskClient {
                 ApiError::Decode(format!("{e}; ответ начинается с: {sample}"))
             })
         } else {
-            Err(Self::error_from_body(status.as_u16(), &bytes))
+            Err(Self::error_from_body(status.as_u16(), &bytes, retry_after))
         }
     }
 
-    fn error_from_body(status: u16, bytes: &[u8]) -> ApiError {
+    fn error_from_body(status: u16, bytes: &[u8], retry_after: Option<u64>) -> ApiError {
         #[derive(Deserialize)]
         struct ErrBody {
             error: Option<String>,
@@ -128,6 +140,7 @@ impl DiskClient {
             status,
             code,
             message,
+            retry_after,
         }
     }
 
@@ -256,8 +269,9 @@ impl DiskClient {
         if status.is_success() {
             return Ok(());
         }
+        let retry_after = Self::retry_after_secs(&resp);
         let bytes = resp.bytes().await?;
-        Err(Self::error_from_body(status.as_u16(), &bytes))
+        Err(Self::error_from_body(status.as_u16(), &bytes, retry_after))
     }
 
     /// Опубликовать ресурс на своём диске (открыть публичный доступ).
@@ -287,8 +301,9 @@ impl DiskClient {
         if status.is_success() {
             return Ok(());
         }
+        let retry_after = Self::retry_after_secs(&resp);
         let bytes = resp.bytes().await?;
-        Err(Self::error_from_body(status.as_u16(), &bytes))
+        Err(Self::error_from_body(status.as_u16(), &bytes, retry_after))
     }
 
     /// Публичные ссылка и ключ ресурса (`fields=public_key,public_url`).
@@ -314,8 +329,9 @@ impl DiskClient {
         if status.is_success() {
             return Ok(());
         }
+        let retry_after = Self::retry_after_secs(&resp);
         let bytes = resp.bytes().await?;
-        let err = Self::error_from_body(status.as_u16(), &bytes);
+        let err = Self::error_from_body(status.as_u16(), &bytes, retry_after);
         if matches!(&err, ApiError::Api { status: 409, .. }) {
             Ok(())
         } else {
@@ -486,9 +502,13 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/v1/disk/public/resources/download"))
-            .respond_with(ResponseTemplate::new(429).set_body_json(serde_json::json!({
-                "error": "TooManyRequests", "description": "подождите"
-            })))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("Retry-After", "3")
+                    .set_body_json(serde_json::json!({
+                        "error": "TooManyRequests", "description": "подождите"
+                    })),
+            )
             .mount(&server)
             .await;
 
@@ -496,6 +516,8 @@ mod tests {
         let err = client.public_download_href("abc", None).await.unwrap_err();
         assert!(err.is_retryable());
         assert_eq!(err.status(), Some(429));
+        // Заголовок Retry-After сохраняется в ошибке (для повторов листинга).
+        assert_eq!(err.retry_after(), Some(3));
     }
 }
 

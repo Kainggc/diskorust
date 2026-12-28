@@ -13,8 +13,8 @@
 
 ## Обход и имена файлов
 
-- **D-4. Пофайловое скачивание с рекурсией.** Публичная папка обходится рекурсивно (BFS), списки листаются постранично; каждый файл скачивается отдельно, не архивом. Одиночный файл-ссылка даёт один файл без параметра `path`.
-  Проверка: `download::folder_tree_downloads_recursively_with_pagination_and_hash`, `single_file_link_downloads_without_path_param`, `engine::tests::path_param_for_single_public_file_is_none`.
+- **D-4. Пофайловое скачивание с рекурсией.** Публичная папка обходится рекурсивно (BFS), списки листаются постранично; каждый файл скачивается отдельно, не архивом. Одиночный файл-ссылка даёт один файл без параметра `path`. Пагинация Mail.ru завершается пустой страницей (при `total=0` не обрывается после первой страницы). **Устойчивость обхода:** каждый запрос листинга (и запрос метаданных/корня) повторяется до `retries` раз с backoff и учётом `Retry-After` (≤ 300 с, см. D-10); состояние обхода сохраняется чекпоинтом в `state.db` (таблица `scan_checkpoints`, каждые ~10 с, а также при ошибке и паузе/отмене), и после «Продолжить»/перезапуска обход идёт с сохранённой папки и смещения страницы, а не с нуля. По завершении обхода (или если список файлов уже сохранён) чекпоинт удаляется.
+  Проверка: `download::folder_tree_downloads_recursively_with_pagination_and_hash`, `single_file_link_downloads_without_path_param`, `engine::tests::path_param_for_single_public_file_is_none`, `download::listing_retries_on_503_and_honors_retry_after`, `download::scan_failure_saves_checkpoint_and_resume_continues_from_offset`.
 - **D-5. Дерево на диске.** `preserve_root_folder=true` (по умолчанию) — корневая папка ссылки сохраняется, иначе содержимое кладётся прямо в папку задачи; одиночный файл — `<папка задачи>/<санитизированное имя>`. Пустые папки на диск не создаются.
   Проверка: `folder_tree_downloads_recursively_with_pagination_and_hash`, `preserve_root_folder` в `settings.rs`.
 - **D-6. Санитизация имён.** Каждый компонент пути (от API) проходит `sanitize_name`: недопустимые в Windows символы, `..`, хвостовые точки/пробелы, зарезервированные имена; коллизия после санитизации получает суффикс ` (N)`.
@@ -28,8 +28,8 @@
   Проверка: `resume_from_part_uses_range_and_verifies`, `pause_and_resume_continues_from_part`, `mailru_resume_from_part_uses_range`, `verify::tests::part_path_appends_suffix`.
 - **D-9. Проверка хэшей.** SHA-256 предпочтительно, MD5 — если SHA-256 нет; Mail.ru — хэш «mrCloud» (`SHA1("mrCloud" + данные + размер)`, для коротких дополняется нулями до 20 байт hex). При `verify_after_download=true` хэш считается на лету; несовпадение → файл `Failed` с текстом «хэш не совпал…». При `verify_after_download=false` файл сохраняется без проверки.
   Проверка: `hash_mismatch_fails_file_and_task`, `mailru_hash_mismatch_and_retry_503`, `verify::tests::sha256_preferred_and_mismatch_detected`, `mrcloud_hash_known_vectors`, `model::tests::sha256_preferred_over_md5`.
-- **D-10. Ретраи и таймауты.** Повторяются: сетевые ошибки, `429` (с `Retry-After`), `5xx`, протухший `403` на href (берётся новый href). Не повторяются: `404` и прочие 4xx. Молчание соединения дольше `DEFAULT_READ_TIMEOUT` (60 с) обрывает чтение ошибкой → попытка уходит в ретрай (connect timeout 15 с).
-  Проверка: `retries_on_503_and_expired_href`, `non_retryable_404_fails_file_without_retries`, `client::stall_tests::stalled_response_body_times_out`, `mailru_not_found_fails_without_download_attempts`.
+- **D-10. Ретраи и таймауты.** Повторяются: сетевые ошибки, `429` (с `Retry-After`), `5xx`, протухший `403` на href (берётся новый href); это же правило с backoff и `Retry-After` действует для запросов листинга при обходе (D-4). Значение `Retry-After` сохраняется в `ApiError` (секунды; `ApiError::retry_after()`); в обходе задержка по нему ограничена сверху 300 с. Не повторяются: `404` и прочие 4xx. Молчание соединения дольше `DEFAULT_READ_TIMEOUT` (60 с) обрывает чтение ошибкой → попытка уходит в ретрай (connect timeout 15 с).
+  Проверка: `retries_on_503_and_expired_href`, `non_retryable_404_fails_file_without_retries`, `client::stall_tests::stalled_response_body_times_out`, `mailru_not_found_fails_without_download_attempts`, `listing_retries_on_503_and_honors_retry_after`, `retry_after_header_is_exposed`.
 
 ## Пропуск файлов («не скачивать»)
 

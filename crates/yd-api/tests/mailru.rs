@@ -89,6 +89,29 @@ async fn not_exists_maps_to_non_retryable_api_error() {
 }
 
 #[tokio::test]
+async fn retry_after_header_is_exposed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/file"))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .insert_header("Retry-After", "7")
+                .set_body_json(serde_json::json!({
+                    "status": 503,
+                    "body": {"error": "temp_unavailable"}
+                })),
+        )
+        .mount(&server)
+        .await;
+
+    let client = MailRuClient::with_base(server.uri());
+    let err = client.meta("Ab12/Xy34").await.unwrap_err();
+    assert!(err.is_retryable());
+    assert_eq!(err.status(), Some(503));
+    assert_eq!(err.retry_after(), Some(7));
+}
+
+#[tokio::test]
 async fn dispatcher_gives_download_url() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

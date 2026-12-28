@@ -83,6 +83,7 @@ impl UpdateClient {
                 status: 404,
                 code: "NoReleases".into(),
                 message: "на GitHub ещё нет опубликованных релизов".into(),
+                retry_after: None,
             });
         }
         if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS
@@ -91,6 +92,7 @@ impl UpdateClient {
                 status: status.as_u16(),
                 code: "GitHubRateLimit".into(),
                 message: "GitHub временно ограничил число запросов — попробуйте позже".into(),
+                retry_after: None,
             });
         }
         if !status.is_success() {
@@ -98,6 +100,7 @@ impl UpdateClient {
                 status: status.as_u16(),
                 code: "GitHubError".into(),
                 message: format!("GitHub ответил {status}"),
+                retry_after: None,
             });
         }
         let v: serde_json::Value = resp

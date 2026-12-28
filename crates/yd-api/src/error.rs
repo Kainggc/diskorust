@@ -12,6 +12,8 @@ pub enum ApiError {
         status: u16,
         code: String,
         message: String,
+        /// Значение заголовка `Retry-After` из ответа (секунды), если он был.
+        retry_after: Option<u64>,
     },
 
     #[error("не удалось разобрать ответ API: {0}")]
@@ -38,6 +40,14 @@ impl ApiError {
     pub fn status(&self) -> Option<u16> {
         match self {
             ApiError::Api { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+
+    /// `Retry-After` (секунды) из ответа сервера, если он был.
+    pub fn retry_after(&self) -> Option<u64> {
+        match self {
+            ApiError::Api { retry_after, .. } => *retry_after,
             _ => None,
         }
     }

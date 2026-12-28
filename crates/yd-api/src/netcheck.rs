@@ -121,6 +121,7 @@ impl DiskClient {
                 status: status.as_u16(),
                 code: "YandexIpService".into(),
                 message: String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).into_owned(),
+                retry_after: None,
             });
         }
         parse_ip_reply(&bytes)
@@ -149,6 +150,7 @@ impl DiskClient {
                 status: status.as_u16(),
                 code: "GeoService".into(),
                 message: String::from_utf8_lossy(&bytes[..bytes.len().min(200)]).into_owned(),
+                retry_after: None,
             });
         }
         parse_connection(&bytes, now_ms())
@@ -199,6 +201,7 @@ pub fn parse_connection(body: &[u8], checked_at_ms: i64) -> ApiResult<Connection
             status: 200,
             code: "GeoRefused".into(),
             message: msg,
+            retry_after: None,
         });
     }
     let ip = v

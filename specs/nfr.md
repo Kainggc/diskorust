@@ -36,8 +36,8 @@ ID: **N-1…**.
 
 ## Надёжность
 
-- **N-14. Таймауты и ретраи.** connect 15 с, чтение/молчание потока 60 с (`DEFAULT_READ_TIMEOUT`) — зависший поток обрывается и уходит в ретрай; ретраи с backoff на 429/5xx/сетевых/протухшем href; 404 без ретраев (D-10).
-  Проверка: `stall_tests::stalled_response_body_times_out`, `retries_on_503_and_expired_href`, `non_retryable_404_…`.
+- **N-14. Таймауты и ретраи.** connect 15 с, чтение/молчание потока 60 с (`DEFAULT_READ_TIMEOUT`) — зависший поток обрывается и уходит в ретрай; ретраи с backoff и `Retry-After` (≤ 300 с) на листинг, 429/5xx/сетевых/протухшем href; 404 без ретраев (D-4, D-10). Обход больших ссылок переживает сбой и продолжается с чекпоинта.
+  Проверка: `stall_tests::stalled_response_body_times_out`, `retries_on_503_and_expired_href`, `non_retryable_404_…`, `listing_retries_on_503_and_honors_retry_after`, `scan_failure_saves_checkpoint_and_resume_continues_from_offset`.
 - **N-15. Восстановление после сбоя.** После перезапуска активные задачи → `Paused`, докачка с `.part` (E-9); итоговый файл появляется только после завершения/проверки; при удалении задачи `.part` не-`Done` удаляются (E-7).
   Проверка: `recover_on_startup_marks_active_paused_and_resumes_from_part`, `remove_task_…`.
 

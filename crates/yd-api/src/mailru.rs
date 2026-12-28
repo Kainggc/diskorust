@@ -80,6 +80,11 @@ impl MailRuClient {
             .send()
             .await?;
         let http_status = resp.status();
+        let retry_after = resp
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
         let bytes = resp.bytes().await?;
         let parsed: Option<MailRuEnvelope> = serde_json::from_slice(&bytes).ok();
         match parsed {
@@ -97,6 +102,7 @@ impl MailRuClient {
                         status,
                         code,
                         message,
+                        retry_after,
                     })
                 }
             }
@@ -112,6 +118,7 @@ impl MailRuClient {
                         status: http_status.as_u16(),
                         code: "HttpError".into(),
                         message: snippet,
+                        retry_after,
                     })
                 }
             }

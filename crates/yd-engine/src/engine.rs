@@ -831,6 +831,10 @@ impl Engine {
 
         // Если список файлов уже есть (пауза/повтор) — продолжаем с ним; иначе сканируем.
         let stored_files = self.store.list_files(task_id)?;
+        if !stored_files.is_empty() {
+            // Чекпоинт обхода от прошлого запуска больше не нужен.
+            let _ = self.store.delete_scan_checkpoint(task_id);
+        }
         let slots: Option<Arc<Vec<FileSlot>>> = if stored_files.is_empty() {
             None
         } else {
@@ -1371,6 +1375,24 @@ impl Engine {
                 Err(_) => PublicSource::Yandex { key: public_key },
             };
             let preserve_root = rt.task_base().options.preserve_root_folder;
+            let task_id = rt.task_id().to_string();
+            // Чекпоинт обхода от прерванного сканирования: продолжаем с
+            // сохранённой папки/смещения, а не начинаем с нуля.
+            let checkpoint = match self.store.get_scan_checkpoint(&task_id) {
+                Ok(Some(bytes)) => match serde_json::from_slice::<download::ScanState>(&bytes) {
+                    Ok(cp) => Some(cp),
+                    Err(e) => {
+                        tracing::warn!("чекпоинт обхода задачи {task_id} не разобран: {e}");
+                        let _ = self.store.delete_scan_checkpoint(&task_id);
+                        None
+                    }
+                },
+                Ok(None) => None,
+                Err(e) => {
+                    tracing::warn!("не удалось прочитать чекпоинт обхода: {e}");
+                    None
+                }
+            };
             let mut last_emit = Instant::now();
             let on_progress = |files: usize, bytes: u64| {
                 let _ = rt.total_files.store(files as u64, Ordering::Relaxed);
@@ -1384,10 +1406,28 @@ impl Engine {
             };
             let scan = match &source {
                 PublicSource::Yandex { key } => {
-                    download::scan_public(&self.api, key, preserve_root, &rt.cancel, on_progress).await
+                    download::scan_public(
+                        self,
+                        key,
+                        preserve_root,
+                        &task_id,
+                        checkpoint,
+                        &rt.cancel,
+                        on_progress,
+                    )
+                    .await
                 }
                 PublicSource::MailRu { weblink } => {
-                    download::scan_mailru(&self.mailru, weblink, preserve_root, &rt.cancel, on_progress).await
+                    download::scan_mailru(
+                        self,
+                        weblink,
+                        preserve_root,
+                        &task_id,
+                        checkpoint,
+                        &rt.cancel,
+                        on_progress,
+                    )
+                    .await
                 }
             };
 
@@ -1449,6 +1489,9 @@ impl Engine {
             let _ = rt.slots.set(Arc::new(slots));
             if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
                 tracing::warn!("не удалось сохранить задачу после сканирования: {e}");
+            }
+            if let Err(e) = self.store.delete_scan_checkpoint(&task_id) {
+                tracing::warn!("не удалось удалить чекпоинт обхода: {e}");
             }
             self.emit(EngineEvent::TaskChanged {
                 task_id: task_id.clone(),
@@ -1841,7 +1884,9 @@ impl Engine {
 
     async fn finish(&self, rt: &Arc<TaskRuntime>, outcome: RunOutcome) {
         if rt.is_removed() {
-            // Задачу удалили из списка — в базу ничего не пишем.
+            // Задачу удалили из списка — в базу ничего не пишем (чекпоинт
+            // обхода, если его успел сохранить обход, тоже убираем).
+            let _ = self.store.delete_scan_checkpoint(rt.task_id());
             self.tasks
                 .write()
                 .unwrap_or_else(|e| e.into_inner())

@@ -36,6 +36,10 @@ struct Control {
     expired_hrefs: u32,
     /// Лог запросов к файлам: (путь, Range-заголовок).
     ranges: Vec<(String, Option<String>)>,
+    /// Сбои листинга: ключ "папка|offset" → (сколько раз ещё вернуть код, код, Retry-After сек).
+    list_fail: HashMap<String, (u32, u16, Option<u64>)>,
+    /// Журнал запросов листинга: (папка, limit из запроса, offset).
+    list_calls: Vec<(String, usize, usize)>,
 }
 
 #[derive(Clone)]
@@ -112,6 +116,32 @@ impl MockServer {
     }
     fn href_calls(&self) -> u32 {
         self.inner.href_calls.load(Ordering::Relaxed)
+    }
+    fn set_list_fail(
+        &self,
+        folder: &str,
+        offset: u32,
+        times: u32,
+        code: u16,
+        retry_after: Option<u64>,
+    ) {
+        self.inner
+            .ctl
+            .lock()
+            .unwrap()
+            .list_fail
+            .insert(format!("{folder}|{offset}"), (times, code, retry_after));
+    }
+    fn clear_list_fail(&self, folder: &str, offset: u32) {
+        self.inner
+            .ctl
+            .lock()
+            .unwrap()
+            .list_fail
+            .remove(&format!("{folder}|{offset}"));
+    }
+    fn list_calls(&self) -> Vec<(String, usize, usize)> {
+        self.inner.ctl.lock().unwrap().list_calls.clone()
     }
 }
 
@@ -289,6 +319,25 @@ async fn resources_handler(
     };
     let offset: usize = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
     let limit_req: usize = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(20);
+    {
+        let mut c = inner.ctl.lock().unwrap();
+        c.list_calls.push((folder.clone(), limit_req, offset));
+        let key = format!("{folder}|{offset}");
+        if let Some(entry) = c.list_fail.get_mut(&key) {
+            if entry.0 > 0 {
+                entry.0 -= 1;
+                let (code, retry_after) = (entry.1, entry.2);
+                drop(c);
+                let mut resp = Response::builder().status(
+                    StatusCode::from_u16(code).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+                );
+                if let Some(secs) = retry_after {
+                    resp = resp.header(header::RETRY_AFTER, secs.to_string());
+                }
+                return resp.body(Body::from("try later")).unwrap();
+            }
+        }
+    }
     let limit = limit_req.min(inner.page_cap).max(1);
     let end = (offset + limit).min(items.len());
     let slice: Vec<serde_json::Value> = if offset < items.len() {
@@ -527,6 +576,98 @@ fn gen_data(len: usize, seed: u8) -> Vec<u8> {
 }
 
 // ======================= ТЕСТЫ =======================
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn listing_retries_on_503_and_honors_retry_after() {
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", gen_data(1000, 1))
+        .file("/b.bin", gen_data(1000, 2))
+        .file("/c.bin", gen_data(1000, 3))
+        .file("/d.bin", gen_data(1000, 4))
+        .file("/e.bin", gen_data(1000, 5))
+        .file("/f.bin", gen_data(1000, 6))
+        .page_cap(2)
+        .start()
+        .await;
+    // Вторая страница корня (offset=2) один раз отвечает 503 с Retry-After: 1.
+    mock.set_list_fail("", 2, 1, 503, Some(1));
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+
+    let t0 = std::time::Instant::now();
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    let elapsed = t0.elapsed();
+    assert_eq!(status, TaskStatus::Completed);
+    assert_eq!(engine.snapshot_files(&id).unwrap().len(), 6);
+    // Пауза перед повтором взята из Retry-After (1 с), а не из backoff (10 мс).
+    assert!(
+        elapsed >= Duration::from_millis(900),
+        "Retry-After не учтён: обход занял {elapsed:?}"
+    );
+    let calls = mock.list_calls();
+    let page2: Vec<_> = calls.iter().filter(|(_, limit, off)| *limit == 1000 && *off == 2).collect();
+    assert_eq!(page2.len(), 2, "страница offset=2 должна быть запрошена дважды: {calls:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scan_failure_saves_checkpoint_and_resume_continues_from_offset() {
+    let data: Vec<Vec<u8>> = (0..6).map(|i| gen_data(8000, 20 + i)).collect();
+    let mut b = MockBuilder::new("share").page_cap(2);
+    for (i, d) in data.iter().enumerate() {
+        b = b.file(&format!("/f{i}.bin"), d.clone());
+    }
+    let mock = b.start().await;
+    // offset=2 «навсегда» (до снятия) отвечает 503: обход падает после первой страницы.
+    mock.set_list_fail("", 2, 1000, 503, None);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, store) = make_engine(&mock, tmp.path(), 2);
+
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Failed);
+    let task = engine.snapshot_task(&id).unwrap().unwrap();
+    let err = task.error.unwrap_or_default();
+    assert!(err.contains("обход ссылки"), "ошибка: {err}");
+    assert!(
+        store.get_scan_checkpoint(&id).unwrap().is_some(),
+        "чекпоинт обхода должен сохраниться при сбое"
+    );
+    assert!(engine.snapshot_files(&id).unwrap_or_default().is_empty());
+
+    // Сбой устранён, продолжаем: обход идёт с offset=2, а не с нуля.
+    mock.clear_list_fail("", 2);
+    let before = mock.list_calls().len();
+    engine.handle(Command::Resume(id.clone())).await.unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Completed);
+    let calls = mock.list_calls();
+    let resumed = &calls[before..];
+    assert_eq!(
+        resumed.first(),
+        Some(&(String::new(), 1000usize, 2usize)),
+        "продолжение должно начаться со страницы offset=2: {resumed:?}"
+    );
+    assert!(
+        !resumed.iter().any(|(_, limit, off)| *limit == 1000 && *off == 0),
+        "обход после продолжения начался с нуля: {resumed:?}"
+    );
+    assert!(store.get_scan_checkpoint(&id).unwrap().is_none());
+    let files = engine.snapshot_files(&id).unwrap();
+    assert_eq!(files.len(), 6);
+    assert!(files.iter().all(|f| f.status == FileStatus::Done));
+    for (i, d) in data.iter().enumerate() {
+        assert_eq!(&std::fs::read(dest.join(format!("share/f{i}.bin"))).unwrap(), d);
+    }
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn folder_tree_downloads_recursively_with_pagination_and_hash() {

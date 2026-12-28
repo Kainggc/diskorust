@@ -33,8 +33,8 @@
 
 - **S-3. Версии схемы.** `SETTINGS_SCHEMA_VERSION = 1`; настройки от более новой версии программы (`schema_version > 1`) отклоняются при запуске (400/ошибка старта) — старая версия не перезапишет незнакомые поля. `DB_SCHEMA_VERSION = 1` хранится в `settings` под ключом `db_schema_version`; база от более новой версии не открывается (`InvalidInput`, текст «база state.db создана более новой версией…»).
   Проверка: `store::tests::schema_version_is_recorded_and_newer_db_is_refused`, `service::tests::newer_settings_schema_is_refused`.
-- **S-4. Хранилище (redb, чистый Rust).** Таблицы: `tasks` (id → JSON `Task`), `files` (ключ `task_id:idx` → JSON `FileEntry`), `settings` (строка → строка), `public_links` (task_id → JSON `Vec<PublicLink>`). Списки/замены/удаления файлов идут по диапазону ключей задачи (`range(«task_id:»..«task_id;»)`) без полного скана; список файлов читается страницами (`files_page`/`files_count`). Задачи в списке — новые сверху.
-  Проверка: `task_roundtrip`, `tasks_sorted_newest_first`, `files_of_other_tasks_are_not_touched`, `files_page_and_count`, `files_replace_and_list_ordered`, `delete_task_removes_files`, `settings_roundtrip`.
+- **S-4. Хранилище (redb, чистый Rust).** Таблицы: `tasks` (id → JSON `Task`), `files` (ключ `task_id:idx` → JSON `FileEntry`), `settings` (строка → строка), `public_links` (task_id → JSON `Vec<PublicLink>`), `scan_checkpoints` (task_id → JSON состояния обхода; удаляется при завершении обхода, удалении задачи и если список файлов уже сохранён). Списки/замены/удаления файлов идут по диапазону ключей задачи (`range(«task_id:»..«task_id;»)`) без полного скана; список файлов читается страницами (`files_page`/`files_count`). Задачи в списке — новые сверху.
+  Проверка: `task_roundtrip`, `tasks_sorted_newest_first`, `files_of_other_tasks_are_not_touched`, `files_page_and_count`, `files_replace_and_list_ordered`, `delete_task_removes_files`, `settings_roundtrip`, `scan_checkpoint_roundtrip_and_delete_task_cleans`.
 
 ## Секреты
 
