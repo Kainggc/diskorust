@@ -134,6 +134,9 @@ pub struct SettingsPatch {
     /// Режим конфиденциальности для скриншотов.
     #[serde(default)]
     pub privacy_mode: Option<bool>,
+    /// Показывать IP в полоске подключения.
+    #[serde(default)]
+    pub show_ip: Option<bool>,
 }
 
 /// Тело `PATCH /api/v1/tasks/{id}/title`: новое название задачи (`null` или

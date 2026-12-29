@@ -259,6 +259,7 @@ impl Root {
         let mcp_enabled_setting = settings.mcp_enabled;
         let mcp_allow_write_setting = settings.mcp_allow_write;
         let mcp_allowed_paths_setting = settings.mcp_allowed_paths.clone();
+        let show_ip_initial = settings.show_ip;
         let oauth_id_val = settings.oauth_client_id.clone().unwrap_or_default();
         let oauth_secret_val = settings.oauth_client_secret.clone().unwrap_or_default();
 
@@ -372,7 +373,7 @@ impl Root {
             default_dir,
             total_fmt,
             files_fmt,
-            show_ip: Rc::new(Cell::new(false)),
+            show_ip: Rc::new(Cell::new(show_ip_initial)),
             settings_open: false,
             settings_tab: SettingsTab::General,
             settings_offset_x: 0.0,
@@ -475,6 +476,20 @@ impl Root {
         .detach();
 
         root
+    }
+
+    /// Переключить показ IP в полоске подключения и запомнить выбор.
+    pub(crate) fn toggle_show_ip(&mut self, cx: &mut Context<Self>) {
+        let v = !self.show_ip.get();
+        self.show_ip.set(v);
+        let svc = self.svc.clone();
+        self.rt.spawn(async move {
+            let _ = svc.update_settings(&SettingsPatch {
+                show_ip: Some(v),
+                ..Default::default()
+            });
+        });
+        cx.notify();
     }
 
     /// Нейтральное имя задачи для режима конфиденциальности («Задача 1»…).
@@ -590,6 +605,7 @@ impl Root {
         self.notify_sound_setting = st.notify_sound;
         self.notify_sound_file_setting = st.notify_sound_file.clone();
         self.netcheck_geo_setting = st.netcheck_external_geo;
+        self.show_ip.set(st.show_ip);
         self.privacy_mode = st.privacy_mode;
         self.concurrency_setting = st.concurrency;
         self.updates_on_start = st.check_updates_on_start;

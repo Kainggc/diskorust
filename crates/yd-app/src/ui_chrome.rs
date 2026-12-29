@@ -167,7 +167,6 @@ impl Root {
                 Some(Err(_)) => "Подключение к ЯД: не удалось определить".to_string(),
             }
         };
-        let show_ip_cell = self.show_ip.clone();
         let show_ip_label = if self.show_ip.get() {
             "Скрыть IP"
         } else {
@@ -207,7 +206,7 @@ impl Root {
                     .child(conn_text)
                     .context_menu(move |menu, _, _| {
                         let ent = conn_entity.clone();
-                        let cell = show_ip_cell.clone();
+                        let ent_ip = conn_entity.clone();
                         menu.item(PopupMenuItem::new("Проверить подключение").on_click(
                             move |_, _window, cx: &mut App| {
                                 ent.update(cx, |this, cx| {
@@ -216,9 +215,11 @@ impl Root {
                                 });
                             },
                         ))
-                        .item(PopupMenuItem::new(show_ip_label).on_click(move |_, _, _| {
-                            cell.set(!cell.get());
-                        }))
+                        .item(PopupMenuItem::new(show_ip_label).on_click(
+                            move |_, _, cx: &mut App| {
+                                ent_ip.update(cx, |this, cx| this.toggle_show_ip(cx));
+                            },
+                        ))
                     }),
             )
             .child(div().text_xs().text_color(pal.muted).child(if open {

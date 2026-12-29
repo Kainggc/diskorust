@@ -361,6 +361,9 @@ impl AppService {
         if let Some(v) = notify_file_setting {
             cur.notify_sound_file = v;
         }
+        if let Some(v) = patch.show_ip {
+            cur.show_ip = v;
+        }
         if let Some(v) = patch.privacy_mode {
             cur.privacy_mode = v;
         }
