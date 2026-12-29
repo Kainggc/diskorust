@@ -66,3 +66,6 @@ ID: **N-1…**.
 
 - **N-27. Системный прокси.** `reqwest` собирается с feature `system-proxy` (`hyper-util/client-proxy-system`): HTTP-клиент Яндекса, Mail.ru, проверки подключения и обновлений автоматически берёт системный прокси Windows (реестр Internet Settings) и переменные окружения `HTTP(S)_PROXY`/`NO_PROXY`; за корпоративным прокси работает без отдельной настройки.
   Проверка: `cargo tree -p yd-api -e features` содержит `reqwest feature "system-proxy"` → `hyper-util feature "client-proxy-system"`.
+
+- **N-28. Переполнение арифметики в release.** `[profile.release] overflow-checks = true`: вычитание/сложение смещений, размеров и счётчиков в продакшен-сборке паникует при переполнении вместо тихого переполнения (целостность важнее пары процентов скорости).
+  Проверка: `Cargo.toml` `[profile.release] overflow-checks = true`; `cargo build --release`.
