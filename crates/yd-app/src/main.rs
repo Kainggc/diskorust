@@ -83,6 +83,8 @@ struct Root {
     task_status_seen: HashMap<String, TaskStatus>,
     /// Настройка «гео проверки подключения через ipwho.is» (из AppSettings).
     netcheck_geo_setting: bool,
+    /// Режим конфиденциальности для скриншотов (подменяет чувствительные данные).
+    privacy_mode: bool,
     /// Курсор над строкой «Одновременных загрузок» (всплывающая подсказка).
     conc_hover: bool,
     /// Текущее значение настройки «одновременных загрузок» (из AppSettings).
@@ -248,6 +250,7 @@ impl Root {
         let notify_sound_setting = settings.notify_sound;
         let notify_sound_file_setting = settings.notify_sound_file.clone();
         let netcheck_geo_setting = settings.netcheck_external_geo;
+        let privacy_mode = settings.privacy_mode;
         let log_open = settings.log_open;
         let total_fmt = settings.total_format;
         let files_fmt = settings.files_format;
@@ -349,6 +352,7 @@ impl Root {
             notify_sound_file_setting,
             task_status_seen: HashMap::new(),
             netcheck_geo_setting,
+            privacy_mode,
             conc_hover: false,
             concurrency_setting,
             verify_hover: false,
@@ -473,6 +477,15 @@ impl Root {
         root
     }
 
+    /// Нейтральное имя задачи для режима конфиденциальности («Задача 1»…).
+    pub(crate) fn privacy_task_label(&self, id: &str) -> String {
+        self.tasks
+            .iter()
+            .position(|t| t.id == id)
+            .map(|i| format!("Задача {}", i + 1))
+            .unwrap_or_else(|| "Задача".to_string())
+    }
+
     /// Добавить запись в журнал внизу окна (ошибки подсвечиваются красным).
     pub(crate) fn push_log(&mut self, text: impl Into<String>) {
         let text = text.into();
@@ -577,6 +590,7 @@ impl Root {
         self.notify_sound_setting = st.notify_sound;
         self.notify_sound_file_setting = st.notify_sound_file.clone();
         self.netcheck_geo_setting = st.netcheck_external_geo;
+        self.privacy_mode = st.privacy_mode;
         self.concurrency_setting = st.concurrency;
         self.updates_on_start = st.check_updates_on_start;
         self.mcp_enabled_setting = st.mcp_enabled;

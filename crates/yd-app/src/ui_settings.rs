@@ -238,6 +238,32 @@ impl Root {
         cx.notify();
     }
 
+    /// Переключить режим конфиденциальности для скриншотов.
+    pub(crate) fn on_toggle_privacy_mode(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.privacy_mode = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                privacy_mode: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Режим конфиденциальности {}.",
+                    if checked {
+                        "включён"
+                    } else {
+                        "выключен"
+                    }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     /// Переключить гео проверки подключения через сторонний ipwho.is.
     pub(crate) fn on_toggle_netcheck_geo(&mut self, checked: bool, cx: &mut Context<Self>) {
         self.netcheck_geo_setting = checked;
@@ -880,7 +906,23 @@ impl Root {
                                     .flex_row()
                                     .items_center()
                                     .gap_2()
-                                    .child(
+                                    .child(if self.privacy_mode {
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(px(32.))
+                                            .flex()
+                                            .items_center()
+                                            .px_3()
+                                            .rounded(px(8.))
+                                            .border_1()
+                                            .border_color(pal.field_border)
+                                            .bg(pal.card)
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(PRIVACY_PATH)
+                                            .into_any_element()
+                                    } else {
                                         div()
                                             .id("settings-dir-wrap")
                                             .flex_1()
@@ -891,8 +933,9 @@ impl Root {
                                                     cx.stop_propagation()
                                                 }),
                                             )
-                                            .child(Input::new(&self.settings_dir_input)),
-                                    )
+                                            .child(Input::new(&self.settings_dir_input))
+                                            .into_any_element()
+                                    })
                                     .child(
                                         Button::new("settings-browse")
                                             .label("Обзор…")
@@ -943,6 +986,7 @@ impl Root {
                     )
                     .child({
                         let sound_label = match &self.notify_sound_file_setting {
+                            Some(p) if self.privacy_mode => PRIVACY_PATH.to_string(),
                             Some(p) => p.display().to_string(),
                             None => "Системный звук".to_string(),
                         };
@@ -1041,7 +1085,11 @@ impl Root {
         let panel_bg = if dark { pal.card } else { pal.detail };
 
         let mut paths_col = div().flex().flex_col().gap_1();
-        let connect_snippet = mcp_connect_snippet();
+        let connect_snippet = if self.privacy_mode {
+            mcp_connect_snippet_privacy()
+        } else {
+            mcp_connect_snippet()
+        };
         let connect_copy = connect_snippet.clone();
         if self.mcp_allowed_paths_setting.is_empty() {
             paths_col = paths_col.child(
@@ -1068,7 +1116,11 @@ impl Root {
                                 .truncate()
                                 .text_xs()
                                 .text_color(pal.text)
-                                .child(path.display().to_string()),
+                                .child(if self.privacy_mode {
+                                    PRIVACY_PATH.to_string()
+                                } else {
+                                    path.display().to_string()
+                                }),
                         )
                         .child(
                             Button::new(format!("mcp-path-remove-{idx}"))
@@ -1881,6 +1933,35 @@ impl Root {
                                             .child(format!("сейчас: {}", self.files_fmt.label())),
                                     ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Для скриншотов"),
+                            )
+                            .child(
+                                Checkbox::new("settings-privacy-mode")
+                                    .checked(self.privacy_mode)
+                                    .label("Режим конфиденциальности")
+                                    .on_click(cx.listener(
+                                        |this, checked: &bool, _w, cx| {
+                                            this.on_toggle_privacy_mode(*checked, cx)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Подменяет в интерфейсе названия задач, ссылки, пути, имена файлов и папок, IP и гео, название аккаунта и путь к MCP-серверу нейтральными подписями. Файлы и настройки не меняются — только отображение."),
+                            ),
                     ),
             )
             .into_any_element()
@@ -1919,11 +2000,14 @@ impl Root {
                 Some("token") => " · подключено токеном вручную",
                 _ => "",
             };
-            let login = self
-                .account_info
-                .as_ref()
-                .map(account_login)
-                .unwrap_or_else(|| "аккаунт".into());
+            let login = if self.privacy_mode {
+                PRIVACY_ACCOUNT.to_string()
+            } else {
+                self.account_info
+                    .as_ref()
+                    .map(account_login)
+                    .unwrap_or_else(|| "аккаунт".into())
+            };
             let usage = self
                 .account_info
                 .as_ref()
@@ -1976,7 +2060,16 @@ impl Root {
                     .child("Аккаунт Яндекс.Диска"),
             );
             if let Some(e) = &self.account_err {
-                col = col.child(div().text_xs().text_color(pal.err).child(e.clone()));
+                col = col.child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.err)
+                        .child(if self.privacy_mode {
+                            "Ошибка проверки аккаунта (подробности скрыты)".to_string()
+                        } else {
+                            e.clone()
+                        }),
+                );
             }
             col = col.child(
                 div()

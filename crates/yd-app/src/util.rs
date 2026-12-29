@@ -125,6 +125,16 @@ pub(crate) fn mcp_connect_snippet() -> String {
     mcp_connect_snippet_from_exe(&exe)
 }
 
+/// Нейтральные подписи для режима конфиденциальности (скриншоты).
+pub(crate) const PRIVACY_URL: &str = "<ссылка>";
+pub(crate) const PRIVACY_PATH: &str = "<путь>";
+pub(crate) const PRIVACY_ACCOUNT: &str = "Аккаунт скрыт";
+
+/// Строка подключения MCP без реального пути (для режима конфиденциальности).
+pub(crate) fn mcp_connect_snippet_privacy() -> String {
+    "mcp_servers:\n  diskorust:\n    command: '<папка с Diskorust>\\diskorust-mcp.exe'".to_string()
+}
+
 /// Какое поле заполнить путём, выбранным в системном диалоге «Выбор папки».
 #[derive(Clone, Copy)]
 pub(crate) enum PickKind {
@@ -389,6 +399,14 @@ mod tests {
         // Одинарная кавычка в пути удваивается по правилам YAML.
         let s = mcp_connect_snippet_from_exe(std::path::Path::new(r"C:\O'Brien\diskorust.exe"));
         assert!(s.contains("'C:\\O''Brien\\diskorust-mcp.exe'"));
+    }
+
+    #[test]
+    fn privacy_snippet_hides_real_path() {
+        let s = super::mcp_connect_snippet_privacy();
+        assert!(s.contains("<папка с Diskorust>"));
+        assert!(s.ends_with("diskorust-mcp.exe'"));
+        assert!(!s.contains("current_exe"));
     }
 
     #[test]

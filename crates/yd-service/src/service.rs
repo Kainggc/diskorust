@@ -361,6 +361,9 @@ impl AppService {
         if let Some(v) = notify_file_setting {
             cur.notify_sound_file = v;
         }
+        if let Some(v) = patch.privacy_mode {
+            cur.privacy_mode = v;
+        }
         if let Some(paths) = &patch.mcp_allowed_paths {
             let mut out: Vec<std::path::PathBuf> = Vec::new();
             for p in paths {
@@ -1412,6 +1415,24 @@ mod tests {
         let svc2 = AppService::new(paths).unwrap();
         assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Mint);
         assert_eq!(svc2.settings().theme.label(), "светлая мята");
+    }
+
+    #[test]
+    fn privacy_mode_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::new(paths.clone()).unwrap();
+        assert!(!svc.settings().privacy_mode);
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                privacy_mode: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(resp.settings.privacy_mode);
+        drop(svc);
+        let svc2 = AppService::new(paths).unwrap();
+        assert!(svc2.settings().privacy_mode);
     }
 
     #[test]

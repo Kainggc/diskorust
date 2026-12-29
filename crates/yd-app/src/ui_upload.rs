@@ -281,7 +281,15 @@ impl Root {
                             div()
                                 .max_w(px(360.))
                                 .truncate()
-                                .child(p.display().to_string()),
+                                .child(if self.privacy_mode {
+                                    if yd_core::fs_path(p).is_dir() {
+                                        format!("Папка {}", i + 1)
+                                    } else {
+                                        format!("Файл {}", i + 1)
+                                    }
+                                } else {
+                                    p.display().to_string()
+                                }),
                         )
                         .child(
                             div()
@@ -345,7 +353,11 @@ impl Root {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(self.upload_dest.clone()),
+                            .child(if self.privacy_mode {
+                                PRIVACY_PATH.to_string()
+                            } else {
+                                self.upload_dest.clone()
+                            }),
                     )
                     .child(div().text_xs().text_color(pal.muted).child(
                         if self.upload_picker_open {
@@ -398,7 +410,11 @@ impl Root {
                         .cursor_pointer()
                         .text_color(pal.accent_text)
                         .hover(|s| s.underline())
-                        .child(seg.to_string())
+                        .child(if self.privacy_mode {
+                            format!("Папка {}", ci + 1)
+                        } else {
+                            seg.to_string()
+                        })
                         .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                             this.upload_goto(target.clone(), cx)
                         })),
@@ -449,7 +465,11 @@ impl Root {
                         .text_xs()
                         .text_color(pal.err)
                         .whitespace_normal()
-                        .child(err),
+                        .child(if self.privacy_mode {
+                            "Ошибка загрузки списка папок (подробности скрыты)".to_string()
+                        } else {
+                            err
+                        }),
                 );
             } else if let Some(folders) = self.upload_folders.clone() {
                 if folders.is_empty() {
@@ -463,26 +483,33 @@ impl Root {
                             .child("Подпапок нет — можно выбрать эту папку или создать новую."),
                     );
                 }
-                for name in folders {
+                for (list_index, name) in folders.into_iter().enumerate() {
                     let dir = if self.upload_cur_dir == "/" {
                         format!("/{name}")
                     } else {
                         format!("{}/{name}", self.upload_cur_dir)
                     };
                     let is_chosen = dir == self.upload_dest;
-                    let mut row = div()
-                        .id(SharedString::from(format!("upload-dir-{dir}")))
-                        .cursor_pointer()
-                        .px_3()
-                        .py_2()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .text_sm()
-                        .hover(|s| s.bg(pal.button_hover))
-                        .child(div().text_color(pal.warn).child("▰"))
-                        .child(div().flex_1().min_w_0().truncate().child(name));
+                    let mut row =
+                        div()
+                            .id(SharedString::from(format!("upload-dir-{dir}")))
+                            .cursor_pointer()
+                            .px_3()
+                            .py_2()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .hover(|s| s.bg(pal.button_hover))
+                            .child(div().text_color(pal.warn).child("▰"))
+                            .child(div().flex_1().min_w_0().truncate().child(
+                                if self.privacy_mode {
+                                    format!("Папка {}", list_index + 1)
+                                } else {
+                                    name
+                                },
+                            ));
                     if is_chosen {
                         row = row.child(div().text_xs().text_color(pal.ok).child("✓ выбрана"));
                     }
@@ -629,22 +656,35 @@ impl Root {
             let parts: Vec<String> = self
                 .upload_picks
                 .iter()
-                .map(|p| {
-                    let name = p
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| p.display().to_string());
-                    if yd_core::fs_path(p).is_dir() {
-                        format!("папка «{name}»")
+                .enumerate()
+                .map(|(i, p)| {
+                    if self.privacy_mode {
+                        if yd_core::fs_path(p).is_dir() {
+                            format!("папка «Папка {}»", i + 1)
+                        } else {
+                            format!("файл «Файл {}»", i + 1)
+                        }
                     } else {
-                        format!("файл «{name}»")
+                        let name = p
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| p.display().to_string());
+                        if yd_core::fs_path(p).is_dir() {
+                            format!("папка «{name}»")
+                        } else {
+                            format!("файл «{name}»")
+                        }
                     }
                 })
                 .collect();
             format!(
                 "Будет выгружено: {} → {}",
                 parts.join(", "),
-                self.upload_dest
+                if self.privacy_mode {
+                    PRIVACY_PATH
+                } else {
+                    &self.upload_dest
+                }
             )
         };
         panel = panel.child(

@@ -12,8 +12,13 @@ impl Root {
         let dark = theme.is_dark();
         let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
-        let Some((_id, name)) = self.confirm_delete.clone() else {
+        let Some((id, name)) = self.confirm_delete.clone() else {
             return div().into_any_element();
+        };
+        let display_name = if self.privacy_mode {
+            self.privacy_task_label(&id)
+        } else {
+            name
         };
         div()
             .id("confirm-backdrop")
@@ -56,7 +61,7 @@ impl Root {
                             .text_sm()
                             .text_color(pal.text)
                             .whitespace_normal()
-                            .child(format!("Точно удалить задачу «{name}»?")),
+                            .child(format!("Точно удалить задачу «{display_name}»?")),
                     )
                     .child(
                         div()

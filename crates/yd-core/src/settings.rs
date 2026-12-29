@@ -289,6 +289,11 @@ pub struct AppSettings {
     /// Свой WAV-файл для звукового уведомления; None — системный звук.
     #[serde(default)]
     pub notify_sound_file: Option<PathBuf>,
+    /// Режим конфиденциальности для скриншотов: подменять в интерфейсе
+    /// названия задач, ссылки, пути, имена файлов/папок, IP/гео, аккаунт
+    /// и путь к MCP нейтральными подписями (данные не меняются).
+    #[serde(default)]
+    pub privacy_mode: bool,
 }
 
 fn default_true() -> bool {
@@ -323,6 +328,7 @@ impl Default for AppSettings {
             mcp_allowed_paths: Vec::new(),
             notify_sound: true,
             notify_sound_file: None,
+            privacy_mode: false,
         }
     }
 }

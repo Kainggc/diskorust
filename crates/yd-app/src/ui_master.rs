@@ -30,7 +30,11 @@ impl Root {
             let pct = t.progress_fraction() * 100.0;
             let status = t.status;
             let sc = task_status_color(status, pal);
-            let title = task_title(t);
+            let title = if self.privacy_mode {
+                format!("Задача {}", i + 1)
+            } else {
+                task_title(t)
+            };
             let click =
                 cx.listener(move |this, _: &ClickEvent, _w, cx| this.select(sel_id.clone(), cx));
 

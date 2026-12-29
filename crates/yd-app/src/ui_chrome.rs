@@ -56,7 +56,24 @@ impl Root {
                         MouseButton::Left,
                         cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
                     )
-                    .child(Input::new(&self.url_input)),
+                    .child(if self.privacy_mode {
+                        div()
+                            .w_full()
+                            .h(px(32.))
+                            .flex()
+                            .items_center()
+                            .px_3()
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(pal.field_border)
+                            .bg(pal.card)
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .child(PRIVACY_URL)
+                            .into_any_element()
+                    } else {
+                        Input::new(&self.url_input).into_any_element()
+                    }),
             )
             .child(
                 Button::new("dest-browse")
@@ -83,16 +100,21 @@ impl Root {
                             .text_xs()
                             .text_color(pal.muted)
                             .tooltip({
-                                let full = d.display().to_string();
+                                let full = if self.privacy_mode {
+                                    PRIVACY_PATH.to_string()
+                                } else {
+                                    d.display().to_string()
+                                };
                                 move |window, cx| {
                                     gpui_kit::component::tooltip::Tooltip::new(full.clone())
                                         .build(window, cx)
                                 }
                             })
-                            .child(format!(
-                                "→ {}",
-                                ellipsize_start(&d.display().to_string(), 30)
-                            )),
+                            .child(if self.privacy_mode {
+                                format!("→ {PRIVACY_PATH}")
+                            } else {
+                                format!("→ {}", ellipsize_start(&d.display().to_string(), 30))
+                            }),
                     )
                     .child(
                         Button::new("dest-reset")
@@ -130,16 +152,20 @@ impl Root {
     pub(crate) fn render_log(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = palette(active_theme());
         let open = self.log_open;
-        let conn_text = match self.conn.lock().unwrap().as_ref() {
-            None => "Подключение к ЯД: проверка…".to_string(),
-            Some(Ok(c)) => {
-                let mut t = c.summary_ru();
-                if self.show_ip.get() {
-                    t.push_str(&format!(" · IP {}", c.ip));
+        let conn_text = if self.privacy_mode {
+            "Подключение к ЯД: скрыто".to_string()
+        } else {
+            match self.conn.lock().unwrap().as_ref() {
+                None => "Подключение к ЯД: проверка…".to_string(),
+                Some(Ok(c)) => {
+                    let mut t = c.summary_ru();
+                    if self.show_ip.get() {
+                        t.push_str(&format!(" · IP {}", c.ip));
+                    }
+                    t
                 }
-                t
+                Some(Err(_)) => "Подключение к ЯД: не удалось определить".to_string(),
             }
-            Some(Err(_)) => "Подключение к ЯД: не удалось определить".to_string(),
         };
         let show_ip_cell = self.show_ip.clone();
         let show_ip_label = if self.show_ip.get() {
@@ -222,6 +248,15 @@ impl Root {
                 list = list.child(div().text_xs().text_color(pal.muted).child("Пока пусто."));
             }
             for e in &self.log {
+                let log_text = if self.privacy_mode {
+                    if e.error {
+                        "Ошибка (подробности скрыты)".to_string()
+                    } else {
+                        "Событие журнала (подробности скрыты)".to_string()
+                    }
+                } else {
+                    e.text.clone()
+                };
                 list = list.child(
                     div()
                         .flex()
@@ -245,7 +280,7 @@ impl Root {
                                 .text_xs()
                                 .whitespace_normal()
                                 .text_color(if e.error { pal.err } else { pal.text })
-                                .child(e.text.clone()),
+                                .child(log_text),
                         ),
                 );
             }

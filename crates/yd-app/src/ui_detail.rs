@@ -500,6 +500,22 @@ impl Root {
         let dest = t.dest_dir.clone();
         let link_url = task_url(t);
         let title_text = task_title(t);
+        let privacy = self.privacy_mode;
+        let display_title = if privacy {
+            self.privacy_task_label(&t.id)
+        } else {
+            title_text.clone()
+        };
+        let display_url = if privacy {
+            PRIVACY_URL.to_string()
+        } else {
+            source_short(&link_url)
+        };
+        let display_dest = if privacy {
+            PRIVACY_PATH.to_string()
+        } else {
+            dest.display().to_string()
+        };
         let is_upload = t.kind == yd_core::TaskKind::Upload;
 
         let mut col = div()
@@ -537,7 +553,7 @@ impl Root {
                                             .text_lg()
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(pal.text)
-                                            .child(title_text.clone()),
+                                            .child(display_title.clone()),
                                     )
                                     .child(
                                         div()
@@ -553,7 +569,11 @@ impl Root {
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .truncate()
-                                    .child(format!("На Диск: {dest_dir}"))
+                                    .child(if privacy {
+                                        format!("На Диск: {PRIVACY_PATH}")
+                                    } else {
+                                        format!("На Диск: {dest_dir}")
+                                    })
                                     .into_any_element(),
                                 _ => div()
                                     .id("open-link")
@@ -562,14 +582,16 @@ impl Root {
                                     .text_color(pal.muted)
                                     .truncate()
                                     .hover(|s| s.text_color(pal.accent_text))
-                                    .child(source_short(&link_url))
+                                    .child(display_url)
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                                         this.open_url(link_url.clone(), cx)
                                     }))
                                     .into_any_element(),
                             }),
                     )
-                    .child({
+                    .child(if privacy {
+                        div().into_any_element()
+                    } else {
                         let id = t.id.clone();
                         let title = title_text.clone();
                         Button::new("rename-task")
@@ -578,9 +600,13 @@ impl Root {
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.open_rename(id.clone(), title.clone(), window, cx)
                             }))
+                            .into_any_element()
                     }),
             );
-        if self.rename_open && self.rename_target.as_deref() == Some(t.id.as_str()) {
+        if !self.privacy_mode
+            && self.rename_open
+            && self.rename_target.as_deref() == Some(t.id.as_str())
+        {
             col = col.child(
                 div()
                     .flex()
@@ -704,11 +730,15 @@ impl Root {
                             .text_xs()
                             .text_color(pal.text)
                             .whitespace_normal()
-                            .child(dest.display().to_string()),
+                            .child(display_dest.clone()),
                     ),
             );
         if let Some(e) = &t.error {
-            col = col.child(div().text_sm().text_color(pal.err).child(e.clone()));
+            col = col.child(div().text_sm().text_color(pal.err).child(if privacy {
+                "Ошибка (подробности скрыты)".to_string()
+            } else {
+                e.clone()
+            }));
         }
         let has_done = !is_upload && detail.files.iter().any(|f| f.status == FileStatus::Done);
         // Завершённая задача, из которой файлы вернули в очередь: показать «Докачать».
@@ -755,12 +785,13 @@ impl Root {
                             .items_center()
                             .gap_2()
                             .text_xs()
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(pal.muted)
-                                    .child(l.path.clone()),
-                            )
+                            .child(div().whitespace_nowrap().text_color(pal.muted).child(
+                                if privacy {
+                                    PRIVACY_PATH.to_string()
+                                } else {
+                                    l.path.clone()
+                                },
+                            ))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("publink-{i}")))
@@ -769,7 +800,11 @@ impl Root {
                                     .hover(|s| s.underline())
                                     .min_w_0()
                                     .truncate()
-                                    .child(l.url.clone())
+                                    .child(if privacy {
+                                        PRIVACY_URL.to_string()
+                                    } else {
+                                        l.url.clone()
+                                    })
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                                         this.open_url(url.clone(), cx)
                                     }))
@@ -900,6 +935,7 @@ impl Root {
             &self.collapsed_dirs,
             &t.id,
         );
+        let mut dir_seq = 0usize;
         for item in &display_rows {
             let (f, depth) = match item {
                 FileListRow::Dir {
@@ -1048,7 +1084,12 @@ impl Root {
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if all_skipped { pal.muted } else { pal.text })
-                                        .child(name.clone()),
+                                        .child(if privacy {
+                                            dir_seq += 1;
+                                            format!("Папка {dir_seq}")
+                                        } else {
+                                            name.clone()
+                                        }),
                                 ),
                         )
                         .child(
@@ -1130,7 +1171,9 @@ impl Root {
                 }
                 FileListRow::File { pos, depth } => (&detail.files[*pos], *depth),
             };
-            let disp: String = if is_upload {
+            let disp: String = if privacy {
+                format!("Файл {}", f.idx + 1)
+            } else if is_upload {
                 // У выгрузки показываем путь на Диске (локальный — в «Папка:»).
                 f.remote_path.clone()
             } else if depth > 0 {
@@ -1330,14 +1373,13 @@ impl Root {
                 rows = rows.child(row_el);
             }
             if let Some(e) = &f.error {
-                rows = rows.child(
-                    div()
-                        .px_3()
-                        .pb_1()
-                        .text_xs()
-                        .text_color(pal.err)
-                        .child(e.clone()),
-                );
+                rows = rows.child(div().px_3().pb_1().text_xs().text_color(pal.err).child(
+                    if privacy {
+                        "Ошибка (подробности скрыты)".to_string()
+                    } else {
+                        e.clone()
+                    },
+                ));
             }
         }
         // Показано окно, но файлов больше — «Показать ещё» (+400, до 4000).

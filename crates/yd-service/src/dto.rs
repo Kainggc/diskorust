@@ -131,6 +131,9 @@ pub struct SettingsPatch {
     /// Свой WAV-файл для звукового уведомления; пустой путь — системный звук.
     #[serde(default)]
     pub notify_sound_file: Option<PathBuf>,
+    /// Режим конфиденциальности для скриншотов.
+    #[serde(default)]
+    pub privacy_mode: Option<bool>,
 }
 
 /// Тело `PATCH /api/v1/tasks/{id}/title`: новое название задачи (`null` или

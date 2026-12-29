@@ -157,6 +157,9 @@ enum Cmd {
         /// Вернуть системный звук уведомлений (очистить свой файл).
         #[arg(long)]
         clear_notify_sound_file: bool,
+        /// Режим конфиденциальности для скриншотов: on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        privacy_mode: Option<String>,
     },
     /// Подключение к Яндекс.Диску: из какой страны и через какой IP виден трафик (VPN или напрямую).
     Connection,
@@ -485,6 +488,7 @@ async fn main() -> Result<()> {
             notify_sound,
             notify_sound_file,
             clear_notify_sound_file,
+            privacy_mode,
         } => {
             if default_dest.is_none()
                 && concurrency.is_none()
@@ -504,6 +508,7 @@ async fn main() -> Result<()> {
                 && notify_sound.is_none()
                 && notify_sound_file.is_none()
                 && !clear_notify_sound_file
+                && privacy_mode.is_none()
             {
                 let s = client.get_settings().await?;
                 println!("одновременных загрузок: {}", s.settings.concurrency);
@@ -685,6 +690,7 @@ async fn main() -> Result<()> {
                         mcp_allowed_paths,
                         notify_sound: notify_sound.as_deref().map(|v| v == "on"),
                         notify_sound_file: notify_sound_file_patch,
+                        privacy_mode: privacy_mode.as_deref().map(|v| v == "on"),
                         ..Default::default()
                     })
                     .await?;
