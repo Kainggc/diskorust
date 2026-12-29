@@ -56,6 +56,10 @@ pub(crate) struct Pal {
     pub(crate) ok: Hsla,
     pub(crate) err: Hsla,
     pub(crate) warn: Hsla,
+    /// Цвет паузы для полосок/статусов незавершённых задач и файлов; `None` —
+    /// историческое поведение (задача — `warn`, файл — `muted`).
+    /// В «неоне» — яркий розовый `#FF47A9`.
+    pub(crate) paused: Option<Hsla>,
     pub(crate) run: Hsla,
     /// Фон окна для `colors.background` в тёмной теме (в светлых темах фон
     /// полей белый: gpui-component красит поле ввода в `colors.background`).
@@ -111,6 +115,7 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             ok: hx(0x37b26c),
             err: hx(0xe5484d),
             warn: hx(0xe0b23c),
+            paused: None,
             run: hx(0xffdb4d),
             field_bg_light: hx(0x141518),
             field_border: hx(0x3a4150),
@@ -148,6 +153,7 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             ok: hx(0x18C1CD),
             err: hx(0xFF5D6C),
             warn: hx(0xE0B23C),
+            paused: Some(hx(0xFF47A9)),
             run: hx(0x18C1CD),
             field_bg_light: hx(0x101216),
             field_border: hx(0x323946),
@@ -185,6 +191,7 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             ok: hx(0x137985),
             err: hx(0xE63946),
             warn: hx(0xB7791F),
+            paused: None,
             run: hx(0x1B9AAA),
             field_bg_light: hx(0xFFFFFF),
             field_border: hx(0xBCCBD5),
@@ -222,6 +229,7 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             ok: hx(0x1a9b54),
             err: hx(0xd6453a),
             warn: hx(0xc79a2b),
+            paused: None,
             run: hx(0x5b5ce6),
             field_bg_light: hx(0xffffff),
             field_border: hx(0xc3c9d6),
@@ -332,7 +340,7 @@ pub(crate) fn task_status_color(s: TaskStatus, p: Pal) -> Hsla {
     match s {
         TaskStatus::Completed => p.ok,
         TaskStatus::Failed => p.err,
-        TaskStatus::Paused | TaskStatus::Canceled => p.warn,
+        TaskStatus::Paused | TaskStatus::Canceled => p.paused.unwrap_or(p.warn),
         _ => p.run,
     }
 }
@@ -355,18 +363,17 @@ pub(crate) fn file_status_color(s: FileStatus, p: Pal) -> Hsla {
     match s {
         FileStatus::Done => p.ok,
         FileStatus::Failed => p.err,
-        FileStatus::Paused
-        | FileStatus::Pending
-        | FileStatus::Skipped
-        | FileStatus::AlreadyExists => p.muted,
+        // В «неоне» прерванный файл (пауза) продолжает полоску ярким розовым.
+        FileStatus::Paused => p.paused.unwrap_or(p.muted),
+        FileStatus::Pending | FileStatus::Skipped | FileStatus::AlreadyExists => p.muted,
         _ => p.run,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{hx, palette};
-    use yd_core::ThemePreference;
+    use super::{file_status_color, hx, palette, task_status_color};
+    use yd_core::{FileStatus, TaskStatus, ThemePreference};
 
     #[test]
     fn mint_palette_uses_teal_colors() {
@@ -415,6 +422,28 @@ mod tests {
         assert_eq!(neon.upload_badge_bg, hx(0xFF47A9));
         assert_eq!(neon.upload_badge_fg, hx(0x230817));
         assert_eq!(neon.mark_fg, hx(0xFF7FC1));
+        assert_eq!(neon.paused, Some(hx(0xFF47A9)));
+        assert_eq!(task_status_color(TaskStatus::Paused, neon), hx(0xFF47A9));
+        assert_eq!(file_status_color(FileStatus::Paused, neon), hx(0xFF47A9));
+        assert_eq!(task_status_color(TaskStatus::Completed, neon), neon.ok);
         assert!(neon.tray_badge_icons);
+
+        for old in [
+            palette(ThemePreference::Light),
+            palette(ThemePreference::Mint),
+            palette(ThemePreference::Dark),
+        ] {
+            assert!(old.paused.is_none());
+            assert_eq!(
+                task_status_color(TaskStatus::Paused, old),
+                old.warn,
+                "старые темы не меняют цвет паузы задачи"
+            );
+            assert_eq!(
+                file_status_color(FileStatus::Paused, old),
+                old.muted,
+                "старые темы не меняют цвет паузы файла"
+            );
+        }
     }
 }
