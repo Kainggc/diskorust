@@ -7,15 +7,14 @@ use std::path::{Path, PathBuf};
 use yd_core::{AppPaths, fs_path};
 
 /// Активный файл журнала в `logs\` рядом с программой.
-const LOG_FILE: &str = "yadirust.log";
-/// Префикс архивных файлов: `yadirust-YYYY-MM-DD.log`.
-const LOG_ARCHIVE_PREFIX: &str = "yadirust-";
+const LOG_FILE: &str = "diskorust.log";
+/// Префикс архивных файлов: `diskorust-YYYY-MM-DD.log`.
+const LOG_ARCHIVE_PREFIX: &str = "diskorust-";
 /// Сколько дневных архивов журнала хранить (не считая активного файла).
 const MAX_LOG_ARCHIVES: usize = 7;
 /// Фильтр по умолчанию: свои крейты — `info`, остальные — `warn`; `RUST_LOG`
 /// переопределяет (например, `RUST_LOG=debug`).
-const DEFAULT_LOG_FILTER: &str =
-    "warn,yadirust=info,yd_app=info,yd_engine=info,yd_service=info,yd_api=info,yd_core=info";
+const DEFAULT_LOG_FILTER: &str = "warn,diskorust=info,yadirust=info,yd_app=info,yd_engine=info,yd_service=info,yd_api=info,yd_core=info";
 
 /// Ошибка проверки единственного экземпляра.
 #[derive(Debug)]
@@ -52,7 +51,7 @@ fn mutex_name(paths: &AppPaths) -> String {
 }
 
 /// Захватить мьютекс единственного экземпляра для папки данных.
-/// `AlreadyRunning` — Yadirust уже запущен на эту же папку.
+/// `AlreadyRunning` — Diskorust уже запущен на эту же папку.
 pub(crate) fn acquire_instance(paths: &AppPaths) -> Result<InstanceGuard, InstanceError> {
     #[cfg(windows)]
     {
@@ -186,10 +185,10 @@ pub(crate) fn fail_startup(logs_dir: &Path, title: &str, msg: &str) {
 
 /// Второй экземпляр: поясняющее окно и запись в `logs\startup.log`.
 pub(crate) fn already_running(logs_dir: &Path) {
-    let msg = "Yadirust уже запущен.\n\nВторой экземпляр не нужен: окно программы уже открыто (или предыдущий процесс ещё завершается). Если окна не видно — посмотрите значок на панели задач или завершите процесс yadirust в диспетчере задач.";
-    log_startup(logs_dir, "второй экземпляр: Yadirust уже запущен");
-    eprintln!("Yadirust уже запущен");
-    dialog("Yadirust уже запущен", msg, false);
+    let msg = "Diskorust уже запущен.\n\nВторой экземпляр не нужен: окно программы уже открыто (или предыдущий процесс ещё завершается). Если окна не видно — посмотрите значок на панели задач или завершите процесс diskorust в диспетчере задач.";
+    log_startup(logs_dir, "второй экземпляр: Diskorust уже запущен");
+    eprintln!("Diskorust уже запущен");
+    dialog("Diskorust уже запущен", msg, false);
 }
 
 fn local_day() -> String {
@@ -223,7 +222,7 @@ fn prune_log_archives(dir: &Path, max_archives: usize) {
     }
 }
 
-/// Перенести активный `yadirust.log` в архив `yadirust-<day>.log`.
+/// Перенести активный `diskorust.log` в архив `diskorust-<day>.log`.
 /// Если архив за этот день уже есть — дописать в него, чтобы не потерять
 /// записи; после архивации старые архивы подчищаются.
 fn archive_active_log(dir: &Path, day: &str, max_archives: usize) {
@@ -247,7 +246,7 @@ fn archive_active_log(dir: &Path, day: &str, max_archives: usize) {
 }
 
 /// Если активный файл остался от прошлого дня — отправить его в архив,
-/// чтобы новый запуск начал свежий `yadirust.log`.
+/// чтобы новый запуск начал свежий `diskorust.log`.
 fn rotate_stale_active(dir: &Path, today: &str, max_archives: usize) {
     let active = dir.join(LOG_FILE);
     let Ok(meta) = std::fs::metadata(fs_path(&active)) else {
@@ -266,8 +265,8 @@ fn rotate_stale_active(dir: &Path, today: &str, max_archives: usize) {
     }
 }
 
-/// Писатель журнала в `logs\yadirust.log` с ротацией по локальной дате:
-/// при смене дня активный файл уходит в `yadirust-YYYY-MM-DD.log`.
+/// Писатель журнала в `logs\diskorust.log` с ротацией по локальной дате:
+/// при смене дня активный файл уходит в `diskorust-YYYY-MM-DD.log`.
 /// Создание каталога и файла — ленивое, ошибки отдаются в `io::Error`
 /// (non-blocking поток tracing-appender их игнорирует, приложение не падает).
 struct DailyRotatingWriter {
@@ -331,7 +330,7 @@ impl Write for DailyRotatingWriter {
     }
 }
 
-/// Инициализировать файловый журнал `logs\yadirust.log` (tracing-subscriber +
+/// Инициализировать файловый журнал `logs\diskorust.log` (tracing-subscriber +
 /// неблокирующий писатель tracing-appender). Возвращённый guard надо держать
 /// до конца `main`: при его сбросе буфер дописывается в файл. Если глобальный
 /// подписчик уже установлен, возвращает `None` (приложение не падает).
@@ -454,13 +453,13 @@ mod tests {
         w.write_all("строка один\n".as_bytes()).unwrap();
         w.flush().unwrap();
         drop(w);
-        let active = dir.join("yadirust.log");
-        assert!(active.exists(), "активный файл должен быть yadirust.log");
+        let active = dir.join("diskorust.log");
+        assert!(active.exists(), "активный файл должен быть diskorust.log");
         assert_eq!(std::fs::read_to_string(&active).unwrap(), "строка один\n");
 
         archive_active_log(&dir, "2000-01-01", 7);
         assert!(!active.exists(), "старый активный файл уходит в архив");
-        let archived = dir.join("yadirust-2000-01-01.log");
+        let archived = dir.join("diskorust-2000-01-01.log");
         assert_eq!(std::fs::read_to_string(&archived).unwrap(), "строка один\n");
 
         let mut w2 = DailyRotatingWriter::new(dir.clone());
@@ -476,9 +475,9 @@ mod tests {
         let dir = unique_dir("prune");
         std::fs::create_dir_all(&dir).unwrap();
         for i in 1..=9 {
-            std::fs::write(dir.join(format!("yadirust-2026-01-{i:02}.log")), "x").unwrap();
+            std::fs::write(dir.join(format!("diskorust-2026-01-{i:02}.log")), "x").unwrap();
         }
-        std::fs::write(dir.join("yadirust.log"), "active").unwrap();
+        std::fs::write(dir.join("diskorust.log"), "active").unwrap();
         archive_active_log(&dir, "2026-01-10", 7);
         let mut names: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
@@ -486,20 +485,20 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names.len(), 7, "архивов: {names:?}");
-        assert!(!names.contains(&"yadirust-2026-01-01.log".to_string()));
-        assert!(names.contains(&"yadirust-2026-01-10.log".to_string()));
+        assert!(!names.contains(&"diskorust-2026-01-01.log".to_string()));
+        assert!(names.contains(&"diskorust-2026-01-10.log".to_string()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn tracing_writes_to_yadirust_log() {
+    fn tracing_writes_to_diskorust_log() {
         let dir = unique_dir("trace");
         let logs = dir.join("logs");
         let guard = init_logging(&logs);
         tracing::info!(task = "t1", "тестовая запись журнала");
         drop(guard);
         std::thread::sleep(std::time::Duration::from_millis(150));
-        let text = std::fs::read_to_string(logs.join("yadirust.log")).unwrap_or_default();
+        let text = std::fs::read_to_string(logs.join("diskorust.log")).unwrap_or_default();
         assert!(text.contains("тестовая запись журнала"), "журнал: {text:?}");
         assert!(text.contains("INFO"), "уровень в журнале: {text:?}");
         let _ = std::fs::remove_dir_all(&dir);

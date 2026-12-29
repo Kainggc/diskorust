@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 /// Расположение файлов приложения.
 ///
 /// **Портативно по умолчанию:** `state.db`, `control.json`, `logs\` лежат в
-/// папке с программой (рядом с `yadirust.exe`). Переопределяется переменной
+/// папке с программой (рядом с `diskorust.exe`). Переопределяется переменной
 /// окружения `YADIRUST_DATA_DIR`.
 #[derive(Clone, Debug)]
 pub struct AppPaths {

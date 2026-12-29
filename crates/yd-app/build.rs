@@ -1,4 +1,4 @@
-//! Встраивание иконки и свойств версии в `yadirust.exe` (Windows-ресурсы).
+//! Встраивание иконки и свойств версии в `diskorust.exe` (Windows-ресурсы).
 //!
 //! Манифест с `longPathAware` сюда не встраивается: GPUI уже поставляет свой
 //! манифест (ресурс MANIFEST/1 в gpui.lib), а второй ресурс того же типа/ID
@@ -23,7 +23,7 @@ fn version_u64() -> u64 {
 fn set_properties(res: &mut winresource::WindowsResource, description: &str, original: &str) {
     let ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     res.set("FileDescription", description);
-    res.set("ProductName", "Yadirust");
+    res.set("ProductName", "Diskorust");
     res.set("CompanyName", "Redgitor Petrov");
     res.set("LegalCopyright", "GPL-3.0-only, Redgitor Petrov");
     res.set("OriginalFilename", original);
@@ -43,8 +43,8 @@ fn main() {
         res.set_icon("../../assets/icon.ico");
         set_properties(
             &mut res,
-            "Yadirust — загрузка и выгрузка Яндекс.Диска",
-            "yadirust.exe",
+            "Diskorust — загрузка и выгрузка Яндекс.Диска",
+            "diskorust.exe",
         );
         if let Err(e) = res.compile() {
             println!("cargo:warning=не удалось встроить ресурсы exe: {e}");

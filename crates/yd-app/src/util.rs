@@ -106,22 +106,22 @@ pub(crate) fn parent_dir(path: &str) -> String {
 }
 
 /// Готовая строка подключения MCP-сервера для конфига агента (YAML).
-/// Берёт путь к `yadirust-mcp.exe` рядом с текущим `yadirust.exe`
-/// (если путь определить не удалось — `yadirust-mcp.exe` рядом).
+/// Берёт путь к `diskorust-mcp.exe` рядом с текущим `diskorust.exe`
+/// (если путь определить не удалось — `diskorust-mcp.exe` рядом).
 pub(crate) fn mcp_connect_snippet_from_exe(exe: &std::path::Path) -> String {
     let mcp = exe
         .parent()
-        .map(|dir| dir.join("yadirust-mcp.exe"))
-        .unwrap_or_else(|| PathBuf::from("yadirust-mcp.exe"));
+        .map(|dir| dir.join("diskorust-mcp.exe"))
+        .unwrap_or_else(|| PathBuf::from("diskorust-mcp.exe"));
     let path = mcp.display().to_string();
     // В YAML одинарные кавычки безопасны для обратных слэшей и пробелов;
     // одинарная кавычка внутри удваивается.
     let quoted = format!("'{}'", path.replace('\'', "''"));
-    format!("mcp_servers:\n  yadirust:\n    command: {quoted}")
+    format!("mcp_servers:\n  diskorust:\n    command: {quoted}")
 }
 
 pub(crate) fn mcp_connect_snippet() -> String {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("yadirust.exe"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("diskorust.exe"));
     mcp_connect_snippet_from_exe(&exe)
 }
 
@@ -379,15 +379,15 @@ mod tests {
     #[test]
     fn mcp_connect_snippet_quotes_path_and_uses_sibling_binary() {
         let s = mcp_connect_snippet_from_exe(std::path::Path::new(
-            r"C:\Program Files\Yadirust\yadirust.exe",
+            r"C:\Program Files\Diskorust\diskorust.exe",
         ));
         assert_eq!(
             s,
-            "mcp_servers:\n  yadirust:\n    command: 'C:\\Program Files\\Yadirust\\yadirust-mcp.exe'"
+            "mcp_servers:\n  diskorust:\n    command: 'C:\\Program Files\\Diskorust\\diskorust-mcp.exe'"
         );
         // Одинарная кавычка в пути удваивается по правилам YAML.
-        let s = mcp_connect_snippet_from_exe(std::path::Path::new(r"C:\O'Brien\yadirust.exe"));
-        assert!(s.contains("'C:\\O''Brien\\yadirust-mcp.exe'"));
+        let s = mcp_connect_snippet_from_exe(std::path::Path::new(r"C:\O'Brien\diskorust.exe"));
+        assert!(s.contains("'C:\\O''Brien\\diskorust-mcp.exe'"));
     }
 
     #[test]

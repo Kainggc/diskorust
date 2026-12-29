@@ -115,7 +115,7 @@ impl AppService {
             Some(raw) => match serde_json::from_str::<AppSettings>(&raw) {
                 Ok(s) if s.schema_version > yd_core::settings::SETTINGS_SCHEMA_VERSION => {
                     return Err(CoreError::InvalidInput(format!(
-                        "настройки сохранены более новой версией Yadirust (схема {}, поддерживается {}) — обновите программу",
+                        "настройки сохранены более новой версией Diskorust (схема {}, поддерживается {}) — обновите программу",
                         s.schema_version,
                         yd_core::settings::SETTINGS_SCHEMA_VERSION
                     )));
@@ -965,7 +965,7 @@ impl AppService {
             }
         };
         let dc = oc
-            .request_device_code(&app, Some(&device_id), Some("Yadirust"))
+            .request_device_code(&app, Some(&device_id), Some("Diskorust"))
             .await
             .map_err(CoreError::Api)?;
         let state = DeviceState {

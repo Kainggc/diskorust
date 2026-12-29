@@ -1322,7 +1322,7 @@ impl Root {
                                             .text_xs()
                                             .text_color(pal.muted)
                                             .whitespace_normal()
-                                            .child("Вставьте в config.yaml агента (например, Hermes) — путь к yadirust-mcp.exe уже подставлен."),
+                                            .child("Вставьте в config.yaml агента (например, Hermes) — путь к diskorust-mcp.exe уже подставлен."),
                                     ),
                             )
                             .child(

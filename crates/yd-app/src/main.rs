@@ -1,11 +1,11 @@
-//! `yd-app` — GUI на Rust + GPUI (`gpui-kit 1.1`): окно по утверждённому
+//! `yd-app` — GUI на Rust + GPUI (`gpui-kit 1.2`): окно по утверждённому
 //! макету C «мастер-деталь» (список задач слева, детали справа), светлая и
 //! тёмная темы, выбор папки (поле + «Папкой по умолчанию»), проверка
 //! подключения (страна/IP/провайдер — видно, идёт ли трафик через VPN).
 //!
 //! GUI владеет `AppService` (store + движок) и контрольным HTTP-API:
 //! при старте поднимается loopback-сервер и пишется `control.json`, чтобы
-//! `yadirust-mcp` и `yadirust-cli` (CLI) могли подключаться к запущенному приложению.
+//! `diskorust-mcp` и `diskorust-cli` (CLI) могли подключаться к запущенному приложению.
 
 // В release-сборке окно без консольного окна (в debug консоль остаётся для логов).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -1341,14 +1341,20 @@ fn app_icon() -> Option<Arc<image::RgbaImage>> {
     Some(Arc::new(img))
 }
 
-/// Иконка для логотипа в шапке окна (gpui::Image из тех же байтов PNG).
+/// Логотип в шапке окна: для светлых тем — «BLACK» (чёрная плитка),
+/// для тёмных — «WHITE» (белая плитка). PNG встроены в бинарь.
 pub(crate) fn icon_image() -> Arc<Image> {
-    static ICON: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
-    ICON.get_or_init(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            include_bytes!("../../../assets/logo.png").to_vec(),
-        ))
+    static LIGHT: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
+    static DARK: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
+    let dark = active_theme().is_dark();
+    let slot = if dark { &DARK } else { &LIGHT };
+    slot.get_or_init(|| {
+        let bytes: &[u8] = if dark {
+            include_bytes!("../../../assets/logo-white.png")
+        } else {
+            include_bytes!("../../../assets/logo-black.png")
+        };
+        Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
     })
     .clone()
 }
@@ -1368,17 +1374,17 @@ fn main() {
         Err(startup::InstanceError::Os(e)) => {
             startup::fail_startup(
                 &paths.logs_dir(),
-                "Ошибка запуска Yadirust",
-                &format!("Не удалось проверить, запущен ли Yadirust:\n{e}"),
+                "Ошибка запуска Diskorust",
+                &format!("Не удалось проверить, запущен ли Diskorust:\n{e}"),
             );
             return;
         }
     };
 
-    // Журнал logs\yadirust.log: включаем после проверки единственного экземпляра,
+    // Журнал logs\diskorust.log: включаем после проверки единственного экземпляра,
     // чтобы второй процесс не писал в журнал работающего.
     let _log_guard = startup::init_logging(&paths.logs_dir());
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Yadirust запущен");
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Diskorust запущен");
 
     let logs_dir = paths.logs_dir();
     let svc = match AppService::new(paths) {
@@ -1386,9 +1392,9 @@ fn main() {
         Err(e) => {
             startup::fail_startup(
                 &logs_dir,
-                "Ошибка запуска Yadirust",
+                "Ошибка запуска Diskorust",
                 &format!(
-                    "Не удалось запустить сервис.\n\n{e}\n\nЧто делать: если Yadirust уже открыт — закройте его; проверьте права на папку с программой и свободное место на диске. Подробности — в logs\\startup.log рядом с программой."
+                    "Не удалось запустить сервис.\n\n{e}\n\nЧто делать: если Diskorust уже открыт — закройте его; проверьте права на папку с программой и свободное место на диске. Подробности — в logs\\startup.log рядом с программой."
                 ),
             );
             return;
@@ -1412,7 +1418,7 @@ fn main() {
         Err(e) => {
             startup::fail_startup(
                 &logs_dir,
-                "Ошибка запуска Yadirust",
+                "Ошибка запуска Diskorust",
                 &format!("Не удалось запустить фоновые потоки: {e}"),
             );
             return;
@@ -1446,10 +1452,10 @@ fn main() {
             apply_theme(cx, initial_theme);
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Yadirust".into()),
+                    title: Some("Diskorust".into()),
                     ..Default::default()
                 }),
-                // Иконка окна/панели задач из assets/icon.png (та же, что в .exe).
+                // Иконка окна/панели задач из assets/icon.png (та же, что в .exe; BLACK-вариант).
                 icon: app_icon(),
                 ..Default::default()
             };

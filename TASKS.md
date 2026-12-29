@@ -47,19 +47,19 @@
 - [x] Управление (пауза/продолжить/удалить/проверить) — готово: круглая кнопка ⏸/▶ (вариант B), «Продолжить» для пауз и ошибок, «Проверить хэши» (только по скачанным файлам, недокачанную задачу не переводит в ошибку), «Удалить» с подтверждением; проверено автором на реальных задачах 28.12.2026.
 
 ## 9–10. Аккаунт и загрузка на Диск
-- [x] Ручной ввод токена (в «Настройках» GUI / `yadirust-cli login <токен>`; проверка `GET /v1/disk`, хранение в диспетчере учётных данных Windows через `keyring 4.2`) — готово (тест `account_token_flow_and_remote_listing`: верный/неверный токен, лимиты, logout; с реальным токеном — за автором).
-- [x] Инфо об аккаунте и список своего диска: контрольный API `/api/v1/account`, `/account/token`, `/remote`; CLI `yadirust-cli account/login/logout/remote`; MCP `yd_get_account`/`yd_list_remote` — готово.
-- [x] Device flow — готово: вход по коду с приложением `OAuth-приложение` (ClientID/секрет в настройках; секрет — в Credential Manager), `device_start/device_state`, `POST/GET /api/v1/account/device`, `yadirust-cli login` без аргумента; проверено живьём.
-- [x] Загрузка файла и папки на свой диск — готово: движок (`upload.rs`), `POST /api/v1/uploads`, `yadirust-cli upload`, MCP `yd_add_upload`, GUI-форма выгрузки по варианту C (кнопка «Выгрузить на Диск…», зона перетаскивания внизу левой панели, drag-n-drop из проводника, выбор файлов/папок, браузер папок на Диске с «+ Новая папка…» и «Развернуть список», перезапись); проверено на mock (`tests/upload.rs` 5 + `control_api`), живьём 28.12.2026 с реальным токеном (файл и папка с подпапкой доехали до Диска; Автор проверил форму в GUI).
+- [x] Ручной ввод токена (в «Настройках» GUI / `diskorust-cli login <токен>`; проверка `GET /v1/disk`, хранение в диспетчере учётных данных Windows через `keyring 4.2`) — готово (тест `account_token_flow_and_remote_listing`: верный/неверный токен, лимиты, logout; с реальным токеном — за автором).
+- [x] Инфо об аккаунте и список своего диска: контрольный API `/api/v1/account`, `/account/token`, `/remote`; CLI `diskorust-cli account/login/logout/remote`; MCP `yd_get_account`/`yd_list_remote` — готово.
+- [x] Device flow — готово: вход по коду с приложением `OAuth-приложение` (ClientID/секрет в настройках; секрет — в Credential Manager), `device_start/device_state`, `POST/GET /api/v1/account/device`, `diskorust-cli login` без аргумента; проверено живьём.
+- [x] Загрузка файла и папки на свой диск — готово: движок (`upload.rs`), `POST /api/v1/uploads`, `diskorust-cli upload`, MCP `yd_add_upload`, GUI-форма выгрузки по варианту C (кнопка «Выгрузить на Диск…», зона перетаскивания внизу левой панели, drag-n-drop из проводника, выбор файлов/папок, браузер папок на Диске с «+ Новая папка…» и «Развернуть список», перезапись); проверено на mock (`tests/upload.rs` 5 + `control_api`), живьём 28.12.2026 с реальным токеном (файл и папка с подпапкой доехали до Диска; Автор проверил форму в GUI).
 - [x] Публичная ссылка после выгрузки — готово: `yd-api` `publish`/`unpublish`/`resource_public`; `AppService::publish_task`/`unpublish_task`; `POST/DELETE /api/v1/tasks/{id}/publish`; CLI `yd publish`/`yd unpublish`; GUI — «Получить ссылку» (в буфер + строка ссылки, клик — открыть, ПКМ — скопировать) и «Снять с публикации» у завершённой задачи выгрузки. Живая проверка 28.12.2026: ссылка `https://yadi.sk/i/…` получена, `unpublish` → публичный API отдаёт 404 (доступ закрыт).
 
 ## 11. MCP
-- [x] `yadirust-mcp` stdio со всеми инструментами v1 — готово: 17 инструментов (`specs/mcp.md`), рукопожатие/`tools/list` и полный цикл проверены end-to-end (upload → publish → download → verify → remove → unpublish).
+- [x] `diskorust-mcp` stdio со всеми инструментами v1 — готово: 17 инструментов (`specs/mcp.md`), рукопожатие/`tools/list` и полный цикл проверены end-to-end (upload → publish → download → verify → remove → unpublish).
 - [x] Примеры для пользователя: `docs/mcp-examples.md` — 13 сценариев; сверены с составом инструментов (публикация/снятие — через GUI/CLI, в MCP их нет).
 
 ## 12. Финал
-- [x] (опц.) тонкий `yd-cli` — готово: `yadirust-cli` (clap) через `ControlClient`: status/list/task/download/upload/pause/resume/verify/skip/unskip/remove/rename/settings/connection/account/remote/login/logout/publish/unpublish/update-check; `yadirust-cli --help` и понятная ошибка при закрытом приложении проверены.
-- [x] Release-сборка `yadirust.exe` + `yadirust-mcp.exe` + `yadirust-cli.exe`, иконка, пользовательский README — готово: `dist/yadirust-0.9.9-win64.zip` (release GUI без консоли, проверено запуском вне каталога сборки).
+- [x] (опц.) тонкий `yd-cli` — готово: `diskorust-cli` (clap) через `ControlClient`: status/list/task/download/upload/pause/resume/verify/skip/unskip/remove/rename/settings/connection/account/remote/login/logout/publish/unpublish/update-check; `diskorust-cli --help` и понятная ошибка при закрытом приложении проверены.
+- [x] Release-сборка `diskorust.exe` + `diskorust-mcp.exe` + `diskorust-cli.exe`, иконка, пользовательский README — готово: `dist/diskorust-0.9.9-win64.zip` (release GUI без консоли, проверено запуском вне каталога сборки).
 - [ ] Публикация релиза на GitHub (тег `vX.Y.Z`, архив, описание) — готово когда релиз виден в `releases` репозитория `redgitor/yadirust`.
 
 ## Облако Mail.ru — только скачивание (решение автора, 28.12.2026)

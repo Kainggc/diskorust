@@ -412,7 +412,7 @@ mod tests {
             client_secret: Some("sec".into()),
         };
         let dc = oc
-            .request_device_code(&app, Some("device-1"), Some("Yadirust"))
+            .request_device_code(&app, Some("device-1"), Some("Diskorust"))
             .await
             .unwrap();
         assert_eq!(dc.user_code, "h5nbcr6c");
@@ -596,11 +596,11 @@ mod tests {
             response_type: "code".into(),
             client_id: "abc".into(),
             device_id: "11111111-2222".into(),
-            device_name: "Yadirust".into(),
+            device_name: "Diskorust".into(),
         };
         let url = req.url();
         assert!(url.starts_with(AUTHORIZE_URL));
         assert!(url.contains("client_id=abc"));
-        assert!(url.contains("device_name=Yadirust"));
+        assert!(url.contains("device_name=Diskorust"));
     }
 }

@@ -78,7 +78,7 @@ impl UpdateClient {
             .get(&url)
             .header(
                 "User-Agent",
-                format!("Yadirust/{}", env!("CARGO_PKG_VERSION")),
+                format!("Diskorust/{}", env!("CARGO_PKG_VERSION")),
             )
             .header("Accept", "application/vnd.github+json")
             .send()
@@ -205,7 +205,7 @@ mod tests {
             .and(path("/repos/redgitor/yadirust/releases/latest"))
             .and(header(
                 "user-agent",
-                format!("Yadirust/{}", env!("CARGO_PKG_VERSION")).as_str(),
+                format!("Diskorust/{}", env!("CARGO_PKG_VERSION")).as_str(),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "tag_name": "v0.2.0",

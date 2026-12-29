@@ -51,7 +51,7 @@ impl DiskClient {
         read_timeout: std::time::Duration,
     ) -> Self {
         let http = reqwest::Client::builder()
-            .user_agent(concat!("Yadirust/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Diskorust/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(15))
             .read_timeout(read_timeout)
             .pool_max_idle_per_host(64)

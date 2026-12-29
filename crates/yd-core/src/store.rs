@@ -80,7 +80,7 @@ impl Store {
             .and_then(|v| v.trim().parse::<u32>().ok());
         match cur {
             Some(v) if v > DB_SCHEMA_VERSION => Err(CoreError::InvalidInput(format!(
-                "база state.db создана более новой версией Yadirust (схема {v}, поддерживается {DB_SCHEMA_VERSION}) — обновите программу"
+                "база state.db создана более новой версией Diskorust (схема {v}, поддерживается {DB_SCHEMA_VERSION}) — обновите программу"
             ))),
             Some(_) => Ok(()),
             None => self.set_setting(SCHEMA_KEY, &DB_SCHEMA_VERSION.to_string()),

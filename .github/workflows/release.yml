@@ -63,7 +63,7 @@ jobs:
             Write-Host "Для публичного OSS подключите Azure Trusted Signing или SignPath (см. DEVELOPMENT.md)."
             exit 0
           }
-          $pfx = Join-Path $env:RUNNER_TEMP "yadirust-sign.pfx"
+          $pfx = Join-Path $env:RUNNER_TEMP "diskorust-sign.pfx"
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:YADIRUST_SIGN_PFX_BASE64))
           try {
             $env:YADIRUST_SIGN_PFX = $pfx
@@ -79,11 +79,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           $tag = "${{ inputs.tag || github.ref_name }}"
           $ver = $tag.TrimStart("v")
-          $zip = "yadirust-$ver-win64.zip"
+          $zip = "diskorust-$ver-win64.zip"
           $files = @(
-            "target/release/yadirust.exe",
-            "target/release/yadirust-mcp.exe",
-            "target/release/yadirust-cli.exe",
+            "target/release/diskorust.exe",
+            "target/release/diskorust-mcp.exe",
+            "target/release/diskorust-cli.exe",
             "README.md", "CHANGELOG.md", "LICENSE", "docs/mcp-examples.md",
             "sbom-app.cdx.json", "sbom-cli.cdx.json", "sbom-mcp.cdx.json"
           )
@@ -107,7 +107,7 @@ jobs:
             SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yadirust-${{ steps.package.outputs.tag }}
+          name: diskorust-${{ steps.package.outputs.tag }}
           path: |
             ${{ steps.package.outputs.zip }}
             SHA256SUMS.txt
@@ -127,6 +127,6 @@ jobs:
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
           if (-not $exists) {
-            gh release create $tag --title "Yadirust $($tag.TrimStart('v'))" --notes "Сборка Yadirust $($tag.TrimStart('v')) для Windows x64. Проверка целостности: SHA256SUMS.txt и GitHub artifact attestation." --verify-tag
+            gh release create $tag --title "Diskorust $($tag.TrimStart('v'))" --notes "Сборка Diskorust $($tag.TrimStart('v')) для Windows x64. Проверка целостности: SHA256SUMS.txt и GitHub artifact attestation." --verify-tag
           }
           gh release upload $tag $zip SHA256SUMS.txt sbom-app.cdx.json sbom-cli.cdx.json sbom-mcp.cdx.json --clobber

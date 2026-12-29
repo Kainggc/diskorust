@@ -41,7 +41,7 @@ impl Root {
                             .font_weight(FontWeight::BOLD)
                             .text_color(pal.text)
                             .whitespace_nowrap()
-                            .child("Yadirust"),
+                            .child("Diskorust"),
                     ),
             )
             .child(

@@ -1,4 +1,4 @@
-//! `yadirust-cli` (бывший `yd`) — тонкий CLI над контрольным API запущенного приложения (`yadirust.exe`).
+//! `diskorust-cli` (бывший `yd`) — тонкий CLI над контрольным API запущенного приложения (`diskorust.exe`).
 //!
 //! Все команды идут через `ControlClient` (loopback + Bearer из `control.json`).
 //! Если GUI закрыт — понятная ошибка «приложение не запущено».
@@ -15,12 +15,12 @@ use yd_service::{
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "yadirust-cli",
+    name = "diskorust-cli",
     version,
-    about = "CLI для Yadirust (через запущенное приложение)"
+    about = "CLI для Diskorust (через запущенное приложение)"
 )]
 struct Args {
-    /// Путь к control.json (по умолчанию — рядом с yadirust.exe, портативно;
+    /// Путь к control.json (по умолчанию — рядом с diskorust.exe, портативно;
     /// переопределяется YADIRUST_DATA_DIR).
     #[arg(long, global = true)]
     control_file: Option<PathBuf>,
@@ -85,7 +85,7 @@ enum Cmd {
         #[arg(long)]
         interval: Option<u32>,
     },
-    /// Не скачивать файлы с указанными номерами (индексы из `yadirust-cli task`).
+    /// Не скачивать файлы с указанными номерами (индексы из `diskorust-cli task`).
     Skip {
         task_id: String,
         #[arg(required = true)]
@@ -249,7 +249,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| AppPaths::resolve().control_json());
     let client = ControlClient::discover(&control_json).with_context(|| {
         format!(
-            "не удалось подключиться к приложению (control.json: {}). Запущено ли yadirust.exe?",
+            "не удалось подключиться к приложению (control.json: {}). Запущено ли diskorust.exe?",
             control_json.display()
         )
     })?;
@@ -257,7 +257,7 @@ async fn main() -> Result<()> {
     match args.cmd {
         Cmd::Status => {
             let st = client.status().await?;
-            println!("Yadirust {} (API v{})", st.app_version, st.api_version);
+            println!("Diskorust {} (API v{})", st.app_version, st.api_version);
             println!(
                 "PID: {}   одновременных загрузок: {}   активных задач: {}",
                 st.pid, st.concurrency, st.active_tasks
@@ -738,7 +738,7 @@ async fn main() -> Result<()> {
                 if acc.auth_error {
                     println!("Токен отклонён Яндексом: {err}");
                     println!(
-                        "Подключить заново: yadirust-cli login (вход по коду) или yadirust-cli login --token-stdin"
+                        "Подключить заново: diskorust-cli login (вход по коду) или diskorust-cli login --token-stdin"
                     );
                 } else {
                     println!("Не удалось проверить аккаунт: {err}");
@@ -746,7 +746,7 @@ async fn main() -> Result<()> {
                 }
             } else {
                 println!(
-                    "Аккаунт не подключён. Подключить: yadirust-cli login (вход по коду) или yadirust-cli login --token-stdin"
+                    "Аккаунт не подключён. Подключить: diskorust-cli login (вход по коду) или diskorust-cli login --token-stdin"
                 );
             }
         }

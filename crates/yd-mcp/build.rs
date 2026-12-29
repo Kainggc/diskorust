@@ -1,4 +1,4 @@
-//! Версия и описание в свойствах `yadirust.exe`-спутников (Windows-ресурсы).
+//! Версия и описание в свойствах `diskorust.exe`-спутников (Windows-ресурсы).
 
 fn version_u64() -> u64 {
     let ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
@@ -22,13 +22,13 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set(
             "FileDescription",
-            "Yadirust MCP — сервер инструментов для ИИ-агента",
+            "Diskorust MCP — сервер инструментов для ИИ-агента",
         );
-        res.set("ProductName", "Yadirust");
+        res.set("ProductName", "Diskorust");
         res.set("CompanyName", "Redgitor Petrov");
         res.set("LegalCopyright", "GPL-3.0-only, Redgitor Petrov");
-        res.set("OriginalFilename", "yadirust-mcp.exe");
-        res.set("InternalName", "yadirust-mcp");
+        res.set("OriginalFilename", "diskorust-mcp.exe");
+        res.set("InternalName", "diskorust-mcp");
         res.set("FileVersion", &ver);
         res.set("ProductVersion", &ver);
         let v = version_u64();

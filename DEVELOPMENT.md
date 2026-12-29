@@ -1,4 +1,4 @@
-# Yadirust — разработка
+# Diskorust — разработка
 
 Служебный документ для разработки (пользовательское описание — в [README.md](README.md)).
 
@@ -20,14 +20,14 @@
 rustup show           # нужна цепочка stable-x86_64-pc-windows-msvc
 cargo check --workspace
 cargo test --workspace
-cargo run -p yd-app   # окно GUI (yadirust.exe)
+cargo run -p yd-app   # окно GUI (diskorust.exe)
 ```
 
 Release-сборка и архив:
 
 ```bash
 cargo build --release -p yd-app -p yd-cli -p yd-mcp
-# dist/yadirust-<версия>-win64.zip: yadirust.exe, yadirust-mcp.exe, yadirust-cli.exe,
+# dist/diskorust-<версия>-win64.zip: diskorust.exe, diskorust-mcp.exe, diskorust-cli.exe,
 # README.md, CHANGELOG.md, LICENSE, docs/mcp-examples.md
 ```
 
@@ -55,17 +55,17 @@ cargo deny check         # ворота: уязвимости, лицензии,
 Workflow запускается на тег `v*` (или вручную через `workflow_dispatch` с полем `tag`) и:
 
 1. проходит те же ворота (fmt, clippy, tests, `cargo deny check`);
-2. собирает `target/release/{yadirust,yadirust-cli,yadirust-mcp}.exe`;
+2. собирает `target/release/{yadirust,diskorust-cli,diskorust-mcp}.exe`;
 3. генерирует CycloneDX SBOM (`cargo cyclonedx`): `sbom-app.cdx.json`, `sbom-cli.cdx.json`,
    `sbom-mcp.cdx.json`;
 4. опционально подписывает exe (см. ниже, если заданы секреты подписи);
-5. упаковывает `yadirust-<версия>-win64.zip` (бинари, README, CHANGELOG, LICENSE,
+5. упаковывает `diskorust-<версия>-win64.zip` (бинари, README, CHANGELOG, LICENSE,
    docs/mcp-examples.md, SBOM) и пишет `SHA256SUMS.txt` (SHA-256 архива и SBOM);
 6. создаёт GitHub artifact attestation (`actions/attest-build-provenance`) для архива
    и `SHA256SUMS.txt` (проверка: `gh attestation verify <файл> -R redgitor/yadirust`);
 7. прикрепляет архив, `SHA256SUMS.txt` и SBOM к GitHub Release (и в artifacts).
 
-В свойствах `yadirust.exe`, `yadirust-cli.exe`, `yadirust-mcp.exe` встроены версия,
+В свойствах `diskorust.exe`, `diskorust-cli.exe`, `diskorust-mcp.exe` встроены версия,
 описание, продукт и автор (`winresource` в `build.rs`).
 
 ### Подпись exe (Authenticode)
@@ -99,10 +99,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\sign-release.ps1
 | `yd-service` | AppService + контрольный HTTP API (loopback) + клиент |
 | `yd-app` | GUI (GPUI, `gpui-kit`) |
 | `yd-mcp` | MCP-сервер stdio (`rmcp`) |
-| `yd-cli` | CLI (бинарь `yadirust-cli.exe`) |
+| `yd-cli` | CLI (бинарь `diskorust-cli.exe`) |
 
 ## Бинари
 
-- `yadirust.exe` — приложение (GUI, владелец store + движка, поднимает loopback API).
-- `yadirust-cli.exe` — CLI через `ControlClient` к запущенному приложению.
-- `yadirust-mcp.exe` — MCP-сервер (stdio) через `ControlClient`; запускается MCP-хостом.
+- `diskorust.exe` — приложение (GUI, владелец store + движка, поднимает loopback API).
+- `diskorust-cli.exe` — CLI через `ControlClient` к запущенному приложению.
+- `diskorust-mcp.exe` — MCP-сервер (stdio) через `ControlClient`; запускается MCP-хостом.

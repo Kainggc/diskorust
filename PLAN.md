@@ -48,9 +48,9 @@ Yadisk-rust/
    ├─ yd-api/       клиент REST API Яндекс.Диска (reqwest): публичные ресурсы, свой диск, upload/download href, mkdir, OAuth device flow. Ошибки API, ретраи, 429/Retry-After.
    ├─ yd-engine/    движок: очередь задач, пул воркеров (16), Range-докачка, .part, верификация хэшей, пауза/возобновление/отмена, рекурсивный обход, verify-only, загрузка на диск, события (broadcast).
    ├─ yd-service/   фасад приложения: AppService (store + engine + runtime), команды/снимки состояния, контрольный HTTP-сервер (loopback + токен), ControlClient, файл обнаружения control.json.
-   ├─ yd-app/       GUI-бинарь `yadirust.exe`: GPUI-окна, вьюхи, подписка на события движка.
-   ├─ yd-mcp/       бинарь `yadirust-mcp.exe`: stdio MCP-сервер (rmcp), инструменты → ControlClient.
-   └─ yd-cli/       (опционально, тонкий) бинарь `yadirust-cli.exe` (был `yd.exe`): команды status/download/verify/upload → ControlClient.
+   ├─ yd-app/       GUI-бинарь `diskorust.exe`: GPUI-окна, вьюхи, подписка на события движка.
+   ├─ yd-mcp/       бинарь `diskorust-mcp.exe`: stdio MCP-сервер (rmcp), инструменты → ControlClient.
+   └─ yd-cli/       (опционально, тонкий) бинарь `diskorust-cli.exe` (был `yd.exe`): команды status/download/verify/upload → ControlClient.
 ```
 
 Зависимости направлены в одну сторону: `yd-core` ← `yd-api` ← `yd-engine` ← `yd-service` ← {`yd-app`, `yd-mcp`, `yd-cli`}. Ядро и движок не знают ни про GPUI, ни про MCP — их можно тестировать и переиспользовать (CLI, будущий демон).
@@ -78,7 +78,7 @@ Yadisk-rust/
 Решения:
 - **Единственный владелец состояния — GUI-процесс.** MCP и CLI ничего не пишут в базу напрямую — только команды через контрольный API. Нет двух движков на одной базе.
 - **MCP-бинарь — тонкий stdio-мост.** MCP-хосты (Hermes, Claude Desktop) запускают сервер как дочерний процесс со stdio, поэтому сервер MCP не может быть «внутри» GUI. Если GUI не запущен — инструмент возвращает понятную ошибку «Приложение не запущено».
-- Порт и токен пишутся при старте GUI в `control.json` рядом с программой (папка с `yadirust.exe`, портативно); файл удаляется при выходе. MCP/CLI читают его.
+- Порт и токен пишутся при старте GUI в `control.json` рядом с программой (папка с `diskorust.exe`, портативно); файл удаляется при выходе. MCP/CLI читают его.
 - Контрольный API — REST-подобный JSON (см. §3.4); версионируется полем `api_version`.
 
 ### 3.3 Движок загрузки (ядро продукта)
@@ -133,7 +133,7 @@ Yadisk-rust/
 
 Конфигурация MCP-хоста:
 ```json
-{"command": "yadirust-mcp.exe"}
+{"command": "diskorust-mcp.exe"}
 ```
 (или абсолютный путь; при необходимости `--control-file <путь>`).
 
@@ -148,7 +148,7 @@ Yadisk-rust/
 
 ### 3.7 Данные и настройки
 
-Рядом с программой (папка с `yadirust.exe`, портативно по умолчанию; переопределяется `YADIRUST_DATA_DIR`):
+Рядом с программой (папка с `diskorust.exe`, портативно по умолчанию; переопределяется `YADIRUST_DATA_DIR`):
 - `state.db` — база redb: таблицы `tasks`, `task_files`, `settings`;
 - `control.json` — порт и токен контрольного API (только пока приложение запущено);
 - `token.bin`/`token` — OAuth-токен (хранить в Windows Credential Manager через `keyring` — предпочтительно; уточнить у автора: keyring или файл в APPDATA);
@@ -175,7 +175,7 @@ write-транзакции. Реализация — `yd-core::store`, покр�
 
 Но **тонкий CLI (одна-две сотни строк) стоит оставить**, потому что:
 1. движок всё равно библиотека — обёртка `clap` над `ControlClient` почти бесплатна;
-2. удобно для диагностики и скриптов: `yadirust-cli task list`, `yadirust-cli verify <id>`, `yadirust-cli download <url> <dir>`;
+2. удобно для диагностики и скриптов: `diskorust-cli task list`, `diskorust-cli verify <id>`, `diskorust-cli download <url> <dir>`;
 3. упрощает проверку движка без окна GPUI.
 
 Итог: полного CLI-«конкурента GUI» не делаем; делаем опциональный `yd-cli` в последнюю очередь. Приоритет: GUI → MCP → CLI.
@@ -228,5 +228,5 @@ write-транзакции. Реализация — `yd-core::store`, покр�
 11. **Облако Mail.ru — только анализ:** `docs/analysis-mailru-cloud.md`; в v1 не входит (решение за автором).
 
 Открыто:
-- ~~Название приложения~~ — решено: **Yadirust** (`yadirust.exe`, MCP `yadirust-mcp.exe`, CLI `yadirust-cli.exe`); иконка — открыто. Данные — портативно рядом с программой (`state.db`, `control.json`, `logs\`); старые данные из `%APPDATA%\YaDiskRust` переносятся автоматически при первом запуске.
+- ~~Название приложения~~ — решено: **Diskorust** (`diskorust.exe`, MCP `diskorust-mcp.exe`, CLI `diskorust-cli.exe`); иконка — открыто. Данные — портативно рядом с программой (`state.db`, `control.json`, `logs\`); старые данные из `%APPDATA%\YaDiskRust` переносятся автоматически при первом запуске.
 - Нужен ли авто-запуск GUI из MCP, если приложение не открыто (решается на этапе 11).

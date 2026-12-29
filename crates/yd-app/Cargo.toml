@@ -6,7 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [[bin]]
-name = "yadirust"
+name = "diskorust"
 path = "src/main.rs"
 
 [dependencies]

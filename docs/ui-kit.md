@@ -1,4 +1,4 @@
-# UI-кит Yadirust
+# UI-кит Diskorust
 
 Справочник по интерфейсу `yd-app` (`crates/yd-app/src/main.rs`, GPUI + gpui-kit 1.1 /
 gpui-component 1.1): палитра, токены темы, готовые приёмы вёрстки. Читать перед любой правкой GUI.
@@ -116,7 +116,7 @@ Theme::update(cx, |theme| {
 
 ```
 root (flex col, size_full, bg window, text sm)
-├─ render_header      h=56, bg panel, border_b — одна панель: логотип+Yadirust,
+├─ render_header      h=56, bg panel, border_b — одна панель: логотип+Diskorust,
 │                     поле ссылки (w 390), «Выбрать папку…» (+ чип пути), «Скачать»,
 │                     растяжка, «Настройки» (подключение — в полоске журнала)
 ├─ [баннер убран — сообщения идут в журнал]
@@ -139,8 +139,8 @@ root (flex col, size_full, bg window, text sm)
 ## 4. Готовые компоненты (рецепты)
 
 ### Шапка (`render_header`) — одна панель
-- Всё в одной строке h=56: логотип (квадрат 28px `bg(pal.accent)` с «Y» `accent_fg` BOLD) +
-  название «Yadirust» (`text_lg` BOLD, без подписи), поле ссылки `div().id("url-wrap").w(px(390.))`
+- Всё в одной строке h=56: логотип `img(icon_image())` 36×36 `rounded(px(9.))` — для светлых тем `assets/logo-black.png` (чёрная плитка, вариант BLACK), для тёмных — `assets/logo-white.png` (белая плитка, вариант WHITE); иконка приложения/окна/`.exe` — `assets/icon.png` / `icon.ico` из чёрной плитки; +
+  название «Diskorust» (`text_lg` BOLD, без подписи), поле ссылки `div().id("url-wrap").w(px(390.))`
   (placeholder короткий: «Публичная ссылка: disk.yandex.ru/d/… или cloud.mail.ru/…»),
   кнопки «Выбрать папку…» и «Скачать» (primary), при выбранной папке — чип `→ путь` с «×»
   (`max_w 220`), растяжка `flex_1()`, ghost-кнопка «Настройки».
@@ -289,5 +289,5 @@ cx.subscribe_in(&url_input, window, |this, _input, ev: &InputEvent, window, cx| 
 5. Проверить все четыре темы: светлая, «Светлая мята», тёмная, «Тёмная неон» (`palette(theme)`, `override_palette`).
 6. Сверять с макетами `sketches/index.html` (C) и `sketches/inputs.html` (вариант 1); новые макеты —
    в `sketches/*.html` и открывать в панели предпросмотра до реализации.
-7. Сборка: `cargo build -p yd-app`; не убивать запущенный GUI без проверки `yadirust-cli status` (активные задачи > 0 —
+7. Сборка: `cargo build -p yd-app`; не убивать запущенный GUI без проверки `diskorust-cli status` (активные задачи > 0 —
    спросить автора); визуально проверяет Автор (скриншоты GUI не снимать).

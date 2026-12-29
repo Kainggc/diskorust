@@ -1,6 +1,6 @@
 //! Контрольный HTTP-сервер на loopback (127.0.0.1) с Bearer-токеном.
 //!
-//! Его поднимает GUI-процесс; `yadirust-mcp` и `yadirust-cli` ходят сюда через
+//! Его поднимает GUI-процесс; `diskorust-mcp` и `diskorust-cli` ходят сюда через
 //! `ControlClient`. Порт и токен — в `control.json` (см. `control.rs`).
 
 use crate::control::{ControlInfo, write_control_info};
