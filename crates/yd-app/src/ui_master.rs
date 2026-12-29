@@ -188,6 +188,12 @@ impl Root {
                 };
                 let toggle = div()
                     .id(SharedString::from(format!("task-toggle-{i}")))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(if resume {
+                        "Продолжить"
+                    } else {
+                        "Пауза"
+                    }))
                     .cursor_pointer()
                     .flex_none()
                     .w(px(30.))

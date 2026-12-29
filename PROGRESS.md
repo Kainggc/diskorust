@@ -1,5 +1,9 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — доступность: gpui-kit 1.2 и имена иконок пауза/продолжить (сессия 8, доп. 106)
+- `crates/yd-app/Cargo.toml`: `gpui-kit 1.1` → **1.2** (`gpui-kit 1.2.0`, `gpui-component 1.2.0`, `gpui-base 1.2.0`, `Cargo.lock`); `cargo check -p yd-app` без ошибок и без правок API (доступность Input/Editor и клавиатура компонентов из 1.2).
+- `ui_master.rs`: круглая кнопка пауза/продолжить получила `.role(Role::Button)` и `.aria_label("Пауза"/"Продолжить")` (доступное имя для screen reader). Спека `ui.md` UI-7 (Приватность), новая UI-12. Проверено: `cargo check -p yd-app` чисто.
+
 ## 29.12.2026 — прокси: системные настройки Windows (сессия 8, доп. 105)
 - `Cargo.toml`: в workspace-зависимости `reqwest` добавлена feature `system-proxy` (`hyper-util/client-proxy-system`) при сохранении `default-features = false` → системный прокси Windows и `HTTP(S)_PROXY`/`NO_PROXY` подхватываются автоматически для всех клиентов (`yd-api` DiskClient/MailRu/проверка подключения/обновления). Проверено `cargo tree -p yd-api -e features` (reqwest `system-proxy` → hyper-util `client-proxy-system`), `cargo check -p yd-api`. Спека `nfr.md` N-27.
 

@@ -13,7 +13,7 @@ path = "src/main.rs"
 yd-core = { workspace = true }
 yd-api = { workspace = true }
 yd-service = { workspace = true }
-gpui-kit = "1.1"
+gpui-kit = "1.2"
 rfd = { workspace = true }
 time = { version = "0.3", features = ["local-offset"] }
 tracing = { workspace = true }
