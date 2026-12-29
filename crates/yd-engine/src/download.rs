@@ -823,6 +823,7 @@ async fn sync_file_before_rename(part: &Path) -> Result<(), String> {
 /// Потоково пишем тело ответа в `.part`, попутно обновляя хэш и счётчики.
 #[allow(clippy::too_many_arguments)]
 async fn stream_body(
+    engine: &Arc<Engine>,
     resp: reqwest::Response,
     part: &Path,
     truncate: bool,
@@ -870,10 +871,17 @@ async fn stream_body(
                         let _ = file.flush().await;
                         return StreamEnd::Skipped;
                     }
+                    let n = bytes.len() as u64;
+                    if !engine.throttle(n, &rt.cancel).await {
+                        if !buf.is_empty() {
+                            let _ = file.write_all(&buf).await;
+                        }
+                        let _ = file.flush().await;
+                        return StreamEnd::Stopped;
+                    }
                     if let Some(h) = hasher.as_mut() {
                         h.update(&bytes);
                     }
-                    let n = bytes.len() as u64;
                     *offset += n;
                     slot.bytes_done.fetch_add(n, Ordering::Relaxed);
                     crate::engine::add_task_bytes(rt, n as i64);
@@ -1124,7 +1132,18 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
                 slot.bytes_done.store(0, Ordering::Relaxed);
                 hasher = algo.map(Hasher::new);
             }
-            match stream_body(resp, &part, truncate, &mut offset, rt, slot, &mut hasher).await {
+            match stream_body(
+                engine,
+                resp,
+                &part,
+                truncate,
+                &mut offset,
+                rt,
+                slot,
+                &mut hasher,
+            )
+            .await
+            {
                 StreamEnd::Stopped => {
                     slot.set_status(FileStatus::Paused);
                     return FileOutcome::Stopped;

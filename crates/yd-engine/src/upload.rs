@@ -344,10 +344,12 @@ fn progress_stream(
     slots: Arc<Vec<FileSlot>>,
     idx: u32,
     rt: Arc<TaskRuntime>,
+    speed: Arc<crate::limits::SpeedLimiter>,
 ) -> impl futures::Stream<Item = std::io::Result<bytes::Bytes>> + Send + 'static {
     futures::stream::unfold(Some((file, vec![0u8; CHUNK_BYTES], remaining)), move |st| {
         let slots = slots.clone();
         let rt = rt.clone();
+        let speed = speed.clone();
         async move {
             let (mut file, mut buf, mut remaining) = st?;
             if remaining == 0 {
@@ -357,6 +359,9 @@ fn progress_stream(
             match file.read(&mut buf[..want]).await {
                 Ok(0) => None,
                 Ok(n) => {
+                    if !speed.throttle(n as u64, &rt.cancel).await {
+                        return None;
+                    }
                     if let Some(slot) = slots.get(idx as usize) {
                         slot.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
                     }
@@ -804,6 +809,7 @@ async fn upload_one(
                     slots.clone(),
                     idx,
                     rt_for_body.clone(),
+                    engine.speed_limiter(),
                 ));
                 match engine
                     .api

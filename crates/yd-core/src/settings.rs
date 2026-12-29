@@ -295,6 +295,9 @@ pub struct AppSettings {
     /// Показывать IP в полоске подключения (правый клик по журналу).
     #[serde(default)]
     pub show_ip: bool,
+    /// Общий лимит скорости скачивания/выгрузки, КБ/с (0 — без ограничения).
+    #[serde(default)]
+    pub speed_limit_kbps: u32,
     /// Размер окна (ширина, px), запоминается автоматически.
     #[serde(default)]
     pub ui_window_width: Option<u32>,
@@ -348,6 +351,7 @@ impl Default for AppSettings {
             notify_sound_error: true,
             notify_sound_file: None,
             show_ip: false,
+            speed_limit_kbps: 0,
             ui_window_width: None,
             ui_window_height: None,
             ui_left_panel_width: None,

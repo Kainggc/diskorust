@@ -105,6 +105,82 @@ impl Drop for TransferPermit<'_> {
     }
 }
 
+/// Глобальный ограничитель скорости (token bucket) для всех передач.
+/// `rate = 0` — без ограничения. Скорость меняется на лету.
+pub(crate) struct SpeedLimiter {
+    state: Mutex<SpeedState>,
+}
+
+struct SpeedState {
+    rate_bps: u64,
+    tokens: f64,
+    last: std::time::Instant,
+}
+
+impl SpeedLimiter {
+    pub(crate) fn new(kbps: u32) -> Self {
+        Self {
+            state: Mutex::new(SpeedState {
+                rate_bps: kbps as u64 * 1024,
+                tokens: 0.0,
+                last: std::time::Instant::now(),
+            }),
+        }
+    }
+
+    pub(crate) fn set_kbps(&self, kbps: u32) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.rate_bps = kbps as u64 * 1024;
+        st.tokens = 0.0;
+        st.last = std::time::Instant::now();
+    }
+
+    /// Пропустить `bytes` байт через общий лимит. `false` — отмена.
+    pub(crate) async fn throttle(&self, mut bytes: u64, cancel: &CancellationToken) -> bool {
+        while bytes > 0 {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            let rate = {
+                let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.rate_bps
+            };
+            if rate == 0 {
+                return true;
+            }
+            let part = bytes.min(rate.max(1));
+            loop {
+                if cancel.is_cancelled() {
+                    return false;
+                }
+                let wait = {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = std::time::Instant::now();
+                    let elapsed = now.duration_since(st.last).as_secs_f64();
+                    st.last = now;
+                    let cap = rate as f64;
+                    st.tokens = (st.tokens + elapsed * rate as f64).min(cap);
+                    if st.tokens >= part as f64 {
+                        st.tokens -= part as f64;
+                        0.0
+                    } else {
+                        ((part as f64 - st.tokens) / rate as f64).min(0.2)
+                    }
+                };
+                if wait <= 0.0 {
+                    break;
+                }
+                tokio::select! {
+                    _ = cancel.cancelled() => return false,
+                    _ = tokio::time::sleep(std::time::Duration::from_secs_f64(wait)) => {}
+                }
+            }
+            bytes -= part;
+        }
+        true
+    }
+}
+
 /// Блокировки по локальному пути: одна асинхронная блокировка на
 /// нормализованный путь (в Windows — без учёта регистра). В таблице хранятся
 /// слабые ссылки, поэтому память не растёт на миллионах файлов.
@@ -142,4 +218,32 @@ fn normalize_key(path: &Path) -> String {
     let abs: PathBuf = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let s = abs.to_string_lossy().replace('/', "\\");
     if cfg!(windows) { s.to_lowercase() } else { s }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[tokio::test]
+    async fn speed_limiter_throttles_and_cancels() {
+        let cancel = CancellationToken::new();
+        let limiter = SpeedLimiter::new(64); // 64 КБ/с
+        let started = Instant::now();
+        assert!(limiter.throttle(16 * 1024, &cancel).await);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= std::time::Duration::from_millis(150),
+            "16 КБ при 64 КБ/с должны ждать ~250 мс, прошло {elapsed:?}"
+        );
+        cancel.cancel();
+        assert!(!limiter.throttle(1024, &cancel).await);
+        // 0 — без ограничения (даже отменённая проверка не важна: пропускает сразу)
+        let limiter = SpeedLimiter::new(0);
+        assert!(
+            limiter
+                .throttle(10_000_000, &CancellationToken::new())
+                .await
+        );
+    }
 }

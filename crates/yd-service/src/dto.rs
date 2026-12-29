@@ -143,6 +143,9 @@ pub struct SettingsPatch {
     /// Показывать IP в полоске подключения.
     #[serde(default)]
     pub show_ip: Option<bool>,
+    /// Общий лимит скорости, КБ/с (0 — без ограничения).
+    #[serde(default)]
+    pub speed_limit_kbps: Option<u32>,
     /// Запоминаемая ширина/высота окна и размеры панелей (px).
     #[serde(default)]
     pub ui_window_width: Option<u32>,

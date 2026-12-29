@@ -12,7 +12,7 @@
 
 use crate::download;
 use crate::events::EngineEvent;
-use crate::limits::{PathLocks, TransferLimiter, TransferPermit};
+use crate::limits::{PathLocks, SpeedLimiter, TransferLimiter, TransferPermit};
 use crate::upload;
 use crate::verify;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -71,6 +71,8 @@ pub struct EngineConfig {
     /// Размер чанка докачки при выгрузке (файлы больше — режутся на части
     /// с `Content-Range`); по умолчанию 16 МиБ.
     pub upload_chunk_bytes: u64,
+    /// Общий лимит скорости скачивания/выгрузки, КБ/с (0 — без ограничения).
+    pub speed_limit_kbps: u32,
 }
 
 impl Default for EngineConfig {
@@ -83,6 +85,7 @@ impl Default for EngineConfig {
             retry_base_delay: Duration::from_millis(1500),
             retry_max_delay: Duration::from_secs(30),
             upload_chunk_bytes: 16 * 1024 * 1024,
+            speed_limit_kbps: 0,
         }
     }
 }
@@ -93,6 +96,7 @@ impl From<&yd_core::AppSettings> for EngineConfig {
             concurrency: s.concurrency.max(1),
             verify_after_download: s.verify_after_download,
             keep_part_on_cancel: s.keep_part_on_cancel,
+            speed_limit_kbps: s.speed_limit_kbps,
             ..Self::default()
         }
     }
@@ -484,6 +488,8 @@ pub struct Engine {
     default_concurrency: std::sync::atomic::AtomicUsize,
     /// Глобальный лимит одновременных передач файлов (общий для всех задач).
     transfer: TransferLimiter,
+    /// Глобальный ограничитель скорости (общий для всех передач).
+    speed: Arc<SpeedLimiter>,
     /// Блокировки локальных путей (две задачи не пишут один файл/`.part`).
     path_locks: PathLocks,
     /// Очередь активных задач: не больше `MAX_ACTIVE_TASKS` одновременно.
@@ -513,11 +519,13 @@ impl Engine {
     ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let limit = config.concurrency.max(1);
+        let speed_limit_kbps = config.speed_limit_kbps;
         let default_concurrency = std::sync::atomic::AtomicUsize::new(limit);
         Self {
             config,
             default_concurrency,
             transfer: TransferLimiter::new(limit),
+            speed: Arc::new(SpeedLimiter::new(speed_limit_kbps)),
             path_locks: PathLocks::new(),
             task_slots: Arc::new(Semaphore::new(MAX_ACTIVE_TASKS)),
             store,
@@ -546,6 +554,21 @@ impl Engine {
         self.default_concurrency
             .store(n, std::sync::atomic::Ordering::Relaxed);
         self.transfer.set_limit(n);
+    }
+
+    /// Задать общий лимит скорости скачивания/выгрузки, КБ/с (0 — без лимита).
+    pub fn set_speed_limit_kbps(&self, kbps: u32) {
+        self.speed.set_kbps(kbps);
+    }
+
+    /// Подождать, пока глобальный лимит скорости пропустит `bytes` байт.
+    /// `false` — задача отменена/поставлена на паузу.
+    pub(crate) async fn throttle(&self, bytes: u64, cancel: &CancellationToken) -> bool {
+        self.speed.throttle(bytes, cancel).await
+    }
+
+    pub(crate) fn speed_limiter(&self) -> Arc<SpeedLimiter> {
+        self.speed.clone()
     }
 
     /// Взять разрешение на передачу файла (общий лимит для всех задач).

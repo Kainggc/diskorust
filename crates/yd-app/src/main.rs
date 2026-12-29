@@ -120,6 +120,10 @@ struct Root {
     files_fmt: ByteFormat,
     /// Показывать ли IP в плашке «Подключение к ЯД» (ПКМ → «Показать IP»).
     show_ip: Rc<Cell<bool>>,
+    /// Общий лимит скорости, КБ/с (0 — без ограничения).
+    speed_limit_setting: u32,
+    /// Поле «Лимит скорости» в настройках.
+    speed_input: Entity<InputState>,
     /// Высота развёрнутого журнала, px (запоминается между запусками).
     log_height: f32,
     /// Активное перетаскивание верхней границы журнала: (мышь Y, высота на старте).
@@ -274,6 +278,7 @@ impl Root {
         let mcp_allow_write_setting = settings.mcp_allow_write;
         let mcp_allowed_paths_setting = settings.mcp_allowed_paths.clone();
         let show_ip_initial = settings.show_ip;
+        let speed_limit_setting = settings.speed_limit_kbps;
         let log_height = settings.ui_log_height.unwrap_or(150).clamp(80, 600) as f32;
         let left_panel_width = settings.ui_left_panel_width.unwrap_or(360).clamp(240, 680) as f32;
         let window_size_saved = (
@@ -309,6 +314,24 @@ impl Root {
                 .placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
         });
         let conc_input = cx.new(|cx| InputState::new(window, cx).placeholder("от 1 до 128"));
+        let speed_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("0 — без ограничения"));
+        let speed_initial = if speed_limit_setting == 0 {
+            "0".to_string()
+        } else {
+            speed_limit_setting.to_string()
+        };
+        speed_input.update(cx, |st, cx| st.set_value(speed_initial, window, cx));
+        cx.subscribe_in(
+            &speed_input,
+            window,
+            |this, _input, ev: &InputEvent, _w, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.apply_speed_limit(cx);
+                }
+            },
+        )
+        .detach();
         let auto_min_input = cx.new(|cx| InputState::new(window, cx).placeholder("1–1440"));
         auto_min_input.update(cx, |st, cx| st.set_value("15", window, cx));
         cx.subscribe_in(
@@ -395,6 +418,8 @@ impl Root {
             total_fmt,
             files_fmt,
             show_ip: Rc::new(Cell::new(show_ip_initial)),
+            speed_limit_setting,
+            speed_input,
             log_height,
             log_drag: None,
             pending_window_size: None,
@@ -688,6 +713,7 @@ impl Root {
         self.show_ip.set(st.show_ip);
         self.privacy_mode = st.privacy_mode;
         self.concurrency_setting = st.concurrency;
+        self.speed_limit_setting = st.speed_limit_kbps;
         let saved_w = st.ui_window_width.unwrap_or(0);
         let saved_h = st.ui_window_height.unwrap_or(0);
         if self.window_size_saved == (0, 0) {

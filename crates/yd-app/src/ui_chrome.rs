@@ -200,7 +200,6 @@ impl Root {
                     .rounded(px(8.))
                     .text_xs()
                     .text_color(pal.muted)
-                    .max_w(px(520.))
                     .truncate()
                     .hover(|s| s.text_color(pal.text))
                     .child(conn_text)

@@ -371,6 +371,14 @@ impl AppService {
         if let Some(v) = patch.show_ip {
             cur.show_ip = v;
         }
+        if let Some(v) = patch.speed_limit_kbps {
+            if v > 1_000_000 {
+                return Err(CoreError::InvalidInput(
+                    "лимит скорости должен быть не больше 1 000 000 КБ/с".into(),
+                ));
+            }
+            cur.speed_limit_kbps = v;
+        }
         if let Some(v) = patch.ui_window_width {
             cur.ui_window_width = Some(v.clamp(640, 10000));
         }
@@ -430,6 +438,7 @@ impl AppService {
         self.store.set_setting(SETTINGS_KEY, &json)?;
         // Число одновременных загрузок меняется на лету (новые/возобновлённые задачи).
         self.engine.set_concurrency(cur.concurrency);
+        self.engine.set_speed_limit_kbps(cur.speed_limit_kbps);
         let snapshot = cur.clone();
         drop(cur);
         tracing::info!("настройки обновлены");
@@ -1437,6 +1446,31 @@ mod tests {
         let svc2 = AppService::new(paths).unwrap();
         assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Mint);
         assert_eq!(svc2.settings().theme.label(), "светлая мята");
+    }
+
+    #[test]
+    fn speed_limit_persists_and_validates() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::new(paths.clone()).unwrap();
+        assert_eq!(svc.settings().speed_limit_kbps, 0);
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                speed_limit_kbps: Some(2048),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(resp.settings.speed_limit_kbps, 2048);
+        drop(svc);
+        let svc2 = AppService::new(paths).unwrap();
+        assert_eq!(svc2.settings().speed_limit_kbps, 2048);
+        let err = svc2
+            .update_settings(&SettingsPatch {
+                speed_limit_kbps: Some(2_000_000),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
     }
 
     #[test]

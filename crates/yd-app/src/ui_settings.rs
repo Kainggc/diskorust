@@ -533,6 +533,40 @@ impl Root {
         cx.notify();
     }
 
+    /// Применить общий лимит скорости из поля настроек (кнопка и Enter).
+    pub(crate) fn apply_speed_limit(&mut self, cx: &mut Context<Self>) {
+        let raw = self.speed_input.read(cx).value().trim().to_string();
+        let n = match raw.parse::<u32>() {
+            Ok(n) => n,
+            Err(_) => {
+                self.push_log("Лимит скорости: впишите целое число КБ/с (0 — без ограничения).");
+                cx.notify();
+                return;
+            }
+        };
+        if n > 1_000_000 {
+            self.push_log("Лимит скорости: не больше 1 000 000 КБ/с.");
+            cx.notify();
+            return;
+        }
+        self.speed_limit_setting = n;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                speed_limit_kbps: Some(n),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) if n == 0 => "Лимит скорости: без ограничения.".to_string(),
+                Ok(_) => format!("Лимит скорости: {n} КБ/с (общий для всех передач)."),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     /// Применить число одновременных загрузок из поля настроек (кнопка и Enter).
     pub(crate) fn apply_concurrency(&mut self, cx: &mut Context<Self>) {
         let raw = self.conc_input.read(cx).value().trim().to_string();
@@ -832,6 +866,65 @@ impl Root {
                                     } else {
                                         div().into_any_element()
                                     }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Ограничение скорости"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(96.))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|_, _: &MouseDownEvent, _w, cx| {
+                                                    cx.stop_propagation()
+                                                }),
+                                            )
+                                            .child(Input::new(&self.speed_input)),
+                                    )
+                                    .child(
+                                        Button::new("settings-save-speed")
+                                            .label("Сохранить")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.apply_speed_limit(cx)
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(if self.speed_limit_setting == 0 {
+                                                "сейчас: без ограничения".to_string()
+                                            } else {
+                                                format!(
+                                                    "сейчас: {} КБ/с",
+                                                    self.speed_limit_setting
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Общий лимит на скачивание и выгрузку, КБ/с (0 — без ограничения). Действует сразу на все передачи."),
                             ),
                     )
                     .child(

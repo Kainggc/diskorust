@@ -157,6 +157,9 @@ enum Cmd {
         /// Звук при ошибке задачи: on или off.
         #[arg(long, value_parser = ["on", "off"])]
         notify_sound_error: Option<String>,
+        /// Общий лимит скорости, КБ/с (0 — без ограничения).
+        #[arg(long)]
+        speed_limit_kbps: Option<u32>,
         /// Свой WAV-файл для звука уведомлений (абсолютный путь).
         #[arg(long, value_name = "WAV")]
         notify_sound_file: Option<PathBuf>,
@@ -497,6 +500,7 @@ async fn main() -> Result<()> {
             notify_sound_file,
             clear_notify_sound_file,
             privacy_mode,
+            speed_limit_kbps,
         } => {
             if default_dest.is_none()
                 && concurrency.is_none()
@@ -516,6 +520,7 @@ async fn main() -> Result<()> {
                 && notify_sound.is_none()
                 && notify_sound_complete.is_none()
                 && notify_sound_error.is_none()
+                && speed_limit_kbps.is_none()
                 && notify_sound_file.is_none()
                 && !clear_notify_sound_file
                 && privacy_mode.is_none()
@@ -629,6 +634,14 @@ async fn main() -> Result<()> {
                         "нет"
                     }
                 );
+                println!(
+                    "лимит скорости: {}",
+                    if s.settings.speed_limit_kbps == 0 {
+                        "без ограничения".to_string()
+                    } else {
+                        format!("{} КБ/с", s.settings.speed_limit_kbps)
+                    }
+                );
                 match &s.settings.notify_sound_file {
                     Some(p) => println!("свой звук уведомлений: {}", p.display()),
                     None => println!("свой звук уведомлений: системный"),
@@ -708,6 +721,7 @@ async fn main() -> Result<()> {
                         notify_sound_error: notify_sound_error.as_deref().map(|v| v == "on"),
                         notify_sound_file: notify_sound_file_patch,
                         privacy_mode: privacy_mode.as_deref().map(|v| v == "on"),
+                        speed_limit_kbps,
                         ..Default::default()
                     })
                     .await?;
