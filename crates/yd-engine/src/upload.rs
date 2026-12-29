@@ -65,6 +65,66 @@ pub(crate) enum FolderOutcome {
     Failed(String),
 }
 
+/// По-русски объяснить частые ошибки выгрузки, которые Яндекс отдаёт сырым
+/// JSON (413 размер по тарифу, 423 месячный лимит загрузки, 507 место).
+pub(crate) fn explain_upload_error(e: &ApiError) -> String {
+    let raw = e.to_string();
+    match e {
+        ApiError::Api { status: 413, .. } => format!(
+            "файл больше допустимого размера для вашего тарифа Яндекс.Диска (HTTP 413): {raw}"
+        ),
+        ApiError::Api {
+            status: 423, code, ..
+        } => {
+            if code.eq_ignore_ascii_case("UPLOAD_TRAFFIC_LIMIT_EXCEEDED") {
+                "исчерпан месячный лимит загрузки на Яндекс.Диск (UPLOAD_TRAFFIC_LIMIT_EXCEEDED, HTTP 423) — попробуйте в следующем месяце или смените тариф".to_string()
+            } else {
+                format!("загрузка на Яндекс.Диск заблокирована (HTTP 423): {raw}")
+            }
+        }
+        ApiError::Api { status: 507, .. } => {
+            "на Яндекс.Диске недостаточно места (HTTP 507): освободите место или смените тариф"
+                .to_string()
+        }
+        ApiError::Api { status, .. } if matches!(*status, 401 | 403) => format!(
+            "Яндекс.Диск не принял токен или запретил доступ (HTTP {status}): проверьте, что аккаунт подключён — {raw}"
+        ),
+        _ => raw,
+    }
+}
+
+fn fmt_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} Б")
+    } else {
+        format!("{v:.1} {}", UNITS[i])
+    }
+}
+
+/// Предупреждение до старта выгрузки, если суммарный объём файлов больше
+/// свободного места на Диске (`None` — места достаточно/неизвестно).
+pub(crate) fn insufficient_space_message(required: u64, total: u64, used: u64) -> Option<String> {
+    let free = total.saturating_sub(used);
+    if required > free {
+        Some(format!(
+            "недостаточно места на Яндекс.Диске: для выгрузки нужно {}, свободно {} (занято {} из {})",
+            fmt_bytes(required),
+            fmt_bytes(free),
+            fmt_bytes(used),
+            fmt_bytes(total)
+        ))
+    } else {
+        None
+    }
+}
+
 /// Создать папку на Диске с ретраями (409 уже существует — ок, как в
 /// `DiskClient::create_folder`). Возвращает `Stopped` при паузе/отмене.
 async fn create_folder_with_retry(
@@ -83,7 +143,10 @@ async fn create_folder_with_retry(
             Ok(()) => return FolderOutcome::Ok,
             Err(e) => {
                 if !e.is_retryable() || failures + 1 >= max_attempts {
-                    return FolderOutcome::Failed(format!("папка {dir}: {e}"));
+                    return FolderOutcome::Failed(format!(
+                        "папка {dir}: {}",
+                        explain_upload_error(&e)
+                    ));
                 }
                 failures += 1;
                 if sleep_cancel(rt, failure_delay(&e, cfg, failures)).await {
@@ -419,7 +482,10 @@ async fn fetch_upload_href(
                     return HrefOutcome::Skipped;
                 }
                 if !e.is_retryable() || failures + 1 >= max_attempts {
-                    return HrefOutcome::Failed(format!("ссылка на загрузку: {e}"));
+                    return HrefOutcome::Failed(format!(
+                        "ссылка на загрузку: {}",
+                        explain_upload_error(&e)
+                    ));
                 }
                 failures += 1;
                 if sleep_cancel(rt, failure_delay(&e, cfg, failures)).await {
@@ -492,13 +558,21 @@ async fn verify_uploaded(
             }
             Err(e) if e.is_retryable() => {
                 if attempt >= max_attempts {
-                    return VerifyOutcome::Failed(format!("проверка на Диске: {e}"));
+                    return VerifyOutcome::Failed(format!(
+                        "проверка на Диске: {}",
+                        explain_upload_error(&e)
+                    ));
                 }
                 if sleep_cancel(rt, failure_delay(&e, cfg, attempt)).await {
                     return VerifyOutcome::Stopped;
                 }
             }
-            Err(e) => return VerifyOutcome::Failed(format!("проверка на Диске: {e}")),
+            Err(e) => {
+                return VerifyOutcome::Failed(format!(
+                    "проверка на Диске: {}",
+                    explain_upload_error(&e)
+                ));
+            }
         }
     }
 }
@@ -788,15 +862,52 @@ async fn upload_one(
                 if e.is_retryable() {
                     chunk_failures += 1;
                     if chunk_failures >= max_attempts {
-                        return UploadOutcome::Failed(format!("загрузка: {e}"));
+                        return UploadOutcome::Failed(format!(
+                            "загрузка: {}",
+                            explain_upload_error(&e)
+                        ));
                     }
                     if sleep_cancel(rt, failure_delay(&e, cfg, chunk_failures)).await {
                         return UploadOutcome::Stopped;
                     }
                     continue 'upload;
                 }
-                return UploadOutcome::Failed(format!("загрузка: {e}"));
+                return UploadOutcome::Failed(format!("загрузка: {}", explain_upload_error(&e)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_error_messages_are_russian() {
+        let mk = |status: u16, code: &str| ApiError::Api {
+            status,
+            code: code.into(),
+            message: "raw API text".into(),
+            retry_after: None,
+        };
+        assert!(explain_upload_error(&mk(413, "FileTooLarge")).contains("тариф"));
+        let quota = explain_upload_error(&mk(423, "UPLOAD_TRAFFIC_LIMIT_EXCEEDED"));
+        assert!(quota.contains("месячный лимит загрузки"), "{quota}");
+        assert!(quota.contains("UPLOAD_TRAFFIC_LIMIT_EXCEEDED"));
+        assert!(explain_upload_error(&mk(507, "DiskFull")).contains("недостаточно места"));
+        assert!(explain_upload_error(&mk(401, "Unauthorized")).contains("токен"));
+        assert_eq!(
+            explain_upload_error(&mk(500, "Internal")),
+            "API Яндекс.Диска: 500 Internal — raw API text"
+        );
+    }
+
+    #[test]
+    fn space_check_warns_before_upload() {
+        assert!(insufficient_space_message(100, 1000, 100).is_none());
+        let msg = insufficient_space_message(1000, 1000, 950).expect("предупреждение");
+        assert!(msg.contains("недостаточно места"), "{msg}");
+        assert!(msg.contains("свободно"), "{msg}");
+        assert!(insufficient_space_message(1000, 1000, 0).is_none());
     }
 }

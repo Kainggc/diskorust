@@ -48,6 +48,10 @@ struct Mock {
     folder_delay_ms: u64,
     folder_inflight: u32,
     max_parallel_folders: u32,
+    /// Свободное место в ответе `GET /v1/disk` (total, used); по умолчанию много.
+    disk_space: Option<(u64, u64)>,
+    /// Постоянная ошибка выдачи upload-ссылки: (статус, error, description, раз).
+    href_fail: Option<(u16, String, String, u32)>,
 }
 
 #[derive(Clone)]
@@ -60,6 +64,18 @@ async fn h_href(State(st): State<St>, Query(q): Query<HashMap<String, String>>) 
     let path = q.get("path").cloned().unwrap_or_default();
     let overwrite = q.get("overwrite").map(|v| v == "true").unwrap_or(false);
     let mut m = st.mock.lock().unwrap();
+    if let Some((status, code, desc, times)) = &mut m.href_fail
+        && *times > 0
+    {
+        *times -= 1;
+        let (s, c, d) = (*status, code.clone(), desc.clone());
+        let status = StatusCode::from_u16(s).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        return (
+            status,
+            axum::Json(serde_json::json!({"error": c, "description": d})),
+        )
+            .into_response();
+    }
     if m.fail_hrefs > 0 {
         m.fail_hrefs -= 1;
         return (
@@ -286,6 +302,16 @@ async fn h_meta(State(st): State<St>, Query(q): Query<HashMap<String, String>>) 
     axum::Json(serde_json::json!({"size": data.len(), "md5": md5})).into_response()
 }
 
+async fn h_disk(State(st): State<St>) -> Response {
+    let (total, used) = st
+        .mock
+        .lock()
+        .unwrap()
+        .disk_space
+        .unwrap_or((1_000_000_000_000_000, 0));
+    axum::Json(serde_json::json!({"total_space": total, "used_space": used})).into_response()
+}
+
 fn mock_server() -> (Arc<Mutex<Mock>>, String) {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -303,6 +329,7 @@ fn mock_server() -> (Arc<Mutex<Mock>>, String) {
             tx.send((st.mock.clone(), base)).ok();
             let app = Router::new()
                 .route("/v1/disk/resources/upload", get(h_href))
+                .route("/v1/disk", get(h_disk))
                 .route("/v1/disk/resources", put(h_folder).get(h_meta))
                 .route("/target", put(h_put))
                 .with_state(st);
@@ -941,4 +968,68 @@ async fn folders_are_created_once_and_in_parallel() {
         "папки создавались последовательно (max={})",
         m.max_parallel_folders
     );
+}
+
+#[tokio::test]
+async fn upload_fails_early_when_disk_has_not_enough_space() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("big.bin");
+    std::fs::write(&f, vec![7u8; 2000]).unwrap();
+    let (mock, base) = mock_server();
+    mock.lock().unwrap().disk_space = Some((1000, 950));
+    let engine = engine_for(dir.path(), &base, Some("tok"));
+    let id = engine
+        .create_upload_task(vec![f.clone()], "/backups", TaskOptions::default())
+        .unwrap();
+    engine
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(10)).await,
+        TaskStatus::Failed
+    );
+    let t = engine.snapshot_task(&id).unwrap().unwrap();
+    let err = t.error.unwrap_or_default();
+    assert!(err.contains("недостаточно места на Яндекс.Диске"), "{err}");
+    assert!(err.contains("свободно"), "{err}");
+    let m = mock.lock().unwrap();
+    assert_eq!(m.href_calls, 0);
+    assert_eq!(m.folder_calls, 0);
+    assert!(m.files.is_empty());
+}
+
+#[tokio::test]
+async fn upload_423_traffic_limit_is_explained_in_russian() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("a.bin");
+    std::fs::write(&f, b"data").unwrap();
+    let (mock, base) = mock_server();
+    mock.lock().unwrap().href_fail = Some((
+        423,
+        "UPLOAD_TRAFFIC_LIMIT_EXCEEDED".into(),
+        "monthly upload traffic limit exceeded".into(),
+        100,
+    ));
+    let engine = engine_for(dir.path(), &base, Some("tok"));
+    let id = engine
+        .create_upload_task(vec![f], "/backups", TaskOptions::default())
+        .unwrap();
+    engine
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(10)).await,
+        TaskStatus::Failed
+    );
+    let files = engine.snapshot_files(&id).unwrap();
+    assert_eq!(files.len(), 1);
+    let err = files[0].error.clone().unwrap_or_default();
+    assert!(err.contains("месячный лимит загрузки"), "{err}");
+    assert!(err.contains("UPLOAD_TRAFFIC_LIMIT_EXCEEDED"), "{err}");
 }

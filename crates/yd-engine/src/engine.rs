@@ -1696,6 +1696,29 @@ impl Engine {
             if scan.files.is_empty() && scan.dirs.is_empty() {
                 return RunOutcome::Failed("нечего выгружать: файлов не найдено".into());
             }
+            // Проверка свободного места до старта: суммарный объём файлов
+            // против свободного места на Диске (ответ 507 не придётся ждать).
+            let required: u64 = scan.files.iter().map(|f| f.size).sum();
+            match self.api.disk_info().await {
+                Ok(info) => {
+                    if let Some(msg) = upload::insufficient_space_message(
+                        required,
+                        info.total_space,
+                        info.used_space,
+                    ) {
+                        return RunOutcome::Failed(msg);
+                    }
+                }
+                Err(e) if matches!(e.status(), Some(401) | Some(403)) => {
+                    return RunOutcome::Failed(format!(
+                        "проверка аккаунта: {}",
+                        upload::explain_upload_error(&e)
+                    ));
+                }
+                Err(e) => {
+                    tracing::warn!("не удалось проверить свободное место на Диске: {e}");
+                }
+            }
 
             let task_id = rt.task_id().to_string();
             let entries: Vec<FileEntry> = scan
