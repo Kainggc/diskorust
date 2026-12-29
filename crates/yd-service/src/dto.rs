@@ -125,7 +125,13 @@ pub struct SettingsPatch {
     /// Дополнительные локальные папки, разрешённые MCP (полный список).
     #[serde(default)]
     pub mcp_allowed_paths: Option<Vec<PathBuf>>,
-    /// Звуковое уведомление при завершении задачи или ошибке.
+    /// Звуковое уведомление при успешном завершении задачи.
+    #[serde(default)]
+    pub notify_sound_complete: Option<bool>,
+    /// Звуковое уведомление при ошибке задачи.
+    #[serde(default)]
+    pub notify_sound_error: Option<bool>,
+    /// Совместимость: старый общий флаг звука (включает/выключает оба).
     #[serde(default)]
     pub notify_sound: Option<bool>,
     /// Свой WAV-файл для звукового уведомления; пустой путь — системный звук.

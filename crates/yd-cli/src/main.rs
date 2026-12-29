@@ -148,9 +148,15 @@ enum Cmd {
         /// Очистить список разрешённых MCP папок.
         #[arg(long)]
         clear_mcp_paths: bool,
-        /// Звук при завершении задачи или ошибке: on или off.
+        /// Звук при завершении задачи или ошибке (оба сразу): on или off.
         #[arg(long, value_parser = ["on", "off"])]
         notify_sound: Option<String>,
+        /// Звук при успешном завершении задачи: on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        notify_sound_complete: Option<String>,
+        /// Звук при ошибке задачи: on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        notify_sound_error: Option<String>,
         /// Свой WAV-файл для звука уведомлений (абсолютный путь).
         #[arg(long, value_name = "WAV")]
         notify_sound_file: Option<PathBuf>,
@@ -486,6 +492,8 @@ async fn main() -> Result<()> {
             mcp_allow_paths,
             clear_mcp_paths,
             notify_sound,
+            notify_sound_complete,
+            notify_sound_error,
             notify_sound_file,
             clear_notify_sound_file,
             privacy_mode,
@@ -506,6 +514,8 @@ async fn main() -> Result<()> {
                 && mcp_allow_paths.is_empty()
                 && !clear_mcp_paths
                 && notify_sound.is_none()
+                && notify_sound_complete.is_none()
+                && notify_sound_error.is_none()
                 && notify_sound_file.is_none()
                 && !clear_notify_sound_file
                 && privacy_mode.is_none()
@@ -607,8 +617,13 @@ async fn main() -> Result<()> {
                     }
                 }
                 println!(
-                    "звук при завершении задачи или ошибке: {}",
-                    if s.settings.notify_sound {
+                    "звук при завершении задачи: {}   при ошибке: {}",
+                    if s.settings.notify_sound_complete {
+                        "да"
+                    } else {
+                        "нет"
+                    },
+                    if s.settings.notify_sound_error {
                         "да"
                     } else {
                         "нет"
@@ -689,6 +704,8 @@ async fn main() -> Result<()> {
                         mcp_allow_write: mcp_allow_write.as_deref().map(|v| v == "on"),
                         mcp_allowed_paths,
                         notify_sound: notify_sound.as_deref().map(|v| v == "on"),
+                        notify_sound_complete: notify_sound_complete.as_deref().map(|v| v == "on"),
+                        notify_sound_error: notify_sound_error.as_deref().map(|v| v == "on"),
                         notify_sound_file: notify_sound_file_patch,
                         privacy_mode: privacy_mode.as_deref().map(|v| v == "on"),
                         ..Default::default()

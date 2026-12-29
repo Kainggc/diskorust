@@ -356,7 +356,14 @@ impl AppService {
             cur.mcp_allow_write = v;
         }
         if let Some(v) = patch.notify_sound {
-            cur.notify_sound = v;
+            cur.notify_sound_complete = v;
+            cur.notify_sound_error = v;
+        }
+        if let Some(v) = patch.notify_sound_complete {
+            cur.notify_sound_complete = v;
+        }
+        if let Some(v) = patch.notify_sound_error {
+            cur.notify_sound_error = v;
         }
         if let Some(v) = notify_file_setting {
             cur.notify_sound_file = v;
@@ -1474,19 +1481,23 @@ mod tests {
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
         let svc = AppService::new(paths.clone()).unwrap();
         let s = svc.settings();
-        assert!(s.notify_sound, "звук уведомлений включён по умолчанию");
+        assert!(
+            s.notify_sound_complete,
+            "звук завершения включён по умолчанию"
+        );
+        assert!(s.notify_sound_error, "звук ошибки включён по умолчанию");
         assert!(s.notify_sound_file.is_none());
 
         // Ошибка в файле звука не должна менять остальные поля из того же патча.
         let err = svc
             .update_settings(&SettingsPatch {
-                notify_sound: Some(false),
+                notify_sound_complete: Some(false),
                 notify_sound_file: Some(PathBuf::from("relative\\sound.wav")),
                 ..Default::default()
             })
             .unwrap_err();
         assert!(matches!(err, CoreError::InvalidInput(_)));
-        assert!(svc.settings().notify_sound);
+        assert!(svc.settings().notify_sound_complete);
 
         let txt = dir.path().join("sound.txt");
         std::fs::write(&txt, b"not audio").unwrap();
@@ -1520,12 +1531,14 @@ mod tests {
         std::fs::write(&wav, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
         let resp = svc
             .update_settings(&SettingsPatch {
-                notify_sound: Some(false),
+                notify_sound_complete: Some(false),
+                notify_sound_error: Some(true),
                 notify_sound_file: Some(wav.clone()),
                 ..Default::default()
             })
             .unwrap();
-        assert!(!resp.settings.notify_sound);
+        assert!(!resp.settings.notify_sound_complete);
+        assert!(resp.settings.notify_sound_error);
         assert_eq!(
             resp.settings.notify_sound_file.as_deref(),
             Some(wav.as_path())
@@ -1533,7 +1546,8 @@ mod tests {
 
         drop(svc);
         let svc2 = AppService::new(paths).unwrap();
-        assert!(!svc2.settings().notify_sound);
+        assert!(!svc2.settings().notify_sound_complete);
+        assert!(svc2.settings().notify_sound_error);
         assert_eq!(
             svc2.settings().notify_sound_file.as_deref(),
             Some(wav.as_path())

@@ -75,8 +75,10 @@ struct Root {
     verify_setting: bool,
     /// Настройка «перезаписывать существующие файлы при выгрузке» (из AppSettings).
     overwrite_uploads_setting: bool,
-    /// Звуковое уведомление при завершении задачи или ошибке.
-    notify_sound_setting: bool,
+    /// Звук при успешном завершении задачи.
+    notify_sound_complete_setting: bool,
+    /// Звук при ошибке задачи.
+    notify_sound_error_setting: bool,
     /// Свой WAV-файл уведомления (None — системный звук).
     notify_sound_file_setting: Option<PathBuf>,
     /// Статусы задач в прошлом снимке — для звука при завершении/ошибке.
@@ -258,7 +260,8 @@ impl Root {
         let default_dir = settings.default_download_dir();
         let verify_setting = settings.verify_after_download;
         let overwrite_uploads_setting = settings.overwrite_uploads;
-        let notify_sound_setting = settings.notify_sound;
+        let notify_sound_complete_setting = settings.notify_sound_complete;
+        let notify_sound_error_setting = settings.notify_sound_error;
         let notify_sound_file_setting = settings.notify_sound_file.clone();
         let netcheck_geo_setting = settings.netcheck_external_geo;
         let privacy_mode = settings.privacy_mode;
@@ -366,7 +369,8 @@ impl Root {
             dest_choice: None,
             verify_setting,
             overwrite_uploads_setting,
-            notify_sound_setting,
+            notify_sound_complete_setting,
+            notify_sound_error_setting,
             notify_sound_file_setting,
             task_status_seen: HashMap::new(),
             netcheck_geo_setting,
@@ -677,7 +681,8 @@ impl Root {
         self.files_fmt = st.files_format;
         self.verify_setting = st.verify_after_download;
         self.overwrite_uploads_setting = st.overwrite_uploads;
-        self.notify_sound_setting = st.notify_sound;
+        self.notify_sound_complete_setting = st.notify_sound_complete;
+        self.notify_sound_error_setting = st.notify_sound_error;
         self.notify_sound_file_setting = st.notify_sound_file.clone();
         self.netcheck_geo_setting = st.netcheck_external_geo;
         self.show_ip.set(st.show_ip);
@@ -695,11 +700,10 @@ impl Root {
         self.mcp_enabled_setting = st.mcp_enabled;
         self.mcp_allow_write_setting = st.mcp_allow_write;
         self.mcp_allowed_paths_setting = st.mcp_allowed_paths.clone();
-        if (finished_ok || finished_err) && self.notify_sound_setting {
-            crate::sound::play_notification(
-                finished_err,
-                self.notify_sound_file_setting.as_deref(),
-            );
+        let play_error = finished_err && self.notify_sound_error_setting;
+        let play_complete = finished_ok && self.notify_sound_complete_setting && !play_error;
+        if play_error || play_complete {
+            crate::sound::play_notification(play_error, self.notify_sound_file_setting.as_deref());
         }
         // Результат фоновой проверки обновлений.
         let ures = self.update_slot.lock().unwrap().take();

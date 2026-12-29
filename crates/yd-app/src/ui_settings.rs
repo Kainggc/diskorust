@@ -140,19 +140,49 @@ impl Root {
         cx.notify();
     }
 
-    /// Переключить звуковое уведомление о завершении задачи или ошибке.
-    pub(crate) fn on_toggle_notify_sound(&mut self, checked: bool, cx: &mut Context<Self>) {
-        self.notify_sound_setting = checked;
+    /// Переключить звук при успешном завершении задачи.
+    pub(crate) fn on_toggle_notify_sound_complete(
+        &mut self,
+        checked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.notify_sound_complete_setting = checked;
         let svc = self.svc.clone();
         let pending = self.pending_msg.clone();
         self.rt.spawn(async move {
             let res = svc.update_settings(&SettingsPatch {
-                notify_sound: Some(checked),
+                notify_sound_complete: Some(checked),
                 ..Default::default()
             });
             let m = match res {
                 Ok(_) => format!(
-                    "Звук уведомлений {}.",
+                    "Звук при завершении задачи {}.",
+                    if checked {
+                        "включён"
+                    } else {
+                        "выключен"
+                    }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    /// Переключить звук при ошибке задачи.
+    pub(crate) fn on_toggle_notify_sound_error(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.notify_sound_error_setting = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                notify_sound_error: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Звук при ошибке {}.",
                     if checked {
                         "включён"
                     } else {
@@ -1001,12 +1031,22 @@ impl Root {
                                     .child("Уведомления"),
                             )
                             .child(
-                                Checkbox::new("settings-notify-sound")
-                                    .checked(self.notify_sound_setting)
-                                    .label("Звук при завершении задачи или ошибке")
+                                Checkbox::new("settings-notify-sound-complete")
+                                    .checked(self.notify_sound_complete_setting)
+                                    .label("Звук при завершении задачи")
                                     .on_click(cx.listener(
                                         |this, checked: &bool, _w, cx| {
-                                            this.on_toggle_notify_sound(*checked, cx)
+                                            this.on_toggle_notify_sound_complete(*checked, cx)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                Checkbox::new("settings-notify-sound-error")
+                                    .checked(self.notify_sound_error_setting)
+                                    .label("Звук при ошибке задачи")
+                                    .on_click(cx.listener(
+                                        |this, checked: &bool, _w, cx| {
+                                            this.on_toggle_notify_sound_error(*checked, cx)
                                         },
                                     )),
                             )
@@ -1015,7 +1055,7 @@ impl Root {
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .whitespace_normal()
-                                    .child("Короткий звук, когда задача завершилась или упала с ошибкой. Один звук на пачку событий; пауза, отмена и удаление звуком не сопровождаются."),
+                                    .child("Короткий звук, когда задача завершилась или упала с ошибкой; можно включить отдельно. Один звук на пачку событий; пауза, отмена и удаление звуком не сопровождаются."),
                             )
                             .child(
                                 div()
