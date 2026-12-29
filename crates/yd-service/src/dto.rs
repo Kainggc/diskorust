@@ -122,6 +122,12 @@ pub struct SettingsPatch {
     /// Дополнительные локальные папки, разрешённые MCP (полный список).
     #[serde(default)]
     pub mcp_allowed_paths: Option<Vec<PathBuf>>,
+    /// Звуковое уведомление при завершении задачи или ошибке.
+    #[serde(default)]
+    pub notify_sound: Option<bool>,
+    /// Свой WAV-файл для звукового уведомления; пустой путь — системный звук.
+    #[serde(default)]
+    pub notify_sound_file: Option<PathBuf>,
 }
 
 /// Тело `PATCH /api/v1/tasks/{id}/title`: новое название задачи (`null` или

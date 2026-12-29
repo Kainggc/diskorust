@@ -139,6 +139,78 @@ impl Root {
         cx.notify();
     }
 
+    /// Переключить звуковое уведомление о завершении задачи или ошибке.
+    pub(crate) fn on_toggle_notify_sound(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.notify_sound_setting = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                notify_sound: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Звук уведомлений {}.",
+                    if checked {
+                        "включён"
+                    } else {
+                        "выключен"
+                    }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    /// Выбрать свой WAV-файл звука уведомлений (из диалога или программно).
+    pub(crate) fn on_set_notify_sound_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.notify_sound_file_setting = Some(path.clone());
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        let shown = path.display().to_string();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                notify_sound_file: Some(path.clone()),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!("Звук уведомлений: {shown}"),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    /// Вернуть системный звук уведомлений (очистить свой WAV).
+    pub(crate) fn on_clear_notify_sound_file(&mut self, cx: &mut Context<Self>) {
+        self.notify_sound_file_setting = None;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                notify_sound_file: Some(PathBuf::new()),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => "Звук уведомлений: системный.".to_string(),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    /// Проиграть текущий звук уведомлений для проверки.
+    pub(crate) fn on_preview_notify_sound(&mut self, cx: &mut Context<Self>) {
+        crate::sound::play_notification(false, self.notify_sound_file_setting.as_deref());
+        self.push_log("Проверка звука уведомлений.");
+        cx.notify();
+    }
+
     /// Переключить настройку «перезаписывать существующие файлы при выгрузке».
     pub(crate) fn on_toggle_overwrite_uploads(&mut self, checked: bool, cx: &mut Context<Self>) {
         self.overwrite_uploads_setting = checked;
@@ -1385,6 +1457,93 @@ impl Root {
                                     })),
                             ),
                     )
+                    .child({
+                        let sound_label = match &self.notify_sound_file_setting {
+                            Some(p) => p.display().to_string(),
+                            None => "Системный звук".to_string(),
+                        };
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Уведомления"),
+                            )
+                            .child(
+                                Checkbox::new("settings-notify-sound")
+                                    .checked(self.notify_sound_setting)
+                                    .label("Звук при завершении задачи или ошибке")
+                                    .on_click(cx.listener(
+                                        |this, checked: &bool, _w, cx| {
+                                            this.on_toggle_notify_sound(*checked, cx)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Короткий звук, когда задача завершилась или упала с ошибкой. Один звук на пачку событий; пауза, отмена и удаление звуком не сопровождаются."),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(pal.text)
+                                            .child(sound_label),
+                                    )
+                                    .child(
+                                        Button::new("settings-notify-pick")
+                                            .label("Выбрать WAV…")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.pick_sound_file();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        Button::new("settings-notify-preview")
+                                            .label("Проверить")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.on_preview_notify_sound(cx)
+                                                },
+                                            )),
+                                    )
+                                    .child(if self.notify_sound_file_setting.is_some() {
+                                        Button::new("settings-notify-default")
+                                            .label("Системный")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.on_clear_notify_sound_file(cx)
+                                                },
+                                            ))
+                                            .into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Свой звук — файл WAV (например, из C:\\Windows\\Media). Если файл выбран, но недоступен, играет системный звук."),
+                            )
+                    })
                     .child(account_section),
             )
             .into_any_element()

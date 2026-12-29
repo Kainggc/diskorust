@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — Звуковое уведомление о завершении задачи/ошибке и свой WAV (сессия 8, доп. 116)
+- Настройки `notify_sound` (по умолчанию `true`), `notify_sound_file: Option<PathBuf>`; `SettingsPatch` + `update_settings` (путь звука проверяется до изменений: абсолютный, без `..`, существующий `.wav`; пустой путь — системный; ошибка ничего не меняет). CLI `settings --notify-sound on|off --notify-sound-file <WAV> --clear-notify-sound-file`, вывод в `settings`. GUI: «Настройки» → «Уведомления» (галка, текущий звук/путь, «Выбрать WAV…» `PickKind::NotifySoundFile`, «Проверить», «Системный»); `sound.rs`: `PlaySoundW` (WAV, асинхронно) / `MessageBeep` (успех `MB_ICONASTERISK`, ошибка `MB_ICONHAND`), откат на системный при недоступном файле; `Root.refresh` сравнивает статусы с прошлым снимком — звук при переходе в `Completed`/`Failed` (первый снимок без звука, один звук на пачку). windows-sys features `Win32_Media_Audio`, `Win32_System_Diagnostics_Debug`. Спеки `settings.md` S-1/S-2/S-12, `ui.md` UI-7; README; тест `notify_sound_settings_validate_and_persist`. Версия не поднималась.
+
 ## 29.12.2026 — Вкладка MCP: готовая строка подключения и «Скопировать» (сессия 8, доп. 115)
 - `util.rs`: `mcp_connect_snippet_from_exe` / `mcp_connect_snippet` — YAML `mcp_servers: yadirust: command: '<путь к yadirust-mcp.exe рядом с текущим yadirust.exe>'` (одинарные кавычки, `'` удваивается); в `render_settings_mcp` блок «Подключение агента», моноширинный фрагмент и кнопка «Скопировать» (буфер обмена + запись в журнал). Спека `mcp.md` M-8; README; тест `mcp_connect_snippet_quotes_path_and_uses_sibling_binary`. Версия не поднималась.
 

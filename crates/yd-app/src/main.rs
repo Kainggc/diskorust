@@ -11,6 +11,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod snapshot;
+mod sound;
 mod startup;
 mod theme;
 mod ui_chrome;
@@ -70,6 +71,12 @@ struct Root {
     verify_setting: bool,
     /// Настройка «перезаписывать существующие файлы при выгрузке» (из AppSettings).
     overwrite_uploads_setting: bool,
+    /// Звуковое уведомление при завершении задачи или ошибке.
+    notify_sound_setting: bool,
+    /// Свой WAV-файл уведомления (None — системный звук).
+    notify_sound_file_setting: Option<PathBuf>,
+    /// Статусы задач в прошлом снимке — для звука при завершении/ошибке.
+    task_status_seen: HashMap<String, TaskStatus>,
     /// Настройка «гео проверки подключения через ipwho.is» (из AppSettings).
     netcheck_geo_setting: bool,
     /// Курсор над строкой «Одновременных загрузок» (всплывающая подсказка).
@@ -222,6 +229,8 @@ impl Root {
         let default_dir = settings.default_download_dir();
         let verify_setting = settings.verify_after_download;
         let overwrite_uploads_setting = settings.overwrite_uploads;
+        let notify_sound_setting = settings.notify_sound;
+        let notify_sound_file_setting = settings.notify_sound_file.clone();
         let netcheck_geo_setting = settings.netcheck_external_geo;
         let log_open = settings.log_open;
         let total_fmt = settings.total_format;
@@ -308,6 +317,9 @@ impl Root {
             dest_choice: None,
             verify_setting,
             overwrite_uploads_setting,
+            notify_sound_setting,
+            notify_sound_file_setting,
+            task_status_seen: HashMap::new(),
             netcheck_geo_setting,
             conc_hover: false,
             concurrency_setting,
@@ -480,8 +492,24 @@ impl Root {
 
     pub(crate) fn refresh(&mut self) {
         // Снимок задач/деталей от фонового потока: UI-поток диск (redb) не читает.
+        let mut finished_ok = false;
+        let mut finished_err = false;
         let snap = self.snap_slot.lock().unwrap().take();
         if let Some(s) = snap {
+            let mut seen = HashMap::with_capacity(s.tasks.len());
+            for t in &s.tasks {
+                if let Some(prev) = self.task_status_seen.get(&t.id)
+                    && *prev != t.status
+                {
+                    match t.status {
+                        TaskStatus::Completed => finished_ok = true,
+                        TaskStatus::Failed => finished_err = true,
+                        _ => {}
+                    }
+                }
+                seen.insert(t.id.clone(), t.status);
+            }
+            self.task_status_seen = seen;
             self.tasks = s.tasks;
             self.task_flags = s.flags;
             if s.selected == self.selected {
@@ -512,12 +540,20 @@ impl Root {
         self.files_fmt = st.files_format;
         self.verify_setting = st.verify_after_download;
         self.overwrite_uploads_setting = st.overwrite_uploads;
+        self.notify_sound_setting = st.notify_sound;
+        self.notify_sound_file_setting = st.notify_sound_file.clone();
         self.netcheck_geo_setting = st.netcheck_external_geo;
         self.concurrency_setting = st.concurrency;
         self.updates_on_start = st.check_updates_on_start;
         self.mcp_enabled_setting = st.mcp_enabled;
         self.mcp_allow_write_setting = st.mcp_allow_write;
         self.mcp_allowed_paths_setting = st.mcp_allowed_paths.clone();
+        if (finished_ok || finished_err) && self.notify_sound_setting {
+            crate::sound::play_notification(
+                finished_err,
+                self.notify_sound_file_setting.as_deref(),
+            );
+        }
         // Результат фоновой проверки обновлений.
         let ures = self.update_slot.lock().unwrap().take();
         if let Some(res) = ures {
@@ -866,8 +902,24 @@ impl Root {
                     self.mcp_path_input
                         .update(cx, |st, cx| st.set_value(text, window, cx));
                 }
+                PickKind::NotifySoundFile => {
+                    self.on_set_notify_sound_file(path, cx);
+                }
             }
         }
+    }
+
+    /// Открыть системный диалог выбора WAV-файла для звука уведомлений.
+    pub(crate) fn pick_sound_file(&self) {
+        let slot = self.browsed.clone();
+        std::thread::spawn(move || {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Звук WAV", &["wav"])
+                .pick_file()
+            {
+                *slot.lock().unwrap() = Some((PickKind::NotifySoundFile, path));
+            }
+        });
     }
 
     /// Открыть системный диалог выбора папки (в отдельном потоке, чтобы не

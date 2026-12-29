@@ -243,6 +243,12 @@ pub struct AppSettings {
     /// скачивать/читать при выгрузке (кроме папки загрузок по умолчанию).
     #[serde(default)]
     pub mcp_allowed_paths: Vec<PathBuf>,
+    /// Звуковое уведомление при завершении задачи или ошибке.
+    #[serde(default = "default_true")]
+    pub notify_sound: bool,
+    /// Свой WAV-файл для звукового уведомления; None — системный звук.
+    #[serde(default)]
+    pub notify_sound_file: Option<PathBuf>,
 }
 
 fn default_true() -> bool {
@@ -274,6 +280,8 @@ impl Default for AppSettings {
             mcp_enabled: false,
             mcp_allow_write: false,
             mcp_allowed_paths: Vec::new(),
+            notify_sound: true,
+            notify_sound_file: None,
         }
     }
 }

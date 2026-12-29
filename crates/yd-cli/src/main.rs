@@ -29,6 +29,8 @@ struct Args {
 }
 
 #[derive(Subcommand, Debug)]
+// Одноразовый CLI: большой вариант `Settings` не мешает (память не критична).
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     /// Статус приложения, подключения и движка.
     Status,
@@ -131,6 +133,15 @@ enum Cmd {
         /// Очистить список разрешённых MCP папок.
         #[arg(long)]
         clear_mcp_paths: bool,
+        /// Звук при завершении задачи или ошибке: on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        notify_sound: Option<String>,
+        /// Свой WAV-файл для звука уведомлений (абсолютный путь).
+        #[arg(long, value_name = "WAV")]
+        notify_sound_file: Option<PathBuf>,
+        /// Вернуть системный звук уведомлений (очистить свой файл).
+        #[arg(long)]
+        clear_notify_sound_file: bool,
     },
     /// Подключение к Яндекс.Диску: из какой страны и через какой IP виден трафик (VPN или напрямую).
     Connection,
@@ -414,6 +425,9 @@ async fn main() -> Result<()> {
             mcp_allow_write,
             mcp_allow_paths,
             clear_mcp_paths,
+            notify_sound,
+            notify_sound_file,
+            clear_notify_sound_file,
         } => {
             if default_dest.is_none()
                 && concurrency.is_none()
@@ -429,6 +443,9 @@ async fn main() -> Result<()> {
                 && mcp_allow_write.is_none()
                 && mcp_allow_paths.is_empty()
                 && !clear_mcp_paths
+                && notify_sound.is_none()
+                && notify_sound_file.is_none()
+                && !clear_notify_sound_file
             {
                 let s = client.get_settings().await?;
                 println!("одновременных загрузок: {}", s.settings.concurrency);
@@ -525,6 +542,18 @@ async fn main() -> Result<()> {
                         println!("разрешённая папка MCP: {}", p.display());
                     }
                 }
+                println!(
+                    "звук при завершении задачи или ошибке: {}",
+                    if s.settings.notify_sound {
+                        "да"
+                    } else {
+                        "нет"
+                    }
+                );
+                match &s.settings.notify_sound_file {
+                    Some(p) => println!("свой звук уведомлений: {}", p.display()),
+                    None => println!("свой звук уведомлений: системный"),
+                }
             } else {
                 let parse_fmt = |v: &Option<String>| -> Result<Option<ByteFormat>, String> {
                     match v.as_deref() {
@@ -557,6 +586,14 @@ async fn main() -> Result<()> {
                 if clear_mcp_paths && !mcp_allow_paths.is_empty() {
                     anyhow::bail!("--clear-mcp-paths и --mcp-allow-path нельзя вместе");
                 }
+                if notify_sound_file.is_some() && clear_notify_sound_file {
+                    anyhow::bail!("--notify-sound-file и --clear-notify-sound-file нельзя вместе");
+                }
+                let notify_sound_file_patch = if clear_notify_sound_file {
+                    Some(PathBuf::new())
+                } else {
+                    notify_sound_file
+                };
                 let mcp_allowed_paths = if clear_mcp_paths {
                     Some(Vec::new())
                 } else if !mcp_allow_paths.is_empty() {
@@ -578,6 +615,8 @@ async fn main() -> Result<()> {
                         mcp_enabled: mcp_enabled.as_deref().map(|v| v == "on"),
                         mcp_allow_write: mcp_allow_write.as_deref().map(|v| v == "on"),
                         mcp_allowed_paths,
+                        notify_sound: notify_sound.as_deref().map(|v| v == "on"),
+                        notify_sound_file: notify_sound_file_patch,
                         ..Default::default()
                     })
                     .await?;

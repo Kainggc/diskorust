@@ -7,6 +7,7 @@ use crate::account::TokenMeta;
 use crate::control::API_VERSION;
 use crate::dto::*;
 use crate::server::ControlServer;
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use yd_api::netcheck::ConnectionInfo;
@@ -233,6 +234,51 @@ impl AppService {
 
     /// Применить частичное обновление настроек и сохранить в Store.
     pub fn update_settings(&self, patch: &SettingsPatch) -> CoreResult<SettingsResponse> {
+        // Свой звук уведомления проверяем до любых изменений, чтобы при
+        // ошибке настройки остались прежними.
+        let notify_file_setting: Option<Option<PathBuf>> = if let Some(p) = &patch.notify_sound_file
+        {
+            let raw = p.as_os_str().to_string_lossy();
+            if raw.trim().is_empty() {
+                Some(None)
+            } else {
+                if !p.is_absolute() {
+                    return Err(CoreError::InvalidInput(format!(
+                        "звук уведомления: нужен абсолютный путь: {}",
+                        p.display()
+                    )));
+                }
+                if p.components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    return Err(CoreError::InvalidInput(format!(
+                        "звук уведомления: путь не должен содержать «..»: {}",
+                        p.display()
+                    )));
+                }
+                let is_wav = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+                if !is_wav {
+                    return Err(CoreError::InvalidInput(
+                        "звук уведомления: нужен файл .wav".into(),
+                    ));
+                }
+                let is_file = std::fs::metadata(yd_core::fs_path(p))
+                    .map(|m| m.is_file())
+                    .unwrap_or(false);
+                if !is_file {
+                    return Err(CoreError::InvalidInput(format!(
+                        "звук уведомления: файл не найден: {}",
+                        p.display()
+                    )));
+                }
+                Some(Some(p.clone()))
+            }
+        } else {
+            None
+        };
         let mut cur = self.settings.write().expect("settings lock");
         // Client secret: сначала в диспетчер учётных данных Windows (при ошибке
         // настройки не меняем), в state.db он не пишется.
@@ -303,6 +349,12 @@ impl AppService {
         }
         if let Some(v) = patch.mcp_allow_write {
             cur.mcp_allow_write = v;
+        }
+        if let Some(v) = patch.notify_sound {
+            cur.notify_sound = v;
+        }
+        if let Some(v) = notify_file_setting {
+            cur.notify_sound_file = v;
         }
         if let Some(paths) = &patch.mcp_allowed_paths {
             let mut out: Vec<std::path::PathBuf> = Vec::new();
@@ -1280,6 +1332,87 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, CoreError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn notify_sound_settings_validate_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::new(paths.clone()).unwrap();
+        let s = svc.settings();
+        assert!(s.notify_sound, "звук уведомлений включён по умолчанию");
+        assert!(s.notify_sound_file.is_none());
+
+        // Ошибка в файле звука не должна менять остальные поля из того же патча.
+        let err = svc
+            .update_settings(&SettingsPatch {
+                notify_sound: Some(false),
+                notify_sound_file: Some(PathBuf::from("relative\\sound.wav")),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+        assert!(svc.settings().notify_sound);
+
+        let txt = dir.path().join("sound.txt");
+        std::fs::write(&txt, b"not audio").unwrap();
+        let err = svc
+            .update_settings(&SettingsPatch {
+                notify_sound_file: Some(txt),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+
+        let missing = dir.path().join("missing.wav");
+        let err = svc
+            .update_settings(&SettingsPatch {
+                notify_sound_file: Some(missing),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+
+        let parent = dir.path().join("sub").join("..").join("pling.wav");
+        let err = svc
+            .update_settings(&SettingsPatch {
+                notify_sound_file: Some(parent),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+
+        let wav = dir.path().join("pling.wav");
+        std::fs::write(&wav, b"RIFF\x24\x00\x00\x00WAVEfmt ").unwrap();
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                notify_sound: Some(false),
+                notify_sound_file: Some(wav.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!resp.settings.notify_sound);
+        assert_eq!(
+            resp.settings.notify_sound_file.as_deref(),
+            Some(wav.as_path())
+        );
+
+        drop(svc);
+        let svc2 = AppService::new(paths).unwrap();
+        assert!(!svc2.settings().notify_sound);
+        assert_eq!(
+            svc2.settings().notify_sound_file.as_deref(),
+            Some(wav.as_path())
+        );
+
+        // Пустой путь возвращает системный звук.
+        let resp = svc2
+            .update_settings(&SettingsPatch {
+                notify_sound_file: Some(PathBuf::new()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(resp.settings.notify_sound_file.is_none());
     }
 
     #[test]
