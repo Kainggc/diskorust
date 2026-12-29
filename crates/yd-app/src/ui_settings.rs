@@ -139,6 +139,35 @@ impl Root {
         cx.notify();
     }
 
+    /// Переключить гео проверки подключения через сторонний ipwho.is.
+    pub(crate) fn on_toggle_netcheck_geo(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.netcheck_geo_setting = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        let conn_slot = self.conn.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                netcheck_external_geo: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Гео проверки подключения через ipwho.is {}.",
+                    if checked {
+                        "включено (IP отправляется стороннему сервису)"
+                    } else {
+                        "выключено"
+                    }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+            let r = svc.connection_info().await.map_err(|e| e.to_string());
+            *conn_slot.lock().unwrap() = Some(r);
+        });
+        cx.notify();
+    }
+
     /// Переключить настройку «проверять обновления при запуске».
     pub(crate) fn on_toggle_updates(&mut self, checked: bool, cx: &mut Context<Self>) {
         self.updates_on_start = checked;
@@ -991,6 +1020,35 @@ impl Root {
                                     } else {
                                         div().into_any_element()
                                     }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Приватность"),
+                            )
+                            .child(
+                                Checkbox::new("settings-netcheck-geo")
+                                    .checked(self.netcheck_geo_setting)
+                                    .label("Гео проверки подключения через сторонний сервис ipwho.is")
+                                    .on_click(cx.listener(
+                                        |this, checked: &bool, _w, cx| {
+                                            this.on_toggle_netcheck_geo(*checked, cx)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Выключено по умолчанию: при «Проверить подключение» показывается только IP, который видит Яндекс, и ваш публичный IP не отправляется третьим лицам. Если включить — страна, город и провайдер определяются через ipwho.is, и ваш IP передаётся этому стороннему сервису."),
                             ),
                     )
                     .child(

@@ -281,6 +281,9 @@ impl AppService {
         if let Some(v) = patch.check_updates_on_start {
             cur.check_updates_on_start = v;
         }
+        if let Some(v) = patch.netcheck_external_geo {
+            cur.netcheck_external_geo = v;
+        }
         if let Some(d) = &patch.default_dest_dir {
             if d.as_os_str().is_empty() {
                 return Err(CoreError::InvalidInput(
@@ -1045,9 +1048,19 @@ impl AppService {
 
     // ---------- Подключение ----------
 
-    /// Из какой страны/через какой IP приложение ходит в интернет.
+    /// Из какой страны/через какой IP приложение ходит в интернет. Гео
+    /// (страна/город/провайдер) запрашивается у стороннего ipwho.is только
+    /// при `netcheck_external_geo`; иначе — только IP с эндпоинта Яндекса.
     pub async fn connection_info(&self) -> Result<ConnectionInfo, yd_api::ApiError> {
-        self.engine.api().connection_info().await
+        let allow_geo = self
+            .settings
+            .read()
+            .expect("settings lock")
+            .netcheck_external_geo;
+        self.engine
+            .api()
+            .connection_info_with_external_geo(allow_geo)
+            .await
     }
 
     // ---------- Обновления ----------

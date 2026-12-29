@@ -113,6 +113,9 @@ enum Cmd {
         /// Проверять обновления при запуске: on или off.
         #[arg(long, value_parser = ["on", "off"])]
         check_updates: Option<String>,
+        /// Гео проверки подключения через сторонний ipwho.is (IP уходит ему): on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        netcheck_geo: Option<String>,
     },
     /// Подключение к Яндекс.Диску: из какой страны и через какой IP виден трафик (VPN или напрямую).
     Connection,
@@ -390,6 +393,7 @@ async fn main() -> Result<()> {
             oauth_client_secret_stdin,
             clear_oauth_client_secret,
             check_updates,
+            netcheck_geo,
         } => {
             if default_dest.is_none()
                 && concurrency.is_none()
@@ -399,6 +403,7 @@ async fn main() -> Result<()> {
                 && !oauth_client_secret_stdin
                 && !clear_oauth_client_secret
                 && check_updates.is_none()
+                && netcheck_geo.is_none()
             {
                 let s = client.get_settings().await?;
                 println!("одновременных загрузок: {}", s.settings.concurrency);
@@ -467,6 +472,14 @@ async fn main() -> Result<()> {
                         "нет"
                     }
                 );
+                println!(
+                    "гео проверки подключения (ipwho.is): {}",
+                    if s.settings.netcheck_external_geo {
+                        "да (IP отправляется стороннему сервису)"
+                    } else {
+                        "нет"
+                    }
+                );
             } else {
                 let parse_fmt = |v: &Option<String>| -> Result<Option<ByteFormat>, String> {
                     match v.as_deref() {
@@ -505,6 +518,7 @@ async fn main() -> Result<()> {
                         oauth_client_id,
                         oauth_client_secret,
                         check_updates_on_start: check_updates.as_deref().map(|v| v == "on"),
+                        netcheck_external_geo: netcheck_geo.as_deref().map(|v| v == "on"),
                         ..Default::default()
                     })
                     .await?;
@@ -521,6 +535,11 @@ async fn main() -> Result<()> {
             Ok(c) => {
                 println!("{}", c.summary_ru());
                 println!("IP: {}", c.ip);
+                if c.geo_skipped {
+                    println!(
+                        "Гео: отключено (IP не отправляется сторонним сервисам; включить — `settings --netcheck-geo on`)"
+                    );
+                }
                 if !c.country_code.is_empty() {
                     println!("Страна: {}", c.country_code);
                 }

@@ -229,6 +229,10 @@ pub struct AppSettings {
     /// Время последней проверки обновлений (мс Unix) — автопроверка не чаще раза в сутки.
     #[serde(default)]
     pub last_update_check: Option<i64>,
+    /// Разрешить проверке подключения отправлять публичный IP на сторонний
+    /// сервис ipwho.is (гео: страна/город/провайдер). По умолчанию выкл.
+    #[serde(default)]
+    pub netcheck_external_geo: bool,
 }
 
 fn default_true() -> bool {
@@ -256,6 +260,7 @@ impl Default for AppSettings {
             account_auth_method: None,
             check_updates_on_start: true,
             last_update_check: None,
+            netcheck_external_geo: false,
         }
     }
 }

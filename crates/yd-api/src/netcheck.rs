@@ -5,7 +5,10 @@
 //! - IP клиента берётся с эндпоинта самого Яндекса
 //!   `ipv4-internet.yandex.net/api/v0/ip` — обязательно с заголовками
 //!   `Origin`/`Referer`, иначе сервис отвечает `"127.0.0.1"`.
-//! - Гео по этому IP (страна, город, провайдер) — через `ipwho.is/<ip>`.
+//! - Гео по этому IP (страна, город, провайдер) — через `ipwho.is/<ip>`
+//!   ТОЛЬКО при явном согласии (`netcheck_external_geo`, по умолчанию выкл.):
+//!   запрос отправляет публичный IP пользователя стороннему сервису. Без
+//!   согласия возвращается только IP (его видит Яндекс), `geo_skipped = true`.
 //!   Если гео-сервис недоступен, возвращается хотя бы IP.
 
 use crate::client::DiskClient;
@@ -41,6 +44,10 @@ pub struct ConnectionInfo {
     pub org: Option<String>,
     /// Время проверки, Unix ms.
     pub checked_at_ms: i64,
+    /// Гео не запрашивалось: внешний сервис отключён настройкой (IP не уходил
+    /// третьей стороне).
+    #[serde(default)]
+    pub geo_skipped: bool,
 }
 
 impl ConnectionInfo {
@@ -63,7 +70,11 @@ impl ConnectionInfo {
             }
         }
         if s.is_empty() {
-            "не определено".to_string()
+            if self.geo_skipped {
+                "гео отключено".to_string()
+            } else {
+                "не определено".to_string()
+            }
         } else {
             s
         }
@@ -76,11 +87,33 @@ impl ConnectionInfo {
 }
 
 impl DiskClient {
-    /// Что видит Яндекс: IP клиента (эндпоинт Яндекса) + гео по этому IP.
+    /// Что видит Яндекс: только IP клиента (эндпоинт Яндекса). Внешний
+    /// гео-сервис по умолчанию НЕ вызывается — IP не уходит третьим лицам.
     ///
     /// Ошибка — если Яндекс-эндпоинт недоступен.
     pub async fn connection_info(&self) -> ApiResult<ConnectionInfo> {
-        let ip = self.yandex_client_ip(None).await?;
+        self.connection_info_sources(None, None, false).await
+    }
+
+    /// То же, но с явным согласием на гео через сторонний сервис
+    /// (`netcheck_external_geo`): `true` — публичный IP уходит на `ipwho.is`.
+    pub async fn connection_info_with_external_geo(
+        &self,
+        allow_external_geo: bool,
+    ) -> ApiResult<ConnectionInfo> {
+        self.connection_info_sources(None, None, allow_external_geo)
+            .await
+    }
+
+    /// Проверка с подменой адресов сервисов (для тестов).
+    #[doc(hidden)]
+    pub async fn connection_info_sources(
+        &self,
+        yandex_ip_url: Option<&str>,
+        geo_base: Option<&str>,
+        allow_external_geo: bool,
+    ) -> ApiResult<ConnectionInfo> {
+        let ip = self.yandex_client_ip(yandex_ip_url).await?;
         let mut info = ConnectionInfo {
             ip,
             country: String::new(),
@@ -89,8 +122,9 @@ impl DiskClient {
             region: None,
             org: None,
             checked_at_ms: now_ms(),
+            geo_skipped: !allow_external_geo,
         };
-        if let Ok(geo) = self.geo_of_ip(&info.ip, None).await {
+        if allow_external_geo && let Ok(geo) = self.geo_of_ip(&info.ip, geo_base).await {
             info.country = geo.country;
             info.country_code = geo.country_code;
             info.city = geo.city;
@@ -235,6 +269,7 @@ pub fn parse_connection(body: &[u8], checked_at_ms: i64) -> ApiResult<Connection
         region: v.get("region").and_then(|x| x.as_str()).map(str::to_string),
         org,
         checked_at_ms,
+        geo_skipped: false,
     })
 }
 
@@ -283,6 +318,7 @@ mod tests {
             region: None,
             org: Some("PJSC Rostelecom".into()),
             checked_at_ms: 1,
+            geo_skipped: false,
         };
         assert_eq!(info.short_ru(), "RU — Москва · PJSC Rostelecom");
         assert_eq!(
@@ -302,9 +338,16 @@ mod tests {
             region: None,
             org: None,
             checked_at_ms: 1,
+            geo_skipped: false,
         };
         assert_eq!(bare.summary_ru(), "Подключение к ЯД: не определено");
         // страна только названием (без кода) — fallback
+        let skipped = ConnectionInfo {
+            geo_skipped: true,
+            ..bare.clone()
+        };
+        assert_eq!(skipped.short_ru(), "гео отключено");
+        assert_eq!(skipped.summary_ru(), "Подключение к ЯД: гео отключено");
         let no_code = ConnectionInfo {
             country: "Russia".into(),
             ..bare

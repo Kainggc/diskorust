@@ -109,6 +109,10 @@ pub struct SettingsPatch {
     /// Проверять обновления на GitHub при запуске программы.
     #[serde(default)]
     pub check_updates_on_start: Option<bool>,
+    /// Разрешить гео-проверку подключения через ipwho.is (IP уходит третьей
+    /// стороне); по умолчанию выкл.
+    #[serde(default)]
+    pub netcheck_external_geo: Option<bool>,
 }
 
 /// Тело `PATCH /api/v1/tasks/{id}/title`: новое название задачи (`null` или

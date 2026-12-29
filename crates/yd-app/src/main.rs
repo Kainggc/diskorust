@@ -68,6 +68,8 @@ struct Root {
     dest_choice: Option<PathBuf>,
     /// Настройка «проверять хэши при скачивании» (общая, из AppSettings).
     verify_setting: bool,
+    /// Настройка «гео проверки подключения через ipwho.is» (из AppSettings).
+    netcheck_geo_setting: bool,
     /// Курсор над строкой «Одновременных загрузок» (всплывающая подсказка).
     conc_hover: bool,
     /// Текущее значение настройки «одновременных загрузок» (из AppSettings).
@@ -210,6 +212,7 @@ impl Root {
         let settings = svc.settings();
         let default_dir = settings.default_download_dir();
         let verify_setting = settings.verify_after_download;
+        let netcheck_geo_setting = settings.netcheck_external_geo;
         let log_open = settings.log_open;
         let total_fmt = settings.total_format;
         let files_fmt = settings.files_format;
@@ -288,6 +291,7 @@ impl Root {
             url_input,
             dest_choice: None,
             verify_setting,
+            netcheck_geo_setting,
             conc_hover: false,
             concurrency_setting,
             verify_hover: false,
@@ -485,6 +489,7 @@ impl Root {
         self.total_fmt = st.total_format;
         self.files_fmt = st.files_format;
         self.verify_setting = st.verify_after_download;
+        self.netcheck_geo_setting = st.netcheck_external_geo;
         self.concurrency_setting = st.concurrency;
         self.updates_on_start = st.check_updates_on_start;
         // Результат фоновой проверки обновлений.
