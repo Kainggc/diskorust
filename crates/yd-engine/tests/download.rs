@@ -38,6 +38,8 @@ struct Control {
     ranges: Vec<(String, Option<String>)>,
     /// Сбои листинга: ключ "папка|offset" → (сколько раз ещё вернуть код, код, Retry-After сек).
     list_fail: HashMap<String, (u32, u16, Option<u64>)>,
+    /// Один раз подменить Content-Range ответа 206 (путь → заголовок).
+    bad_content_range_once: HashMap<String, String>,
     /// Журнал запросов листинга: (папка, limit из запроса, offset).
     list_calls: Vec<(String, usize, usize)>,
 }
@@ -157,6 +159,14 @@ impl MockServer {
             .unwrap()
             .list_fail
             .remove(&format!("{folder}|{offset}"));
+    }
+    fn set_bad_content_range_once(&self, path: &str, header: &str) {
+        self.inner
+            .ctl
+            .lock()
+            .unwrap()
+            .bad_content_range_once
+            .insert(path.into(), header.into());
     }
     fn list_calls(&self) -> Vec<(String, usize, usize)> {
         self.inner.ctl.lock().unwrap().list_calls.clone()
@@ -495,10 +505,13 @@ fn serve_file(inner: &Arc<MockInner>, p: &str, range_header: Option<&str>) -> Re
     let Some(data) = inner.files.get(p).cloned() else {
         return (StatusCode::NOT_FOUND, "no file").into_response();
     };
-    let ctl = inner.ctl.lock().unwrap();
-    let corrupt = ctl.corrupt.contains(p);
-    let slow = ctl.slow.contains(p);
-    drop(ctl);
+    let (corrupt, slow, bad_range) = {
+        let mut ctl = inner.ctl.lock().unwrap();
+        let corrupt = ctl.corrupt.contains(p);
+        let slow = ctl.slow.contains(p);
+        let bad_range = ctl.bad_content_range_once.remove(p);
+        (corrupt, slow, bad_range)
+    };
 
     let mut body_data: Vec<u8> = (*data).clone();
     if corrupt && !body_data.is_empty() {
@@ -524,6 +537,9 @@ fn serve_file(inner: &Arc<MockInner>, p: &str, range_header: Option<&str>) -> Re
             start = s;
             status = StatusCode::PARTIAL_CONTENT;
             content_range = Some(format!("bytes {s}-{}/{}", len - 1, len));
+            if let Some(bad) = bad_range {
+                content_range = Some(bad);
+            }
         }
     }
 
@@ -1534,4 +1550,59 @@ async fn same_destination_tasks_do_not_collide() {
         assert_eq!(files.len(), 4);
         assert!(files.iter().all(|f| f.status == FileStatus::Done));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wrong_content_range_is_rejected_and_retried_from_zero() {
+    let full = gen_data(400_000, 7);
+    let mock = MockBuilder::new("share")
+        .file("/big.bin", full.clone())
+        .start()
+        .await;
+    mock.set_bad_content_range_once("/big.bin", "bytes 0-249999/400000");
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("share")).unwrap();
+    std::fs::write(dest.join("share/big.bin.part"), &full[..150_000]).unwrap();
+
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Completed);
+    assert_eq!(std::fs::read(dest.join("share/big.bin")).unwrap(), full);
+
+    // Первая попытка с Range отвергнута (начало 0 вместо 150000), .part
+    // сброшен, вторая попытка скачала файл с нуля.
+    let ranges = mock.ranges();
+    assert_eq!(ranges.len(), 2);
+    assert_eq!(ranges[0].1.as_deref(), Some("bytes=150000-"));
+    assert_eq!(ranges[1].1, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wrong_content_range_total_is_rejected() {
+    let full = gen_data(3000, 8);
+    let mock = MockBuilder::new("share")
+        .file("/bad.bin", full.clone())
+        .start()
+        .await;
+    mock.set_bad_content_range_once("/bad.bin", "bytes 100-1099/999999");
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("share")).unwrap();
+    let part = dest.join("share/bad.bin.part");
+    // Смещение 100: начало диапазона верное, а общий размер — нет.
+    std::fs::write(&part, vec![0u8; 100]).unwrap();
+
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+    let id = engine
+        .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Completed);
+    assert_eq!(std::fs::read(dest.join("share/bad.bin")).unwrap(), full);
 }

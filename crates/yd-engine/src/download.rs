@@ -742,6 +742,68 @@ async fn resync_after_error(
     Ok(())
 }
 
+/// Разобрать `Content-Range` ответа 206: `bytes start-end/total` (`total`
+/// может быть `*`). Проверяет порядок границ; некорректная строка → `None`.
+pub(crate) fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let (unit, rest) = value.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (range, total) = rest.split_once('/')?;
+    let (start, end) = range.split_once('-')?;
+    let start: u64 = start.trim().parse().ok()?;
+    let end: u64 = end.trim().parse().ok()?;
+    if end < start {
+        return None;
+    }
+    let total = match total.trim() {
+        "*" => None,
+        t => Some(t.parse::<u64>().ok()?),
+    };
+    if let Some(t) = total
+        && (t == 0 || end >= t)
+    {
+        return None;
+    }
+    Some((start, total))
+}
+
+/// Проверить `Content-Range` у ответа 206 до записи в `.part`: начало
+/// диапазона должно совпадать с текущим смещением, а общий размер (если
+/// известен) — с размером файла. Иначе докачка повредила бы файл.
+fn check_partial_content(
+    resp: &reqwest::Response,
+    offset: u64,
+    expected_size: u64,
+) -> Result<(), String> {
+    let raw = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "сервер вернул 206 без заголовка Content-Range".to_string())?;
+    let (start, total) = parse_content_range(raw)
+        .ok_or_else(|| format!("сервер вернул некорректный Content-Range: {raw}"))?;
+    if start != offset {
+        return Err(format!(
+            "сервер начал диапазон с байта {start}, ожидался {offset} (Content-Range: {raw})"
+        ));
+    }
+    if let Some(t) = total
+        && expected_size > 0
+        && t != expected_size
+    {
+        return Err(format!(
+            "сервер сообщил общий размер {t}, ожидался {expected_size} (Content-Range: {raw})"
+        ));
+    }
+    if expected_size > 0 && total.is_none() {
+        return Err(format!(
+            "сервер не указал общий размер файла (Content-Range: {raw})"
+        ));
+    }
+    Ok(())
+}
+
 /// Потоково пишем тело ответа в `.part`, попутно обновляя хэш и счётчики.
 #[allow(clippy::too_many_arguments)]
 async fn stream_body(
@@ -1018,6 +1080,23 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
             }
             return FileOutcome::Failed(last_err);
         } else if status == 200 || status == 206 {
+            if status == 206
+                && let Err(msg) = check_partial_content(&resp, offset, slot.size)
+            {
+                // Не пишем в .part: ответ сервера не про тот кусок файла.
+                drop(resp);
+                let _ = tokio::fs::remove_file(fs_path(&part)).await;
+                reset_file_progress(rt, slot, &mut offset, &mut hasher, algo);
+                last_err = format!("некорректный ответ сервера: {msg}");
+                if attempts < max_attempts {
+                    if sleep_cancel(rt, backoff(cfg, attempts)).await {
+                        slot.set_status(FileStatus::Paused);
+                        return FileOutcome::Stopped;
+                    }
+                    continue 'attempts;
+                }
+                return FileOutcome::Failed(last_err);
+            }
             let truncate = status == 200 && offset > 0;
             if truncate {
                 // Сервер проигнорировал Range — начинаем файл с нуля.
@@ -1116,6 +1195,23 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_range_parser_rejects_bad_headers() {
+        assert_eq!(parse_content_range("bytes 0-99/100"), Some((0, Some(100))));
+        assert_eq!(
+            parse_content_range("bytes 150000-399999/400000"),
+            Some((150000, Some(400000)))
+        );
+        assert_eq!(parse_content_range("bytes 5-9/*"), Some((5, None)));
+        assert_eq!(parse_content_range("bytes 10-5/100"), None);
+        assert_eq!(parse_content_range("bytes 0-100/100"), None);
+        assert_eq!(parse_content_range("bytes 0-99/0"), None);
+        assert_eq!(parse_content_range("bytes */100"), None);
+        assert_eq!(parse_content_range("items 0-99/100"), None);
+        assert_eq!(parse_content_range("bytes 0-99"), None);
+        assert_eq!(parse_content_range("bytes a-b/100"), None);
+    }
 
     #[test]
     fn retry_after_is_capped_for_huge_server_values() {

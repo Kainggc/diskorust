@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — аудит, п.13 (1/3): проверка Content-Range при 206 (сессия 8, доп. 100)
+- `download.rs`: `parse_content_range` + `check_partial_content` — у 206 обязателен `Content-Range: bytes start-end/total`, `start == offset` (смещение `.part`), `total == slot.size` при известном размере (и число обязательно, `*` отвергается); некорректный/чужой диапазон отбрасывается без записи в `.part`, файл-прогресс и `.part` сбрасываются, попытка повторяется с нуля (до `retries`). Тесты: `content_range_parser_rejects_bad_headers`, `wrong_content_range_is_rejected_and_retried_from_zero` (начало 0 вместо 150000 → повтор с нуля, файл целый), `wrong_content_range_total_is_rejected` (start верный, total 999999 вместо 3000 → отказ и повтор). Спека `download.md` D-8. Проверено: `cargo test -p yd-engine --test download content_range` (2 ok).
+
 ## 29.12.2026 — версия 0.9.9 (сессия 8, доп. 99)
 - Версия воркспейса 0.9.8 → **0.9.9** по просьбе автора (после аудит-пунктов 10 и 12); `Cargo.lock` — `yd-* 0.9.9`. Коммиты: п.10 — `2393e9e`, п.12 — `5c6a6d8`.
 - `CHANGELOG.md`: в конец добавлен раздел «0.9.9 — Надёжный OAuth и бережная выгрузка». `TASKS.md`/`REQUIREMENTS.md` — имя архива 0.9.9.
