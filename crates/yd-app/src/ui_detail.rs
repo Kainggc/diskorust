@@ -157,21 +157,6 @@ impl Root {
         } else {
             "выключена".to_string()
         };
-        let next_line = if enabled {
-            match t.auto_rescan_next_at {
-                Some(next) => {
-                    let secs = next - now_ms() / 1000;
-                    if secs <= 0 {
-                        "следующая проверка — вот-вот".to_string()
-                    } else {
-                        format!("следующая через {} мин", (secs + 59) / 60)
-                    }
-                }
-                None => String::new(),
-            }
-        } else {
-            "проверка по таймеру не идёт".to_string()
-        };
         let panel_bg = if enabled {
             pal.accent.opacity(0.06)
         } else {
@@ -254,14 +239,54 @@ impl Root {
                     .text_xs()
                     .text_color(pal.muted)
                     .child("каждые")
-                    .child(div().w(px(66.)).child(Input::new(&self.auto_min_input)))
-                    .child("мин")
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(pal.muted)
-                            .child(next_line),
-                    ),
+                            .id("auto-min-wrap")
+                            .w(px(72.))
+                            // Клик по полю не должен всплывать к корню (там
+                            // снимается фокус — иначе в поле нельзя печатать).
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| {
+                                    cx.stop_propagation()
+                                }),
+                            )
+                            .child(Input::new(&self.auto_min_input)),
+                    )
+                    .child("мин")
+                    .child({
+                        let id_p = t.id.clone();
+                        let name_p = name.to_string();
+                        let enabled_p = enabled;
+                        let mut presets = div().flex().flex_row().items_center().gap_1();
+                        for p in [5u32, 15, 30, 60] {
+                            let id_click = id_p.clone();
+                            let name_click = name_p.clone();
+                            let b = Button::new(SharedString::from(format!(
+                                "auto-preset-{p}"
+                            )))
+                            .label(format!("{p} мин"));
+                            let b = if enabled_p && interval == p {
+                                b.primary()
+                            } else {
+                                b
+                            };
+                            presets = presets.child(b.on_click(cx.listener(
+                                move |this, _: &ClickEvent, _w, cx| {
+                                    // Готовый вариант сразу включает
+                                    // автопроверку с выбранным интервалом.
+                                    this.set_auto_rescan_task(
+                                        id_click.clone(),
+                                        name_click.clone(),
+                                        true,
+                                        p,
+                                        cx,
+                                    );
+                                },
+                            )));
+                        }
+                        presets
+                    }),
             )
             .child(
                 div()
