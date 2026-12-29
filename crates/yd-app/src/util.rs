@@ -142,6 +142,8 @@ pub(crate) enum PickKind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsTab {
     General,
+    Appearance,
+    Account,
     Mcp,
 }
 
