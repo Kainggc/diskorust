@@ -105,6 +105,26 @@ pub(crate) fn parent_dir(path: &str) -> String {
     }
 }
 
+/// Готовая строка подключения MCP-сервера для конфига агента (YAML).
+/// Берёт путь к `yadirust-mcp.exe` рядом с текущим `yadirust.exe`
+/// (если путь определить не удалось — `yadirust-mcp.exe` рядом).
+pub(crate) fn mcp_connect_snippet_from_exe(exe: &std::path::Path) -> String {
+    let mcp = exe
+        .parent()
+        .map(|dir| dir.join("yadirust-mcp.exe"))
+        .unwrap_or_else(|| PathBuf::from("yadirust-mcp.exe"));
+    let path = mcp.display().to_string();
+    // В YAML одинарные кавычки безопасны для обратных слэшей и пробелов;
+    // одинарная кавычка внутри удваивается.
+    let quoted = format!("'{}'", path.replace('\'', "''"));
+    format!("mcp_servers:\n  yadirust:\n    command: {quoted}")
+}
+
+pub(crate) fn mcp_connect_snippet() -> String {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("yadirust.exe"));
+    mcp_connect_snippet_from_exe(&exe)
+}
+
 /// Какое поле заполнить путём, выбранным в системном диалоге «Выбор папки».
 #[derive(Clone, Copy)]
 pub(crate) enum PickKind {
@@ -324,7 +344,7 @@ pub(crate) struct LogEntry {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileListRow, build_file_rows};
+    use super::{FileListRow, build_file_rows, mcp_connect_snippet_from_exe};
     use crate::prelude::FileStatus;
     use std::collections::HashSet;
     use std::path::PathBuf;
@@ -344,6 +364,20 @@ mod tests {
             bytes_done: 0,
             error: None,
         }
+    }
+
+    #[test]
+    fn mcp_connect_snippet_quotes_path_and_uses_sibling_binary() {
+        let s = mcp_connect_snippet_from_exe(std::path::Path::new(
+            r"C:\Program Files\Yadirust\yadirust.exe",
+        ));
+        assert_eq!(
+            s,
+            "mcp_servers:\n  yadirust:\n    command: 'C:\\Program Files\\Yadirust\\yadirust-mcp.exe'"
+        );
+        // Одинарная кавычка в пути удваивается по правилам YAML.
+        let s = mcp_connect_snippet_from_exe(std::path::Path::new(r"C:\O'Brien\yadirust.exe"));
+        assert!(s.contains("'C:\\O''Brien\\yadirust-mcp.exe'"));
     }
 
     #[test]

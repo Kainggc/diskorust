@@ -1398,6 +1398,8 @@ impl Root {
         let panel_bg = if dark { pal.card } else { pal.detail };
 
         let mut paths_col = div().flex().flex_col().gap_1();
+        let connect_snippet = mcp_connect_snippet();
+        let connect_copy = connect_snippet.clone();
         if self.mcp_allowed_paths_setting.is_empty() {
             paths_col = paths_col.child(
                 div()
@@ -1537,6 +1539,56 @@ impl Root {
                                     .text_color(pal.muted)
                                     .whitespace_normal()
                                     .child("Без этого режима доступны 8 инструментов только для чтения; с ним — 19: скачивание, выгрузка, публикация и снятие с публикации, управление задачами. Агент может прочитать файлы и опубликовать их — включайте, только если доверяете агенту."),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Подключение агента"),
+                            )
+                            .child(
+                                div()
+                                    .id("mcp-connect-snippet")
+                                    .w_full()
+                                    .min_w_0()
+                                    .bg(if dark { pal.detail } else { pal.card })
+                                    .border_1()
+                                    .border_color(pal.border)
+                                    .rounded(px(8.))
+                                    .px_3()
+                                    .py_2()
+                                    .font_family("Consolas")
+                                    .text_xs()
+                                    .text_color(pal.text)
+                                    .whitespace_normal()
+                                    .child(connect_snippet),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("mcp-connect-copy")
+                                            .label("Скопировать")
+                                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    connect_copy.clone(),
+                                                ));
+                                                this.push_log(
+                                                    "Строка подключения MCP скопирована в буфер.",
+                                                );
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .whitespace_normal()
+                                            .child("Вставьте в config.yaml агента (например, Hermes) — путь к yadirust-mcp.exe уже подставлен."),
+                                    ),
                             )
                             .child(
                                 div()

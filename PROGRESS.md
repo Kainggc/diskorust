@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — Вкладка MCP: готовая строка подключения и «Скопировать» (сессия 8, доп. 115)
+- `util.rs`: `mcp_connect_snippet_from_exe` / `mcp_connect_snippet` — YAML `mcp_servers: yadirust: command: '<путь к yadirust-mcp.exe рядом с текущим yadirust.exe>'` (одинарные кавычки, `'` удваивается); в `render_settings_mcp` блок «Подключение агента», моноширинный фрагмент и кнопка «Скопировать» (буфер обмена + запись в журнал). Спека `mcp.md` M-8; README; тест `mcp_connect_snippet_quotes_path_and_uses_sibling_binary`. Версия не поднималась.
+
 ## 29.12.2026 — Настройка «перезаписывать при выгрузке по умолчанию» в GUI (сессия 8, доп. 114)
 - «Настройки» → секция «Выгрузка на Диск»: чекбокс `overwrite_uploads` («Перезаписывать существующие файлы при выгрузке по умолчанию»), переключатель сразу сохраняет настройку; `Root.overwrite_uploads_setting` синхронизируется в `refresh`; галочка в окне «Выгрузить на Диск» по-прежнему берёт значение настройки при открытии и остаётся разовой. CLI: `settings --overwrite-uploads on|off`. Спеки `ui.md` UI-7, `settings.md` S-2; README; тест `settings_persist_and_default_dir_applies` (проверяет сохранение). Версия не поднималась.
 
