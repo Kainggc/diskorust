@@ -52,7 +52,7 @@ GUI, `yadirust-cli.exe` и `yadirust-mcp.exe` работают вместе: п�
 
 ## Для продвинутых
 
-**CLI** (`yadirust-cli.exe`): `status`, `list`, `task <id>`, `download <ссылка>`, `upload <пути> --dest <папка>`, `pause`, `resume`, `verify`, `remove`, `publish`, `unpublish`, `settings`, `login`, `logout`, `account`, `remote`, `connection`, `update-check`. Подсказка по всем командам: `yadirust-cli.exe --help`.
+**CLI** (`yadirust-cli.exe`): `status`, `list`, `task <id>`, `download <ссылка>`, `upload <пути> --dest <папка>`, `pause`, `resume`, `verify`, `remove`, `publish`, `unpublish`, `settings`, `login`, `logout`, `account`, `remote`, `connection`, `update-check`. Подсказка по всем командам: `yadirust-cli.exe --help`. Токен для входа передаётся не в аргументах, а в stdin: `yadirust-cli.exe login --token-stdin` (вход по коду — просто `yadirust-cli.exe login`).
 
 **MCP** (`yadirust-mcp.exe`): 17 инструментов для ИИ-агентов — статус и подключение, список задач, деталь и файлы задачи, добавление скачивания и выгрузки, пауза/продолжить, переименование, пропуск файлов, проверка хэшей, удаление, обзор своего Диска, настройки, проверка обновлений. Публикация и снятие с публикации — в GUI или через `yadirust-cli publish/unpublish`. Подключение и примеры — в [docs/mcp-examples.md](docs/mcp-examples.md).
 

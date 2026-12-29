@@ -17,7 +17,8 @@ use yd_service::{ControlClient, CreateDownloadRequest, CreateUploadRequest, Sett
     about = "CLI для Yadirust (через запущенное приложение)"
 )]
 struct Args {
-    /// Путь к control.json (по умолчанию — профиль текущего пользователя).
+    /// Путь к control.json (по умолчанию — рядом с yadirust.exe, портативно;
+    /// переопределяется YADIRUST_DATA_DIR).
     #[arg(long, global = true)]
     control_file: Option<PathBuf>,
     #[command(subcommand)]
@@ -116,8 +117,14 @@ enum Cmd {
     Account,
     /// Проверить обновления программы на GitHub.
     UpdateCheck,
-    /// Подключить аккаунт: с токеном — сразу, без него — вход по коду на странице Яндекса.
-    Login { token: Option<String> },
+    /// Подключить аккаунт: без аргументов — вход по коду на странице Яндекса;
+    /// `--token-stdin` — прочитать OAuth-токен из стандартного ввода.
+    Login {
+        /// Прочитать OAuth-токен из stdin (не из аргументов — чтобы токен не
+        /// попал в список процессов и историю команд); пустая строка — ошибка.
+        #[arg(long)]
+        token_stdin: bool,
+    },
     /// Отключить аккаунт (удалить сохранённый токен).
     Logout,
     /// Содержимое папки на своём Диске.
@@ -545,9 +552,17 @@ async fn main() -> Result<()> {
                 println!("Аккаунт не подключён. Подключить: yadirust-cli login <OAuth-токен>");
             }
         }
-        Cmd::Login { token } => {
-            if let Some(token) = token {
-                match client.set_token(&token).await {
+        Cmd::Login { token_stdin } => {
+            if token_stdin {
+                use std::io::Read;
+                let mut token = String::new();
+                std::io::stdin().read_to_string(&mut token)?;
+                let token = token.trim();
+                if token.is_empty() {
+                    eprintln!("Ошибка: пустой токен в stdin.");
+                    std::process::exit(1);
+                }
+                match client.set_token(token).await {
                     Ok(acc) => {
                         let login = acc
                             .account
