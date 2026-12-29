@@ -291,6 +291,8 @@ pub struct TaskRuntime {
     pub slots: OnceLock<Arc<Vec<FileSlot>>>,
     touched: Mutex<Vec<u32>>,
     inflight: Mutex<Vec<u32>>,
+    /// Кэш созданных папок на Диске (общий для всех воркеров выгрузки).
+    pub(crate) folder_cache: upload::FolderCache,
 }
 
 impl TaskRuntime {
@@ -312,6 +314,7 @@ impl TaskRuntime {
             slots: OnceLock::new(),
             touched: Mutex::new(Vec::new()),
             inflight: Mutex::new(Vec::new()),
+            folder_cache: upload::FolderCache::default(),
         }
     }
 
@@ -1722,15 +1725,54 @@ impl Engine {
                     return RunOutcome::Failed(format!("запись списка файлов: {e}"));
                 }
             }
-            // Папки на Диске создаём заранее (включая пустые).
-            for d in &scan.dirs {
-                if rt.cancel.is_cancelled() {
-                    return stop_outcome(rt);
-                }
-                if let Err(e) = self.api.create_folder(d).await
-                    && !e.is_retryable()
-                {
-                    tracing::warn!("папка {d} на Диске не создана: {e}");
+            // Папки на Диске создаём заранее (включая пустые): родители раньше
+            // детей (по глубине), внутри уровня — параллельно с ограничением;
+            // успехи попадают в folder_cache задачи, поэтому upload_one не
+            // повторяет create_folder для каждого файла/попытки.
+            if !scan.dirs.is_empty() {
+                let mut dirs = scan.dirs.clone();
+                dirs.sort_by_key(|d| (d.matches('/').count(), d.clone()));
+                dirs.dedup();
+                let max_depth = dirs
+                    .iter()
+                    .map(|d| d.matches('/').count())
+                    .max()
+                    .unwrap_or(0);
+                let folder_conc = self.concurrency().clamp(4, 16);
+                for depth in 1..=max_depth {
+                    let group: Vec<String> = dirs
+                        .iter()
+                        .filter(|d| d.matches('/').count() == depth)
+                        .cloned()
+                        .collect();
+                    if group.is_empty() {
+                        continue;
+                    }
+                    if rt.cancel.is_cancelled() {
+                        return stop_outcome(rt);
+                    }
+                    use futures::StreamExt;
+                    let mut stream = futures::stream::iter(group.into_iter().map(|d| {
+                        let engine = self.clone();
+                        let rt = rt.clone();
+                        async move {
+                            let res = upload::ensure_folder_cached(&engine, &rt, &d).await;
+                            (d, res)
+                        }
+                    }))
+                    .buffer_unordered(folder_conc);
+                    while let Some((d, res)) = stream.next().await {
+                        match res {
+                            upload::FolderOutcome::Ok => {}
+                            upload::FolderOutcome::Stopped => return stop_outcome(rt),
+                            upload::FolderOutcome::Failed(e) => {
+                                tracing::warn!("папка {d} на Диске не создана: {e}");
+                            }
+                        }
+                    }
+                    if rt.cancel.is_cancelled() {
+                        return stop_outcome(rt);
+                    }
                 }
             }
             let slots: Vec<FileSlot> = entries

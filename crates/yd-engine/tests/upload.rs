@@ -42,6 +42,12 @@ struct Mock {
     corrupt_md5: HashSet<String>,
     /// Число запросов метаданных GET /v1/disk/resources?fields=size,md5.
     meta_calls: u32,
+    /// Число PUT-запросов создания папок.
+    folder_calls: u32,
+    /// Задержка создания папки (мс) и сколько папок создаётся одновременно.
+    folder_delay_ms: u64,
+    folder_inflight: u32,
+    max_parallel_folders: u32,
 }
 
 #[derive(Clone)]
@@ -79,7 +85,20 @@ async fn h_href(State(st): State<St>, Query(q): Query<HashMap<String, String>>) 
 
 async fn h_folder(State(st): State<St>, Query(q): Query<HashMap<String, String>>) -> Response {
     let path = q.get("path").cloned().unwrap_or_default();
+    let delay_ms = {
+        let mut m = st.mock.lock().unwrap();
+        m.folder_calls += 1;
+        m.folder_inflight += 1;
+        if m.folder_inflight > m.max_parallel_folders {
+            m.max_parallel_folders = m.folder_inflight;
+        }
+        m.folder_delay_ms
+    };
+    if delay_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+    }
     let mut m = st.mock.lock().unwrap();
+    m.folder_inflight = m.folder_inflight.saturating_sub(1);
     if m.folders.insert(path.clone()) {
         (
             StatusCode::CREATED,
@@ -872,4 +891,54 @@ async fn content_range_412_restarts_upload_from_zero() {
         .filter(|(_, r, _)| r.as_deref() == Some("bytes 0-4095/9000"))
         .collect();
     assert_eq!(firsts.len(), 2, "после 412 файл грузится заново с нуля");
+}
+
+#[tokio::test]
+async fn folders_are_created_once_and_in_parallel() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    for i in 0..8 {
+        let sub = src.join(format!("sub{i}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("f.bin"), vec![i as u8; 32]).unwrap();
+    }
+    let (mock, base) = mock_server();
+    {
+        let mut m = mock.lock().unwrap();
+        m.folder_delay_ms = 60;
+    }
+    let engine = engine_for(dir.path(), &base, Some("tok"));
+    let id = engine
+        .create_upload_task(
+            vec![src.clone()],
+            "/backups",
+            TaskOptions {
+                concurrency: Some(8),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    engine
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    let m = mock.lock().unwrap();
+    // 1 корневая папка + 8 подпапок, каждая ровно один раз (ни файлы, ни ретраи
+    // не создают их повторно).
+    assert_eq!(
+        m.folder_calls, 9,
+        "лишние create_folder: {}",
+        m.folder_calls
+    );
+    assert!(
+        m.max_parallel_folders >= 2,
+        "папки создавались последовательно (max={})",
+        m.max_parallel_folders
+    );
 }

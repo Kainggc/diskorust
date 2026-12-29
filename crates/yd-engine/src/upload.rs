@@ -20,7 +20,7 @@
 use crate::download::{backoff, sleep_cancel};
 use crate::engine::{Engine, EngineConfig, FileSlot, TaskRuntime, add_task_bytes};
 use crate::verify::hash_file;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -33,6 +33,98 @@ use yd_core::{FileStatus, HashAlgo, fs_path};
 
 /// Размер чанка чтения файла при выгрузке.
 const CHUNK_BYTES: usize = 256 * 1024;
+
+/// Кэш созданных на Диске папок на время задачи: каждая папка создаётся
+/// один раз (даже если в ней тысячи файлов и они ретраятся), разные папки
+/// создаются параллельно — воркеры ждут только свою папку.
+#[derive(Default)]
+pub(crate) struct FolderCache {
+    slots: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<bool>>>>,
+}
+
+impl FolderCache {
+    async fn slot(&self, dir: &str) -> Arc<tokio::sync::Mutex<bool>> {
+        let mut m = self.slots.lock().await;
+        m.entry(dir.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(false)))
+            .clone()
+    }
+
+    async fn forget(&self, dir: &str, slot: &Arc<tokio::sync::Mutex<bool>>) {
+        let mut m = self.slots.lock().await;
+        if m.get(dir).is_some_and(|s| Arc::ptr_eq(s, slot)) {
+            m.remove(dir);
+        }
+    }
+}
+
+/// Итог обеспечения папки на Диске.
+pub(crate) enum FolderOutcome {
+    Ok,
+    Stopped,
+    Failed(String),
+}
+
+/// Создать папку на Диске с ретраями (409 уже существует — ок, как в
+/// `DiskClient::create_folder`). Возвращает `Stopped` при паузе/отмене.
+async fn create_folder_with_retry(
+    engine: &Arc<Engine>,
+    rt: &TaskRuntime,
+    dir: &str,
+) -> FolderOutcome {
+    let cfg = &engine.config;
+    let max_attempts = cfg.retries.max(1);
+    let mut failures: u32 = 0;
+    loop {
+        if rt.cancel.is_cancelled() {
+            return FolderOutcome::Stopped;
+        }
+        match engine.api.create_folder(dir).await {
+            Ok(()) => return FolderOutcome::Ok,
+            Err(e) => {
+                if !e.is_retryable() || failures + 1 >= max_attempts {
+                    return FolderOutcome::Failed(format!("папка {dir}: {e}"));
+                }
+                failures += 1;
+                if sleep_cancel(rt, failure_delay(&e, cfg, failures)).await {
+                    return FolderOutcome::Stopped;
+                }
+            }
+        }
+    }
+}
+
+/// Создать папку один раз на задачу (кэш + параллельность): повторные файлы
+/// и ретраи не шлют `create_folder` заново, воркеры в одной папке ждут
+/// первого создания, разные папки создаются одновременно.
+pub(crate) async fn ensure_folder_cached(
+    engine: &Arc<Engine>,
+    rt: &TaskRuntime,
+    dir: &str,
+) -> FolderOutcome {
+    let slot = rt.folder_cache.slot(dir).await;
+    let mut created = slot.lock().await;
+    if *created {
+        return FolderOutcome::Ok;
+    }
+    let res = create_folder_with_retry(engine, rt, dir).await;
+    match res {
+        FolderOutcome::Ok => {
+            *created = true;
+            FolderOutcome::Ok
+        }
+        FolderOutcome::Stopped => {
+            drop(created);
+            rt.folder_cache.forget(dir, &slot).await;
+            FolderOutcome::Stopped
+        }
+        FolderOutcome::Failed(e) => {
+            drop(created);
+            rt.folder_cache.forget(dir, &slot).await;
+            FolderOutcome::Failed(e)
+        }
+    }
+}
 
 /// Файл, найденный обходом локальных путей.
 #[derive(Clone, Debug)]
@@ -527,25 +619,17 @@ async fn upload_one(
     slot.set_error(None);
     rt.begin_file(idx);
 
-    // Папка назначения на Диске (идемпотентно: 409 «уже существует» — ок).
+    // Папка назначения на Диске: создаётся один раз на задачу (кэш), а не
+    // на каждый файл/попытку; 409 «уже существует» — ок.
     if let Some(parent) = remote_parent(&slot.remote_path) {
-        let mut failures = 0u32;
-        loop {
-            if rt.cancel.is_cancelled() {
-                return UploadOutcome::Stopped;
-            }
-            match engine.api.create_folder(&parent).await {
-                Ok(()) => break,
-                Err(e) => {
-                    if !e.is_retryable() || failures + 1 >= max_attempts {
-                        return UploadOutcome::Failed(format!("папка {parent}: {e}"));
-                    }
-                    failures += 1;
-                    if sleep_cancel(rt, failure_delay(&e, cfg, failures)).await {
-                        return UploadOutcome::Stopped;
-                    }
-                }
-            }
+        let res = tokio::select! {
+            _ = rt.cancel.cancelled() => FolderOutcome::Stopped,
+            r = ensure_folder_cached(engine, rt, &parent) => r,
+        };
+        match res {
+            FolderOutcome::Ok => {}
+            FolderOutcome::Stopped => return UploadOutcome::Stopped,
+            FolderOutcome::Failed(e) => return UploadOutcome::Failed(e),
         }
     }
 
