@@ -1331,6 +1331,9 @@ impl Root {
             mcp_connect_snippet()
         };
         let connect_copy = connect_snippet.clone();
+        let skill_text = mcp_agent_skill(&connect_snippet);
+        let skill_copy = skill_text.clone();
+        let skill_save = skill_text.clone();
         if self.mcp_allowed_paths_setting.is_empty() {
             paths_col = paths_col.child(
                 div()
@@ -1502,7 +1505,67 @@ impl Root {
                                 div()
                                     .text_xs()
                                     .text_color(pal.muted)
-                                    .child("Подключение агента"),
+                                    .child("Навык для агента"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Сначала попробуйте этот способ: готовая инструкция SKILL.md — что умеет Diskorust, как подключить MCP-сервер, правила безопасности и частые запросы. Вставьте её агенту в чат или положите файл в папку навыков — агент сам разберётся, что делать."),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("mcp-skill-copy")
+                                            .label("Скопировать навык")
+                                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    skill_copy.clone(),
+                                                ));
+                                                this.push_log(
+                                                    "Навык для агента скопирован в буфер.",
+                                                );
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("mcp-skill-save")
+                                            .label("Сохранить SKILL.md…")
+                                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                                let text = skill_save.clone();
+                                                let pending = this.pending_msg.clone();
+                                                std::thread::spawn(move || {
+                                                    if let Some(path) = rfd::FileDialog::new()
+                                                        .add_filter("Markdown", &["md"])
+                                                        .set_file_name("SKILL.md")
+                                                        .save_file()
+                                                    {
+                                                        let msg = match std::fs::write(&path, text) {
+                                                            Ok(_) => format!(
+                                                                "Навык агента сохранён: {}",
+                                                                path.display()
+                                                            ),
+                                                            Err(e) => format!(
+                                                                "Ошибка: не удалось сохранить навык: {e}"
+                                                            ),
+                                                        };
+                                                        pending.lock().unwrap().push(msg);
+                                                    }
+                                                });
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Подключение агента вручную"),
                             )
                             .child(
                                 div()
@@ -1547,7 +1610,7 @@ impl Root {
                                             .text_xs()
                                             .text_color(pal.muted)
                                             .whitespace_normal()
-                                            .child("Вставьте в config.yaml агента (например, Hermes) — путь к diskorust-mcp.exe уже подставлен."),
+                                            .child("Запасной способ: если агент не смог сам настроить MCP по навыку — скопируйте строку и вставьте в config.yaml агента (например, Hermes). Путь к diskorust-mcp.exe уже подставлен."),
                                     ),
                             )
                             .child(

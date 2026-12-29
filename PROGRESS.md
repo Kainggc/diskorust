@@ -1,5 +1,9 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 30.12.2026 — Навык SKILL.md для агентов и перенос текста в настройках MCP (сеанс 8, доп. 140)
+- `ui_settings.rs`: пояснение «Вставьте в config.yaml агента…» получило `flex_1().min_w_0()` — переносится и не выходит за край окна (коммит 26d84a5).
+- `util.rs::mcp_agent_skill(snippet)`: шаблон SKILL.md с frontmatter `name: diskorust`, YAML-подключением, списком 20 инструментов, правилами безопасности и частыми запросами; в MCP-вкладке блок «Навык для агента» с кнопками «Скопировать навык» и «Сохранить SKILL.md…» (rfd save_file в фоне); в режиме конфиденциальности путь маскируется. Тест `agent_skill_contains_connection_and_tools`; спека M-9.
+
 ## 30.12.2026 — Отдельные звуки WAV для завершения и ошибки (сеанс 8, доп. 139)
 - `AppSettings`: `notify_sound_file` разделён на `notify_sound_file_complete` и `notify_sound_file_error`; `SettingsPatch`/CLI (`--notify-sound-file-complete`, `--notify-sound-file-error`, `--clear-notify-sound-file-complete/error`), сервис валидирует каждый WAV отдельно.
 - GUI «Уведомления»: две строки — «Звук для завершения» и «Звук для ошибки», у каждой свои «Выбрать WAV…», «Проверить», «Системный»; `PickKind::{NotifySoundComplete, NotifySoundError}`; воспроизведение берёт WAV соответствующего события.
