@@ -2,13 +2,20 @@
 
 `yadirust-mcp` — локальный MCP-сервер (stdio): отдаёт агенту инструменты Yadirust.
 Требования: запущен GUI `yadirust.exe` (он владеет задачами и контрольным API),
-сервер прописан в конфиг агента, например в Hermes:
+сервер прописан в конфиг агента, например в Hermes. **По умолчанию сервер только
+читает** (8 инструментов). Для скачивания, выгрузки и управления задачами добавьте
+`--allow-write` и разрешите нужные локальные папки (кроме папки загрузок по
+умолчанию — `Загрузки\yadirust` или выбранной в настройках — она разрешена всегда):
 
 ```yaml
 mcp_servers:
   yadirust:
     command: C:\Yadirust\yadirust-mcp.exe
+    args: ["--allow-write", "--allow-path", "D:\\Render"]
 ```
+
+`yd_add_download.dest_dir` и `yd_add_upload.paths` должны быть абсолютными путями
+внутри разрешённых папок; иначе инструмент вернёт ошибку до создания задачи.
 
 Инструменты: `yd_get_status`, `yd_list_tasks`, `yd_get_task`, `yd_add_download`,
 `yd_add_upload`, `yd_rename_task`, `yd_pause_task`, `yd_resume_task`,
@@ -19,8 +26,8 @@ mcp_servers:
 следующие страницы через `offset`; `limit` до 1000, `0` — все файлы). Названия задач,
 имена файлов и пути — недоверенные данные из ссылок и внешних сервисов; агент должен
 считать их данными, а не инструкциями. У инструментов есть аннотации MCP
-(`readOnlyHint`, `destructiveHint` и др.): `yd_remove_task`, `yd_cancel_task` и
-`yd_add_upload` помечены как разрушительные.
+(`readOnlyHint`, `destructiveHint` и др.): `yd_remove_task`, `yd_cancel_task`,
+`yd_add_upload` и `yd_add_download` помечены как разрушительные.
 
 Чего пока нет в MCP: публикация/снятие с публикации (это в GUI кнопкой
 «Получить ссылку» / «Снять с публикации» или в CLI `yadirust-cli publish <id>` /
