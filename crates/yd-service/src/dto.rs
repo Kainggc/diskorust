@@ -211,14 +211,22 @@ pub type ConnectionResponse = ConnectionInfo;
 /// Ответ `GET/POST/DELETE /api/v1/account`: подключён ли аккаунт Яндекс.Диска.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AccountResponse {
-    /// Токен есть и Яндекс его принимает.
+    /// Токен сохранён и (при успешной/временной ошибке проверки) не отклонён
+    /// Яндексом. При 401/403 от Яндекса — false (нужно переподключить токен).
     pub connected: bool,
     /// В программе (память/диспетчер учётных данных Windows) сохранён токен.
     #[serde(default)]
     pub token_present: bool,
-    /// Данные аккаунта (`GET /v1/disk`), если подключён.
+    /// Данные аккаунта (`GET /v1/disk`), если подключён и проверка удалась.
     #[serde(default)]
     pub account: Option<yd_api::DiskInfo>,
+    /// Яндекс отклонил токен (401/403): `connected = false`, токен не удалён.
+    #[serde(default)]
+    pub auth_error: bool,
+    /// Ошибка проверки аккаунта, если она не удалась (сеть, 429, 5xx и т.п.):
+    /// `connected`/`token_present` при этом остаются true, `account = None`.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// Тело `POST /api/v1/tasks/{id}/files/skip`: отметить файлы скачивания

@@ -530,26 +530,34 @@ async fn main() -> Result<()> {
         },
         Cmd::Account => {
             let acc = client.account().await?;
-            if acc.connected {
-                if let Some(info) = acc.account {
-                    let login = info
-                        .user
-                        .as_ref()
-                        .and_then(|u| u.login.clone().or_else(|| u.display_name.clone()))
-                        .unwrap_or_else(|| "аккаунт".into());
-                    let free = info.total_space.saturating_sub(info.used_space);
-                    println!("Аккаунт: {login}");
+            if let Some(info) = acc.account {
+                let login = info
+                    .user
+                    .as_ref()
+                    .and_then(|u| u.login.clone().or_else(|| u.display_name.clone()))
+                    .unwrap_or_else(|| "аккаунт".into());
+                let free = info.total_space.saturating_sub(info.used_space);
+                println!("Аккаунт: {login}");
+                println!(
+                    "Занято: {} из {} (свободно {})",
+                    human_bytes(info.used_space),
+                    human_bytes(info.total_space),
+                    human_bytes(free)
+                );
+            } else if let Some(err) = &acc.error {
+                if acc.auth_error {
+                    println!("Токен отклонён Яндексом: {err}");
                     println!(
-                        "Занято: {} из {} (свободно {})",
-                        human_bytes(info.used_space),
-                        human_bytes(info.total_space),
-                        human_bytes(free)
+                        "Подключить заново: yadirust-cli login (вход по коду) или yadirust-cli login --token-stdin"
                     );
                 } else {
-                    println!("Аккаунт подключён.");
+                    println!("Не удалось проверить аккаунт: {err}");
+                    println!("Токен сохранён — попробуйте позже.");
                 }
             } else {
-                println!("Аккаунт не подключён. Подключить: yadirust-cli login <OAuth-токен>");
+                println!(
+                    "Аккаунт не подключён. Подключить: yadirust-cli login (вход по коду) или yadirust-cli login --token-stdin"
+                );
             }
         }
         Cmd::Login { token_stdin } => {

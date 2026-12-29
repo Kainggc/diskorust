@@ -269,24 +269,43 @@ async fn h_patch_settings(
     Ok(Json(st.svc.update_settings(&patch)?))
 }
 
-async fn h_account(State(st): State<ApiState>) -> Result<Json<AccountResponse>, ApiErr> {
-    match st.svc.account_info().await {
-        Ok(info) => Ok(Json(AccountResponse {
+/// Собрать ответ об аккаунте: 401/403 от Яндекса — токен отклонён
+/// (`auth_error = true`, `connected = false`), остальные ошибки проверки
+/// (сеть, 429, 5xx) — токен остаётся сохранённым (`connected = token_present`,
+/// `error = Some(...)`, `account = None`), чтобы GUI/CLI не писали «не подключён».
+fn account_response(
+    result: Result<yd_api::DiskInfo, yd_api::ApiError>,
+    token_present: bool,
+) -> AccountResponse {
+    match result {
+        Ok(info) => AccountResponse {
             connected: true,
             token_present: true,
             account: Some(info),
-        })),
-        Err(e) if e.status() == Some(401) => Ok(Json(AccountResponse {
+            auth_error: false,
+            error: None,
+        },
+        Err(e) if matches!(e.status(), Some(401) | Some(403)) && token_present => AccountResponse {
             connected: false,
-            token_present: st.svc.token_present(),
+            token_present,
             account: None,
-        })),
-        Err(_e) => Ok(Json(AccountResponse {
-            connected: false,
-            token_present: st.svc.token_present(),
+            auth_error: true,
+            error: Some(e.to_string()),
+        },
+        Err(e) => AccountResponse {
+            connected: token_present,
+            token_present,
             account: None,
-        })),
+            auth_error: false,
+            error: Some(e.to_string()),
+        },
     }
+}
+
+async fn h_account(State(st): State<ApiState>) -> Result<Json<AccountResponse>, ApiErr> {
+    let token_present = st.svc.token_present();
+    let res = st.svc.account_info().await;
+    Ok(Json(account_response(res, token_present)))
 }
 
 async fn h_set_token(
@@ -298,6 +317,8 @@ async fn h_set_token(
             connected: true,
             token_present: true,
             account: Some(info),
+            auth_error: false,
+            error: None,
         })),
         Err(e) => Err(ApiErr::new(
             StatusCode::BAD_REQUEST,
@@ -313,6 +334,8 @@ async fn h_logout(State(st): State<ApiState>) -> Result<Json<AccountResponse>, A
         connected: false,
         token_present: false,
         account: None,
+        auth_error: false,
+        error: None,
     }))
 }
 
@@ -428,7 +451,17 @@ pub(crate) async fn start(svc: Arc<AppService>) -> CoreResult<ControlServer> {
 
 #[cfg(test)]
 mod tests {
-    use super::token_matches;
+    use super::{account_response, token_matches};
+    use yd_api::{ApiError, DiskInfo};
+
+    fn api_err(status: u16) -> ApiError {
+        ApiError::Api {
+            status,
+            code: "Test".into(),
+            message: format!("HTTP {status}"),
+            retry_after: None,
+        }
+    }
 
     #[test]
     fn token_compare() {
@@ -436,5 +469,49 @@ mod tests {
         assert!(!token_matches("abc123", "abc124"));
         assert!(!token_matches("abc", "abc123"));
         assert!(!token_matches("", "x"));
+    }
+
+    #[test]
+    fn account_error_is_auth_only_for_401_403() {
+        let no_token = account_response(Err(api_err(401)), false);
+        assert!(!no_token.connected);
+        assert!(!no_token.token_present);
+        assert!(!no_token.auth_error);
+
+        let denied = account_response(Err(api_err(401)), true);
+        assert!(!denied.connected);
+        assert!(denied.token_present);
+        assert!(denied.auth_error);
+        assert!(denied.error.is_some());
+
+        let forbidden = account_response(Err(api_err(403)), true);
+        assert!(forbidden.auth_error);
+        assert!(!forbidden.connected);
+
+        for status in [429u16, 500, 502, 503] {
+            let transient = account_response(Err(api_err(status)), true);
+            assert!(
+                transient.connected,
+                "status {status}: токен остаётся подключённым"
+            );
+            assert!(transient.token_present);
+            assert!(!transient.auth_error);
+            assert!(transient.account.is_none());
+            assert!(transient.error.is_some());
+        }
+
+        let ok = account_response(
+            Ok(DiskInfo {
+                total_space: 1,
+                used_space: 0,
+                trashed_size: None,
+                user: None,
+            }),
+            true,
+        );
+        assert!(ok.connected);
+        assert!(!ok.auth_error);
+        assert!(ok.error.is_none());
+        assert!(ok.account.is_some());
     }
 }
