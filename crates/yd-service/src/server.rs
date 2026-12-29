@@ -324,12 +324,27 @@ async fn h_set_token(
             auth_error: false,
             error: None,
         })),
-        Err(e) => Err(ApiErr::new(
-            StatusCode::BAD_REQUEST,
-            "bad_token",
-            e.to_string(),
-        )),
+        Err(e) => Err(map_set_token_error(e)),
     }
+}
+
+/// Ошибка `set_token`: неверный/пустой токен — 400 `bad_token`, сбой
+/// сохранения в диспетчере учётных данных — 500 `token_save_failed`,
+/// остальное (сеть, 429, 5xx) — 502 `yandex_api` (это не «неверный токен»).
+fn map_set_token_error(e: yd_api::ApiError) -> ApiErr {
+    if let yd_api::ApiError::Api { status, code, .. } = &e {
+        if *status == 400 && matches!(code.as_str(), "EmptyToken" | "BadToken") {
+            return ApiErr::new(StatusCode::BAD_REQUEST, "bad_token", e.to_string());
+        }
+        if code == "TokenSaveFailed" {
+            return ApiErr::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "token_save_failed",
+                e.to_string(),
+            );
+        }
+    }
+    ApiErr::new(StatusCode::BAD_GATEWAY, "yandex_api", e.to_string())
 }
 
 async fn h_logout(State(st): State<ApiState>) -> Result<Json<AccountResponse>, ApiErr> {

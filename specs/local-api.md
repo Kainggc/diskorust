@@ -6,7 +6,7 @@
   Проверка: `control_api::auth_required_and_status_ok`, `server::tests::token_compare`.
 - **A-2. Обнаружение — `control.json`.** Рядом с `yadirust.exe` (или в `YADIRUST_DATA_DIR`) пишется `{api_version, port, token, pid}`; удаляется при штатной остановке. Файл создаётся сразу с приватной DACL и атомарно подменяется (temp-файл в той же папке + `MoveFileExW` с заменой; `file_acl::write_private_file`) — без промежутка, когда токен доступен другим; см. S-6. Клиенты берут путь через свой `--control-file` или ищут рядом с собой/в своей папке данных.
   Проверка: `control::tests::control_info_roundtrip`, `control_api::client_download_default_folder_and_settings`.
-- **A-3. Конверт ошибок.** `{"error":{"code","message"}}`. Маппинг: `NotFound` → 404 `not_found`, `InvalidInput` → 400 `bad_request`, `CoreError::Api` → 502 `api_error`, прочее → 500 `internal`. Специальные коды: 401 `unauthorized`, 400 `bad_token`, 400 `no_token`, 502 `yandex_api`, 502 `update_check_failed`.
+- **A-3. Конверт ошибок.** `{"error":{"code","message"}}`. Маппинг: `NotFound` → 404 `not_found`, `InvalidInput` → 400 `bad_request`, `CoreError::Api` → 502 `api_error`, прочее → 500 `internal`. Специальные коды: 401 `unauthorized`, 400 `bad_token` (только неверный/пустой токен), 500 `token_save_failed` (не удалось сохранить токен в диспетчере учётных данных), 400 `no_token`, 502 `yandex_api` (в т.ч. сеть/429/5xx при проверке токена), 502 `update_check_failed`.
   Проверка: `client_download_default_folder_and_settings`, `account_token_flow_and_remote_listing`.
 - **A-4. Маршруты `/api/v1`:**
 
@@ -26,7 +26,7 @@
 | `GET /connection` | `ConnectionInfo` (IP/страна/город/провайдер «глазами Яндекса») |
 | `GET /updates` | `UpdateStatus {current, latest, has_update, url, notes?, assets}` |
 | `GET/DELETE /account` | `AccountResponse {connected, token_present, account?, auth_error, error?}`: 401/403 от Яндекса → `connected=false, auth_error=true`; сеть/429/5xx → `connected=token_present=true, error=Some(...), account=null` (не «не подключён») / отключить аккаунт (удалить токен) |
-| `POST /account/token` | `{token}` — проверить и сохранить токен; ошибки 400 `bad_token` |
+| `POST /account/token` | `{token}` — проверить и сохранить токен; ошибки: 400 `bad_token` (Яндекс отклонил), 500 `token_save_failed`, 502 `yandex_api` (сеть/429/5xx — не неверный токен) |
 | `POST/GET /account/device` | запустить вход по коду / состояние `DeviceState`; `verification_url` только `https://oauth.yandex.ru/...`, `slow_down` увеличивает интервал опроса |
 | `GET/PUT /remote` | содержимое папки на Диске (`?path=&limit=&offset=`) / создать папку `{path}` (U-8) |
 

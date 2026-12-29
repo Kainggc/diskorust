@@ -631,7 +631,17 @@ impl AppService {
                 if self.persist_token
                     && let Err(e) = crate::account::save_token(&token)
                 {
-                    tracing::warn!("не удалось сохранить токен в диспетчере учётных данных: {e}");
+                    // Не сохранили — не делаем вид, что аккаунт подключён:
+                    // после перезапуска токена бы не было.
+                    self.api.set_token(prev);
+                    return Err(ApiError::Api {
+                        status: 500,
+                        code: "TokenSaveFailed".into(),
+                        message: format!(
+                            "не удалось сохранить токен в диспетчере учётных данных Windows: {e}"
+                        ),
+                        retry_after: None,
+                    });
                 }
                 let now = now_unix();
                 let new_meta = match refresh_token.filter(|s| !s.trim().is_empty()) {
@@ -661,12 +671,18 @@ impl AppService {
             Err(e) => {
                 self.api.set_token(prev);
                 *self.token_meta.write().unwrap_or_else(|e| e.into_inner()) = prev_meta;
-                Err(ApiError::Api {
-                    status: 400,
-                    code: "BadToken".into(),
-                    message: format!("Яндекс не принял токен: {e}"),
-                    retry_after: None,
-                })
+                if matches!(e.status(), Some(400 | 401 | 403)) {
+                    Err(ApiError::Api {
+                        status: 400,
+                        code: "BadToken".into(),
+                        message: format!("Яндекс не принял токен: {e}"),
+                        retry_after: None,
+                    })
+                } else {
+                    // Сеть/таймаут/429/5xx — это не «неверный токен»: отдаём
+                    // исходную ошибку, чтобы пользователь видел реальную причину.
+                    Err(e)
+                }
             }
         }
     }
@@ -857,7 +873,7 @@ impl AppService {
                             Err(e) => DeviceState {
                                 state: "error".to_string(),
                                 message: Some(format!(
-                                    "токен получен, но Яндекс его не принял: {e}"
+                                    "токен получен, но подключить аккаунт не удалось: {e}"
                                 )),
                                 ..Default::default()
                             },
@@ -1257,5 +1273,23 @@ mod tests {
             refreshed_at: None,
         };
         assert!(token_needs_refresh(&unknown, now));
+    }
+
+    #[tokio::test]
+    async fn token_check_network_error_is_not_bad_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        // Закрытый порт: ошибка соединения (не ответ Яндекса о токене).
+        let svc =
+            AppService::with_options(paths, Some("http://127.0.0.1:1".into()), false).unwrap();
+        let err = svc.set_token("some-token").await.unwrap_err();
+        assert!(
+            !matches!(&err, ApiError::Api { code, .. } if code == "BadToken"),
+            "сетевая ошибка не должна выглядеть как неверный токен: {err}"
+        );
+        assert!(
+            matches!(err, ApiError::Http(_)),
+            "ожидали сетевую ошибку: {err}"
+        );
     }
 }
