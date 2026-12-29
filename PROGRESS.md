@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — аудит, п.13 (3/3): чужой файл того же размера не считается готовым без хэша (сессия 8, доп. 102)
+- `download.rs` `download_one`: ранний возврат `Done` для существующего итогового файла теперь только при включённой проверке хэша и совпадении (раньше при `verify_after_download=false` хватало совпадения размера — чужой файл с тем же размером считался скачанным). Без проверки хэша файл перекачивается в `.part` и заменяет итоговый. Тест `existing_same_size_file_is_not_trusted_without_hash_check` (20 КБ, чужой файл того же размера → итог совпадает с источником, файл реально скачан). Спеки `download.md` D-9/D-14. Проверено: `cargo test -p yd-engine --test download` (22 ok).
+
 ## 29.12.2026 — аудит, п.13 (2/3): sync_all перед переименованием .part (сессия 8, доп. 101)
 - `download.rs`: `sync_file_before_rename(part)` — перед `rename` открывает `.part` на запись и вызывает `sync_all` (Windows `FlushFileBuffers`, Unix `fsync`); ошибка → файл `Failed` с «не удалось сбросить .part на диск», итоговое имя не появляется. Тест `sync_before_rename_flushes_and_renames` (unit, async). Спека `download.md` D-8. Проверено: `cargo test -p yd-engine` (21 download ok).
 

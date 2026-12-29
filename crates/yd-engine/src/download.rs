@@ -940,7 +940,10 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
         None
     };
 
-    // Итоговый файл уже на месте и совпадает (например, сбой между rename и чекпоинтом).
+    // Итоговый файл уже на месте и совпадает (например, сбой между rename и
+    // чекпоинтом). Верить одному размеру нельзя: при выключенной проверке
+    // хэша чужой файл того же размера не должен считаться готовым — тогда
+    // качаем заново (в `.part` и с заменой).
     if slot.size > 0
         && let Ok(m) = tokio::fs::metadata(fs_path(&target)).await
         && m.len() == slot.size
@@ -954,7 +957,7 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
                     _ => false,
                 }
             }
-            _ => true,
+            _ => false,
         };
         if ok {
             if tokio::fs::metadata(fs_path(&part)).await.is_ok() {

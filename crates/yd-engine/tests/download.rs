@@ -1606,3 +1606,36 @@ async fn wrong_content_range_total_is_rejected() {
     assert_eq!(status, TaskStatus::Completed);
     assert_eq!(std::fs::read(dest.join("share/bad.bin")).unwrap(), full);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn existing_same_size_file_is_not_trusted_without_hash_check() {
+    let full = gen_data(20_000, 9);
+    let mock = MockBuilder::new("share")
+        .file("/good.bin", full.clone())
+        .start()
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    std::fs::create_dir_all(dest.join("share")).unwrap();
+    // Чужой файл с тем же именем и тем же размером, но другим содержимым.
+    std::fs::write(dest.join("share/good.bin"), vec![0xAAu8; full.len()]).unwrap();
+
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+    let id = engine
+        .download_now(
+            &mock.link("K"),
+            dest.clone(),
+            TaskOptions {
+                verify: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let status = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
+    assert_eq!(status, TaskStatus::Completed);
+    // Файл перекачан, а не принят за готовый по одному размеру.
+    assert_eq!(std::fs::read(dest.join("share/good.bin")).unwrap(), full);
+    assert!(!dest.join("share/good.bin.part").exists());
+    assert!(!mock.ranges().is_empty(), "файл должен был скачаться");
+}
