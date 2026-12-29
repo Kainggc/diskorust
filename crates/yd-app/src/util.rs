@@ -145,6 +145,7 @@ pub(crate) enum SettingsTab {
     Appearance,
     Account,
     Mcp,
+    About,
 }
 
 // ---------- Экран (Root view) ----------

@@ -2,6 +2,7 @@
 //! единицы, целостность, обновления, аккаунт (вход по коду / токен).
 
 use crate::Root;
+use crate::icon_image;
 use crate::prelude::*;
 use crate::theme::*;
 use crate::util::*;
@@ -582,6 +583,7 @@ impl Root {
             SettingsTab::Mcp => return self.render_settings_mcp(cx),
             SettingsTab::Appearance => return self.render_settings_appearance(cx),
             SettingsTab::Account => return self.render_settings_account(cx),
+            SettingsTab::About => return self.render_settings_about(cx),
             SettingsTab::General => {}
         }
         let theme = active_theme();
@@ -937,77 +939,6 @@ impl Root {
                                     .text_color(pal.muted)
                                     .whitespace_normal()
                                     .child("Галочка в окне «Выгрузить на Диск» будет отмечена сразу. В самом окне её можно снять или поставить для отдельной выгрузки — это разовое значение, оно не меняет настройку."),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .child("Обновления"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("settings-check-updates")
-                                            .label(if self.update_checking {
-                                                "Проверяю…"
-                                            } else {
-                                                "Проверить обновления"
-                                            })
-                                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                                this.spawn_update_check();
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .text_xs()
-                                            .text_color(match &self.update_result {
-                                                Some(Ok(u)) if u.has_update => pal.accent_text,
-                                                Some(Err(_)) => pal.err,
-                                                _ => pal.muted,
-                                            })
-                                            .child(self.update_summary()),
-                                    ),
-                            )
-                            .child(if let Some(url) = self
-                                .update_result
-                                .as_ref()
-                                .and_then(|r| r.as_ref().ok())
-                                .filter(|u| u.has_update)
-                                .map(|u| u.url.clone())
-                            {
-                                let u_open = url.clone();
-                                div()
-                                    .id("settings-release-link")
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .text_color(pal.accent_text)
-                                    .child(format!("Открыть страницу релиза: {url}"))
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                        this.open_url(u_open.clone(), cx);
-                                    }))
-                                    .into_any_element()
-                            } else {
-                                div().into_any_element()
-                            })
-                            .child(
-                                Checkbox::new("settings-updates-on-start")
-                                    .checked(self.updates_on_start)
-                                    .label("Проверять обновления при запуске (не чаще раза в сутки)")
-                                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
-                                        this.on_toggle_updates(*checked, cx)
-                                    })),
                             ),
                     )
                     .child({
@@ -1439,6 +1370,249 @@ impl Root {
                     cx.notify();
                 }))
             })
+            .child({
+                let b = Button::new("settings-tab-about").label("О программе");
+                let b = if active == SettingsTab::About {
+                    b.primary()
+                } else {
+                    b
+                };
+                b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                    this.settings_tab = SettingsTab::About;
+                    cx.notify();
+                }))
+            })
+            .into_any_element()
+    }
+
+    /// Вкладка «О программе»: название, версия, автор/лицензия и обновления.
+    pub(crate) fn render_settings_about(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+        div()
+            .id("settings-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_start()
+            .justify_center()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    if let Some((sx, sy, bx, by)) = this.settings_drag {
+                        let dx = f32::from(ev.position.x) - sx;
+                        let dy = f32::from(ev.position.y) - sy;
+                        if dx.abs() + dy.abs() > 2.0 {
+                            this.settings_dragged = true;
+                        }
+                        let vp = window.viewport_size();
+                        let max_x = ((f32::from(vp.width) - 560.0) / 2.0 - 8.0).max(0.0);
+                        let max_y = (f32::from(vp.height) - 160.0).max(48.0);
+                        this.settings_offset_x = (bx + dx).clamp(-max_x, max_x);
+                        this.settings_offset_y = (by + dy).clamp(8.0, max_y);
+                        cx.notify();
+                    }
+                } else if this.settings_drag.is_some() {
+                    this.settings_drag = None;
+                }
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                if this.settings_dragged {
+                    this.settings_dragged = false;
+                } else {
+                    this.close_settings(cx);
+                }
+            }))
+            .child(
+                div()
+                    .id("settings-panel")
+                    .mt(px(self.settings_offset_y))
+                    .ml(px(self.settings_offset_x))
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(560.))
+                    .max_w(relative(0.9))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, ev: &MouseDownEvent, _w, cx| {
+                                            this.start_settings_drag(ev, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("Настройки"),
+                                    ),
+                            )
+                            .child(
+                                Button::new("settings-close")
+                                    .ghost()
+                                    .label("Закрыть")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.close_settings(cx)
+                                    })),
+                            ),
+                    )
+                    .child(self.render_settings_tabs(SettingsTab::About, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("О программе"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        img(icon_image())
+                                            .w(px(96.))
+                                            .h(px(96.))
+                                            .rounded(px(20.)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_lg()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(pal.text)
+                                                    .child("Diskorust"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(pal.accent_text)
+                                                    .child(format!(
+                                                        "Версия {}",
+                                                        env!("CARGO_PKG_VERSION")
+                                                    )),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Портативный клиент для скачивания и выгрузки файлов Яндекс.Диска и Облака Mail.ru."),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Автор: Redgitor Petrov · лицензия GPL-3.0"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Обновления"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("settings-check-updates")
+                                            .label(if self.update_checking {
+                                                "Проверяю…"
+                                            } else {
+                                                "Проверить обновления"
+                                            })
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                                this.spawn_update_check();
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(match &self.update_result {
+                                                Some(Ok(u)) if u.has_update => pal.accent_text,
+                                                Some(Err(_)) => pal.err,
+                                                _ => pal.muted,
+                                            })
+                                            .child(self.update_summary()),
+                                    ),
+                            )
+                            .child(if let Some(url) = self
+                                .update_result
+                                .as_ref()
+                                .and_then(|r| r.as_ref().ok())
+                                .filter(|u| u.has_update)
+                                .map(|u| u.url.clone())
+                            {
+                                let u_open = url.clone();
+                                div()
+                                    .id("settings-release-link")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(pal.accent_text)
+                                    .child(format!("Открыть страницу релиза: {url}"))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                        this.open_url(u_open.clone(), cx);
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                div().into_any_element()
+                            })
+                            .child(
+                                Checkbox::new("settings-updates-on-start")
+                                    .checked(self.updates_on_start)
+                                    .label("Проверять обновления при запуске (не чаще раза в сутки)")
+                                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
+                                        this.on_toggle_updates(*checked, cx)
+                                    })),
+                            ),
+                    )
+
+            )
             .into_any_element()
     }
 
