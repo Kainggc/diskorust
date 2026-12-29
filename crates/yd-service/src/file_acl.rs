@@ -1,15 +1,22 @@
-//! Ограничение прав на файлы с токеном/секретом: на Windows — DACL только
-//! владельцу (Owner Rights), SYSTEM и администраторам, без наследования.
-//! Best-effort для `restrict_to_owner`; `write_private_file` создаёт файл
-//! сразу с этой DACL (без окна, когда файл доступен всем) и атомарно
-//! подменяет целевой путь (temp + rename).
+//! Портативные права на файлы данных.
+//!
+//! Файлы `state.db`, `control.json` и папка `logs` не привязываются к SID
+//! пользователя: после переустановки Windows (или переноса на другой ПК)
+//! owner-only DACL старого аккаунта не пустил бы нового пользователя к базе.
+//! Новые файлы наследуют права папки данных; старые owner-only DACL от 0.9.x
+//! при запуске возвращаются к наследованию (`restore_inherited_acl`).
+//! Атомарная запись `control.json` (temp + rename) сохраняется.
 
-/// Ограничить права на существующий файл (см. модуль). Ошибки не возвращаются.
-pub fn restrict_to_owner(path: &std::path::Path) {
+/// Вернуть файлу/папке наследование прав от родительского каталога (Windows).
+/// Best-effort: если файл не существует или нет прав — тихо ничего не делает.
+/// На не-Windows — no-op (целевая платформа Windows).
+pub fn restore_inherited_acl(path: &std::path::Path) {
     #[cfg(windows)]
     {
         let p = yd_core::fs_path(path);
-        let _ = imp::restrict(&p);
+        if let Some(parent) = p.parent() {
+            let _ = imp::restore_inherited(&p, parent);
+        }
     }
     #[cfg(not(windows))]
     {
@@ -17,232 +24,21 @@ pub fn restrict_to_owner(path: &std::path::Path) {
     }
 }
 
-/// Ограничить права на выделенную папку приложения (например, `logs`) и всё,
-/// что в ней создаётся, только владельцу: на Windows — наследуемая DACL
-/// `D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, на Unix — 0700.
-/// Не применять к общей папке программы/данных: снятие наследования затронет
-/// посторонние файлы пользователя. Best-effort: ошибки не возвращаются.
-pub fn restrict_dir_to_owner(path: &std::path::Path) {
+/// Атомарно записать файл (temp в той же папке + rename), с обычными
+/// наследуемыми от папки правами. Используется для `control.json`.
+pub fn write_atomic_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        let p = yd_core::fs_path(path);
-        let _ = imp::restrict_with_sddl(&p, imp::DIR_SDDL);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        let _ = path;
-    }
-}
-
-/// Атомарно записать файл, создав его сразу с приватной DACL (только владелец,
-/// SYSTEM, администраторы; на Unix — режим 0600). Используется для `control.json`.
-pub fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        imp::write_private(&yd_core::fs_path(path), bytes)
+        imp::write_atomic(&yd_core::fs_path(path), bytes)
     }
     #[cfg(not(windows))]
     {
-        imp_unix::write_private(path, bytes)
-    }
-}
-
-#[cfg(windows)]
-mod imp {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
-    };
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
-    };
-    use windows_sys::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FlushFileBuffers,
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, WriteFile,
-    };
-
-    // D:P — защищённая DACL (наследуемые ACE снимаются); FA — полный доступ:
-    // OW — владелец объекта, SY — SYSTEM, BA — администраторы.
-    const SDDL: &str = "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)";
-    /// Для папки — те же права, но наследуемые на создаваемые файлы/папки.
-    pub const DIR_SDDL: &str = "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
-    const SDDL_REVISION_1: u32 = 1;
-
-    fn wide(s: &OsStr) -> Vec<u16> {
-        s.encode_wide().chain(std::iter::once(0)).collect()
-    }
-
-    pub fn restrict(path: &Path) -> Result<(), ()> {
-        restrict_with_sddl(path, SDDL)
-    }
-
-    pub fn restrict_with_sddl(path: &Path, sddl_str: &str) -> Result<(), ()> {
-        let sddl = wide(OsStr::new(sddl_str));
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: sddl — валидная UTF-16 строка с нулём; sd освобождается LocalFree.
-        let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                std::ptr::null_mut(),
-            )
-        };
-        if ok == 0 || sd.is_null() {
-            return Err(());
-        }
-        let res = (|| -> Result<(), ()> {
-            let mut present = 0;
-            let mut dacl: *mut ACL = std::ptr::null_mut();
-            let mut defaulted = 0;
-            // SAFETY: sd — валидный дескриптор безопасности; адреса локальны.
-            let ok =
-                unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
-            if ok == 0 || present == 0 || dacl.is_null() {
-                return Err(());
-            }
-            let wpath = wide(path.as_os_str());
-            // SAFETY: wpath — валидная строка с нулём; DACL живёт до LocalFree.
-            let err = unsafe {
-                SetNamedSecurityInfoW(
-                    wpath.as_ptr(),
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    dacl,
-                    std::ptr::null(),
-                )
-            };
-            if err != 0 { Err(()) } else { Ok(()) }
-        })();
-        // SAFETY: sd получен от ConvertStringSecurityDescriptor… и ещё не освобождён.
-        unsafe {
-            LocalFree(sd);
-        }
-        res
-    }
-
-    /// Создать temp-файл в той же папке сразу с приватной DACL, записать байты
-    /// и атомарно заменить целевой файл (`MoveFileExW` с REPLACE_EXISTING).
-    pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        if bytes.len() > u32::MAX as usize {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "файл слишком большой",
-            ));
-        }
-        let sddl = wide(OsStr::new(SDDL));
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: sddl — валидная UTF-16 строка с нулём; sd освобождается LocalFree.
-        let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut sd,
-                std::ptr::null_mut(),
-            )
-        };
-        if ok == 0 || sd.is_null() {
-            return Err(std::io::Error::last_os_error());
-        }
-        let res = (|| -> std::io::Result<()> {
-            let parent = path.parent().unwrap_or_else(|| Path::new("."));
-            let name = path.file_name().ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "нет имени")
-            })?;
-            let tmp = parent.join(format!(
-                ".{}.{}.tmp",
-                name.to_string_lossy(),
-                uuid::Uuid::new_v4().simple()
-            ));
-            let wtmp = wide(tmp.as_os_str());
-            let sa = SECURITY_ATTRIBUTES {
-                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: sd,
-                bInheritHandle: 0,
-            };
-            // SAFETY: wtmp — валидная строка с нулём; sa.lpSecurityDescriptor — валидный sd.
-            let h = unsafe {
-                CreateFileW(
-                    wtmp.as_ptr(),
-                    GENERIC_WRITE,
-                    0,
-                    &sa,
-                    CREATE_NEW,
-                    FILE_ATTRIBUTE_NORMAL,
-                    std::ptr::null_mut(),
-                )
-            };
-            if h == INVALID_HANDLE_VALUE {
-                return Err(std::io::Error::last_os_error());
-            }
-            let write_res = (|| -> std::io::Result<()> {
-                let mut written: u32 = 0;
-                // SAFETY: h — открытый дескриптор, bytes валиден на время вызова.
-                let ok = unsafe {
-                    WriteFile(
-                        h,
-                        bytes.as_ptr().cast(),
-                        bytes.len() as u32,
-                        &mut written,
-                        std::ptr::null_mut(),
-                    )
-                };
-                if ok == 0 || written as usize != bytes.len() {
-                    return Err(std::io::Error::last_os_error());
-                }
-                // SAFETY: h — открытый дескриптор файла.
-                if unsafe { FlushFileBuffers(h) } == 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            })();
-            // SAFETY: h открыт выше и больше не используется.
-            unsafe {
-                CloseHandle(h);
-            }
-            if let Err(e) = write_res {
-                let _ = std::fs::remove_file(yd_core::fs_path(&tmp));
-                return Err(e);
-            }
-            let wtarget = wide(path.as_os_str());
-            // SAFETY: wtmp/wtarget — валидные UTF-16 строки с нулём; h закрыт.
-            let moved = unsafe {
-                MoveFileExW(
-                    wtmp.as_ptr(),
-                    wtarget.as_ptr(),
-                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-                )
-            };
-            if moved == 0 {
-                let e = std::io::Error::last_os_error();
-                let _ = std::fs::remove_file(yd_core::fs_path(&tmp));
-                return Err(e);
-            }
-            Ok(())
-        })();
-        // SAFETY: sd получен от ConvertStringSecurityDescriptor… и ещё не освобождён.
-        unsafe {
-            LocalFree(sd);
-        }
-        res
+        imp_unix::write_atomic(path, bytes)
     }
 }
 
 /// DACL объекта в строковом SDDL-виде (для тестов, что запуск не меняет права
-/// папки данных). Только Windows и тестовая сборка.
+/// папки данных и что старые приватные DACL возвращаются к наследованию).
 #[cfg(all(windows, test))]
 pub(crate) fn dacl_sddl(path: &std::path::Path) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
@@ -257,8 +53,7 @@ pub(crate) fn dacl_sddl(path: &std::path::Path) -> Option<String> {
         .chain(std::iter::once(0))
         .collect();
     let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    // SAFETY: w — валидная UTF-16 строка с нулём; указатели локальны и
-    // освобождаются LocalFree ниже.
+    // SAFETY: w — валидная UTF-16 строка с нулём; sd освобождается ниже.
     let err = unsafe {
         GetNamedSecurityInfoW(
             w.as_ptr(),
@@ -307,12 +102,220 @@ pub(crate) fn dacl_sddl(path: &std::path::Path) -> Option<String> {
     out
 }
 
+/// Выставить файлу приватную owner-only DACL (как в 0.9.9) — только для теста
+/// миграции старых файлов.
+#[cfg(all(windows, test))]
+pub(crate) fn apply_private_dacl_for_test(path: &std::path::Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+    const SDDL: &str = "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)";
+    let sddl: Vec<u16> = SDDL.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut sd,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(
+        ok,
+        0,
+        "ConvertStringSecurityDescriptor: {}",
+        std::io::Error::last_os_error()
+    );
+    let mut present = 0;
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut defaulted = 0;
+    let ok = unsafe { GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted) };
+    assert_ne!(ok, 0);
+    let w: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let err = unsafe {
+        SetNamedSecurityInfoW(
+            w.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            dacl,
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(err, 0, "SetNamedSecurityInfoW: {err}");
+    unsafe {
+        LocalFree(sd);
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
+    };
+    use windows_sys::Win32::Security::Authorization::{
+        GetNamedSecurityInfoW, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, UNPROTECTED_DACL_SECURITY_INFORMATION,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FlushFileBuffers,
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, WriteFile,
+    };
+
+    fn wide(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// Восстановить наследование DACL от родительского каталога.
+    pub fn restore_inherited(path: &Path, parent: &Path) -> Result<(), ()> {
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let wparent = wide(parent.as_os_str());
+        // SAFETY: wparent — валидная UTF-16 строка с нулём; sd освобождается ниже.
+        let err = unsafe {
+            GetNamedSecurityInfoW(
+                wparent.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        if err != 0 || sd.is_null() || dacl.is_null() {
+            if !sd.is_null() {
+                unsafe {
+                    LocalFree(sd);
+                }
+            }
+            return Err(());
+        }
+        let wpath = wide(path.as_os_str());
+        // SAFETY: wpath — валидная строка с нулём; DACL принадлежит sd и жив на время вызова.
+        let err = unsafe {
+            SetNamedSecurityInfoW(
+                wpath.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null_mut(),
+            )
+        };
+        // SAFETY: sd получен от GetNamedSecurityInfoW и больше не нужен.
+        unsafe {
+            LocalFree(sd);
+        }
+        if err == 0 { Ok(()) } else { Err(()) }
+    }
+
+    /// Создать temp-файл в той же папке, записать байты и атомарно заменить
+    /// целевой файл (`MoveFileExW` с REPLACE_EXISTING). Права файла — обычные,
+    /// наследуемые от папки данных (портативно после переустановки Windows).
+    pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        if bytes.len() > u32::MAX as usize {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "файл слишком большой",
+            ));
+        }
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let name = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "нет имени"))?;
+        let tmp = parent.join(format!(
+            ".{}.{}.tmp",
+            name.to_string_lossy(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let wtmp = wide(tmp.as_os_str());
+        // SAFETY: wtmp — валидная строка с нулём; обычные атрибуты для портативности.
+        let h = unsafe {
+            CreateFileW(
+                wtmp.as_ptr(),
+                GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        if h == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let write_res = (|| -> std::io::Result<()> {
+            let mut written: u32 = 0;
+            // SAFETY: h — открытый дескриптор, bytes валиден на время вызова.
+            let ok = unsafe {
+                WriteFile(
+                    h,
+                    bytes.as_ptr().cast(),
+                    bytes.len() as u32,
+                    &mut written,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 || written as usize != bytes.len() {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: h — открытый дескриптор файла.
+            if unsafe { FlushFileBuffers(h) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })();
+        // SAFETY: h открыт выше и больше не используется.
+        unsafe {
+            CloseHandle(h);
+        }
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(yd_core::fs_path(&tmp));
+            return Err(e);
+        }
+        let wtarget = wide(path.as_os_str());
+        // SAFETY: wtmp/wtarget — валидные UTF-16 строки с нулём; h закрыт.
+        let moved = unsafe {
+            MoveFileExW(
+                wtmp.as_ptr(),
+                wtarget.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if moved == 0 {
+            let e = std::io::Error::last_os_error();
+            let _ = std::fs::remove_file(yd_core::fs_path(&tmp));
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(not(windows))]
 mod imp_unix {
     use std::io::Write;
     use std::path::Path;
 
-    pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
         let name = path.file_name().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "нет имени файла")
@@ -322,14 +325,10 @@ mod imp_unix {
             name.to_string_lossy(),
             uuid::Uuid::new_v4().simple()
         ));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut f = opts.open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         let res = (|| -> std::io::Result<()> {
             f.write_all(bytes)?;
             f.sync_all()?;
@@ -347,181 +346,13 @@ mod imp_unix {
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
-    unsafe fn wide_string(p: *mut u16) -> String {
-        let mut n = 0usize;
-        while unsafe { *p.add(n) } != 0 {
-            n += 1;
-        }
-        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
-    }
-
     #[test]
-    fn restrict_creates_owner_only_dacl() {
-        let dir = std::env::temp_dir().join("yadirust_acl_test");
-        let _ = std::fs::create_dir_all(&dir);
-        let p = dir.join("token.json");
-        std::fs::write(&p, b"{}").unwrap();
-        super::restrict_to_owner(&p);
-        assert_eq!(std::fs::read(&p).unwrap(), b"{}");
-        let _ = std::fs::remove_file(&p);
-        let _ = std::fs::remove_dir(&dir);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn restrict_dir_creates_owner_only_inheritable_dacl() {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Security::Authorization::{
-            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
-            SE_FILE_OBJECT,
-        };
-        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
-        let dir = tempfile::tempdir().unwrap();
-        let sub = dir.path().join("data");
-        std::fs::create_dir_all(&sub).unwrap();
-        restrict_dir_to_owner(&sub);
-        let w: Vec<u16> = sub
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        let err = unsafe {
-            GetNamedSecurityInfoW(
-                w.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut sd,
-            )
-        };
-        assert_eq!(err, 0, "GetNamedSecurityInfoW: {err}");
-        let mut s: *mut u16 = std::ptr::null_mut();
-        let ok = unsafe {
-            ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                sd,
-                1,
-                DACL_SECURITY_INFORMATION,
-                &mut s,
-                std::ptr::null_mut(),
-            )
-        };
-        assert_ne!(ok, 0);
-        let sddl = unsafe { wide_string(s) };
-        assert!(sddl.contains("OW"), "{sddl}");
-        assert!(sddl.contains("OICI"), "наследование на вложенные: {sddl}");
-        for bad in [";WD", ";AU", ";BU"] {
-            assert!(!sddl.contains(bad), "лишний доступ {bad}: {sddl}");
-        }
-        // Файл внутри папки наследует приватную DACL.
-        let child = sub.join("state.db");
-        std::fs::write(&child, b"x").unwrap();
-        let mut sd2: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        let cw: Vec<u16> = child
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let err = unsafe {
-            GetNamedSecurityInfoW(
-                cw.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut sd2,
-            )
-        };
-        assert_eq!(err, 0);
-        let mut s2: *mut u16 = std::ptr::null_mut();
-        let ok = unsafe {
-            ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                sd2,
-                1,
-                DACL_SECURITY_INFORMATION,
-                &mut s2,
-                std::ptr::null_mut(),
-            )
-        };
-        assert_ne!(ok, 0);
-        let child_sddl = unsafe { wide_string(s2) };
-        assert!(child_sddl.contains("OW"), "{child_sddl}");
-        assert!(!child_sddl.contains(";AU"), "{child_sddl}");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn write_private_file_has_owner_only_dacl() {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Foundation::LocalFree;
-        use windows_sys::Win32::Security::Authorization::{
-            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
-            SE_FILE_OBJECT,
-        };
-        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+    fn write_atomic_file_is_atomic_and_leaves_no_temp() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("control.json");
-        write_private_file(&p, b"{}").unwrap();
-        let w: Vec<u16> = p
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        let err = unsafe {
-            GetNamedSecurityInfoW(
-                w.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut sd,
-            )
-        };
-        assert_eq!(err, 0, "GetNamedSecurityInfoW: {err}");
-        let mut s: *mut u16 = std::ptr::null_mut();
-        let ok = unsafe {
-            ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                sd,
-                1,
-                DACL_SECURITY_INFORMATION,
-                &mut s,
-                std::ptr::null_mut(),
-            )
-        };
-        assert_ne!(ok, 0);
-        let mut len = 0;
-        unsafe {
-            while *s.add(len) != 0 {
-                len += 1;
-            }
-            let sddl = String::from_utf16_lossy(std::slice::from_raw_parts(s, len));
-            LocalFree(s.cast());
-            LocalFree(sd);
-            assert!(sddl.contains("OW"), "{sddl}");
-            assert!(sddl.contains("SY"), "{sddl}");
-            assert!(sddl.contains("BA"), "{sddl}");
-            for denied in ["WD", "AU", "BU"] {
-                assert!(!sddl.contains(denied), "лишний SID {denied}: {sddl}");
-            }
-        }
-    }
-
-    #[test]
-    fn write_private_file_is_atomic_and_leaves_no_temp() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("control.json");
-        write_private_file(&p, b"{\"v\":1}").unwrap();
+        write_atomic_file(&p, b"{\"v\":1}").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"{\"v\":1}");
-        write_private_file(&p, b"{\"v\":2}").unwrap();
+        write_atomic_file(&p, b"{\"v\":2}").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"{\"v\":2}");
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -529,5 +360,40 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "остались temp-файлы: {leftovers:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn write_atomic_file_inherits_folder_dacl() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("probe.txt");
+        std::fs::write(&probe, b"x").unwrap();
+        let target = dir.path().join("control.json");
+        write_atomic_file(&target, b"{}").unwrap();
+        assert_eq!(
+            dacl_sddl(&target).unwrap(),
+            dacl_sddl(&probe).unwrap(),
+            "права control.json должны наследоваться от папки, а не быть owner-only"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restore_inherited_acl_removes_private_dacl() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("probe.txt");
+        std::fs::write(&probe, b"x").unwrap();
+        let old = dir.path().join("state.db");
+        std::fs::write(&old, b"{}").unwrap();
+        apply_private_dacl_for_test(&old);
+        let private = dacl_sddl(&old).unwrap();
+        assert!(private.contains("OW"), "ожидали owner-only DACL: {private}");
+        assert_ne!(private, dacl_sddl(&probe).unwrap());
+        restore_inherited_acl(&old);
+        assert_eq!(
+            dacl_sddl(&old).unwrap(),
+            dacl_sddl(&probe).unwrap(),
+            "после восстановления наследования DACL совпадает с обычным файлом папки"
+        );
     }
 }

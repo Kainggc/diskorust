@@ -39,10 +39,10 @@ pub fn write_control_info(path: &Path, info: &ControlInfo) -> std::io::Result<()
     }
     let json = serde_json::to_vec_pretty(info)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    // В control.json лежит Bearer-токен локального API: файл создаётся сразу с
-    // DACL только владельцу (без окна «доступ всем») и атомарно подменяется
-    // (temp + rename) — см. file_acl::write_private_file.
-    crate::file_acl::write_private_file(path, &json)?;
+    // control.json лежит в папке данных портативно и наследует её права:
+    // owner-only DACL старого аккаунта после переустановки Windows помешал бы
+    // новому пользователю. Атомарность (temp + rename) сохраняется.
+    crate::file_acl::write_atomic_file(path, &json)?;
     Ok(())
 }
 

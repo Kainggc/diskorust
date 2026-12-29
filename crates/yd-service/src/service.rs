@@ -87,25 +87,24 @@ impl AppService {
         persist_token: bool,
     ) -> CoreResult<Arc<Self>> {
         paths.ensure_dirs()?;
-        // Папка данных по умолчанию — папка с программой (портативно), и в ней
-        // могут лежать посторонние файлы пользователя (Downloads, рабочий стол,
-        // общая папка). Её DACL не меняем: защищаем только выделенные объекты
-        // приложения — logs, state.db и control.json.
+        // Портативные файлы данных (state.db, control.json, logs) не получают
+        // owner-only DACL: после переустановки Windows (новый SID) старую базу
+        // должен открыть новый пользователь. Новые файлы наследуют права папки,
+        // а старые приватные DACL от 0.9.x возвращаем к наследованию.
         let logs = paths.logs_dir();
         if logs.is_dir() {
-            crate::file_acl::restrict_dir_to_owner(&logs);
+            crate::file_acl::restore_inherited_acl(&logs);
             if let Ok(rd) = std::fs::read_dir(yd_core::fs_path(&logs)) {
                 for e in rd.flatten() {
-                    if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                        crate::file_acl::restrict_to_owner(&e.path());
-                    }
+                    crate::file_acl::restore_inherited_acl(&e.path());
                 }
             }
         }
+        crate::file_acl::restore_inherited_acl(&paths.db_path());
+        crate::file_acl::restore_inherited_acl(&paths.control_json());
+        // state.db хранит настройки/историю задач; токен и Client secret — не в
+        // базе, а в диспетчере учётных данных Windows.
         let mut store = Store::open(paths.db_path())?;
-        // В state.db настройки/история задач — доступ только владельцу (токен и
-        // Client secret хранятся не в базе, а в диспетчере учётных данных Windows).
-        crate::file_acl::restrict_to_owner(&paths.db_path());
         // Схема настроек: если их записала более новая версия программы —
         // не загружаем (иначе старая версия молча потеряла бы новые поля
         // при первой же перезаписи настроек).
@@ -1154,7 +1153,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn startup_does_not_change_data_dir_dacl() {
+    fn startup_leaves_data_files_inherited_from_folder() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         std::fs::create_dir_all(&data).unwrap();
@@ -1165,10 +1164,43 @@ mod tests {
             before, after,
             "запуск не должен менять DACL общей папки данных (портативный режим)"
         );
-        let logs = crate::file_acl::dacl_sddl(&data.join("logs")).expect("DACL папки logs");
-        assert!(
-            logs.contains("OW") && logs.contains("OICI"),
-            "выделенная папка logs должна получать приватную наследуемую DACL: {logs}"
+        let probe_dir = data.join("probe_dir");
+        std::fs::create_dir_all(&probe_dir).unwrap();
+        assert_eq!(
+            crate::file_acl::dacl_sddl(&data.join("logs")).unwrap(),
+            crate::file_acl::dacl_sddl(&probe_dir).unwrap(),
+            "logs должен наследовать права папки данных, а не owner-only DACL"
+        );
+        let probe_file = data.join("probe.txt");
+        std::fs::write(&probe_file, b"x").unwrap();
+        assert_eq!(
+            crate::file_acl::dacl_sddl(&data.join("state.db")).unwrap(),
+            crate::file_acl::dacl_sddl(&probe_file).unwrap(),
+            "state.db должен наследовать права папки данных (доступен после переустановки Windows)"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn old_private_state_db_acl_is_restored_to_inherited() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        {
+            let _svc =
+                AppService::with_options(AppPaths::with_data_dir(&data), None, false).unwrap();
+        }
+        let db = data.join("state.db");
+        let probe = data.join("probe.txt");
+        std::fs::write(&probe, b"x").unwrap();
+        let expected = crate::file_acl::dacl_sddl(&probe).unwrap();
+        crate::file_acl::apply_private_dacl_for_test(&db);
+        assert_ne!(crate::file_acl::dacl_sddl(&db).unwrap(), expected);
+        let _svc = AppService::with_options(AppPaths::with_data_dir(&data), None, false).unwrap();
+        assert_eq!(
+            crate::file_acl::dacl_sddl(&db).unwrap(),
+            expected,
+            "старая owner-only DACL state.db должна вернуться к наследованию"
         );
     }
 
