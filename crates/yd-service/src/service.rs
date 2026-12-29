@@ -1257,16 +1257,19 @@ mod tests {
             .update_settings(&SettingsPatch {
                 concurrency: Some(4),
                 default_dest_dir: Some(custom.clone()),
+                overwrite_uploads: Some(true),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(resp.settings.concurrency, 4);
         assert_eq!(resp.default_dest_dir, custom);
+        assert!(resp.settings.overwrite_uploads);
         assert_eq!(svc.engine().concurrency(), 4);
 
         drop(svc);
         let svc2 = AppService::new(paths).unwrap();
         assert_eq!(svc2.settings().concurrency, 4);
+        assert!(svc2.settings().overwrite_uploads);
         assert_eq!(svc2.settings().default_download_dir(), custom);
         assert_eq!(svc2.settings_response().default_dest_dir, custom);
 

@@ -99,6 +99,9 @@ enum Cmd {
         /// Единицы размеров файлов: gb или mb.
         #[arg(long, value_parser = ["gb", "mb"])]
         files_format: Option<String>,
+        /// Перезаписывать существующие файлы при выгрузке по умолчанию: on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        overwrite_uploads: Option<String>,
         /// ClientID приложения Яндекс OAuth (для входа по коду).
         #[arg(long)]
         oauth_client_id: Option<String>,
@@ -401,6 +404,7 @@ async fn main() -> Result<()> {
             concurrency,
             total_format,
             files_format,
+            overwrite_uploads,
             oauth_client_id,
             oauth_client_secret_stdin,
             clear_oauth_client_secret,
@@ -415,6 +419,7 @@ async fn main() -> Result<()> {
                 && concurrency.is_none()
                 && total_format.is_none()
                 && files_format.is_none()
+                && overwrite_uploads.is_none()
                 && oauth_client_id.is_none()
                 && !oauth_client_secret_stdin
                 && !clear_oauth_client_secret
@@ -565,6 +570,7 @@ async fn main() -> Result<()> {
                         concurrency,
                         total_format,
                         files_format,
+                        overwrite_uploads: overwrite_uploads.as_deref().map(|v| v == "on"),
                         oauth_client_id,
                         oauth_client_secret,
                         check_updates_on_start: check_updates.as_deref().map(|v| v == "on"),

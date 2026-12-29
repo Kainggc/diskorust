@@ -139,6 +139,32 @@ impl Root {
         cx.notify();
     }
 
+    /// Переключить настройку «перезаписывать существующие файлы при выгрузке».
+    pub(crate) fn on_toggle_overwrite_uploads(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.overwrite_uploads_setting = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                overwrite_uploads: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Перезапись при выгрузке по умолчанию {}.",
+                    if checked {
+                        "включена"
+                    } else {
+                        "выключена"
+                    }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     /// Переключить гео проверки подключения через сторонний ipwho.is.
     pub(crate) fn on_toggle_netcheck_geo(&mut self, checked: bool, cx: &mut Context<Self>) {
         self.netcheck_geo_setting = checked;
@@ -1258,6 +1284,35 @@ impl Root {
                                     ),
                             )
 
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Выгрузка на Диск"),
+                            )
+                            .child(
+                                Checkbox::new("settings-overwrite-uploads")
+                                    .checked(self.overwrite_uploads_setting)
+                                    .label("Перезаписывать существующие файлы при выгрузке по умолчанию")
+                                    .on_click(cx.listener(
+                                        |this, checked: &bool, _w, cx| {
+                                            this.on_toggle_overwrite_uploads(*checked, cx)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Галочка в окне «Выгрузить на Диск» будет отмечена сразу. В самом окне её можно снять или поставить для отдельной выгрузки — это разовое значение, оно не меняет настройку."),
+                            ),
                     )
                     .child(
                         div()
