@@ -8,7 +8,19 @@
 //!    и получает OAuth-токен.
 //!
 //! Требуется зарегистрированное приложение Яндекс OAuth с правом «Доступ к Диску»
-//! (`client_id`, при необходимости `client_secret`). Реализация — этап 9.
+//! (`client_id`; `client_secret` необязателен и передаётся, только если задан).
+//!
+//! Про PKCE: Яндекс поддерживает `code_challenge`/`code_verifier` в сценарии
+//! authorization code (`authorize?response_type=code` → `/token` с `code`),
+//! но не в используемом здесь screen-code-oauth (`POST /device/code`,
+//! `grant_type=device_code`) — в документации Яндекса для device flow
+//! параметров PKCE нет, поэтому здесь они не применяются. Секрет приложения
+//! не обязателен: запросы `/device/code` его не содержат, а в `/token`
+//! `client_secret` добавляется только при наличии в настройках.
+//!
+//! После получения токена Яндекс отдаёт `refresh_token` и `expires_in`;
+//! `OAuthClient::refresh_token` обменивает refresh-токен на новый access-токен
+//! (`grant_type=refresh_token`).
 
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +68,12 @@ pub struct OAuthToken {
     pub token_type: Option<String>,
     #[serde(default)]
     pub expires_in: Option<u64>,
+    /// Refresh-токен (Яндекс отдаёт его вместе с access-токеном; срок жизни
+    /// refresh-токена совпадает со сроком жизни access-токена).
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
 }
 
 /// Ответ `POST /device/code`: коды для устройства и пользователя.
@@ -221,6 +239,40 @@ impl OAuthClient {
             _ => Err(Self::err_from(status.as_u16(), &body)),
         }
     }
+
+    /// Обновить access-токен по refresh-токену (`grant_type=refresh_token`).
+    /// `client_secret` необязателен (передаётся, если задан).
+    pub async fn refresh_token(
+        &self,
+        app: &OAuthApp,
+        refresh_token: &str,
+    ) -> Result<OAuthToken, String> {
+        let mut form: Vec<(&str, String)> = vec![
+            ("grant_type", "refresh_token".to_string()),
+            ("refresh_token", refresh_token.to_string()),
+            ("client_id", app.client_id.clone()),
+        ];
+        if let Some(s) = app.client_secret.as_deref()
+            && !s.is_empty()
+        {
+            form.push(("client_secret", s.to_string()));
+        }
+        let resp = self
+            .http
+            .post(format!("{}/token", self.base))
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| format!("сеть: {e}"))?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if status.is_success() {
+            serde_json::from_str::<OAuthToken>(&body)
+                .map_err(|e| format!("разбор токена: {e}; {body}"))
+        } else {
+            Err(Self::err_from(status.as_u16(), &body))
+        }
+    }
 }
 
 fn urlencode(s: &str) -> String {
@@ -296,6 +348,36 @@ mod tests {
             TokenPoll::Token(t) => assert_eq!(t.access_token, "AQAAA_token"),
             TokenPoll::Pending | TokenPoll::SlowDown => panic!("ожидали токен"),
         }
+    }
+
+    #[tokio::test]
+    async fn refresh_token_exchange_and_parsing() {
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .and(body_string_contains("refresh_token=1%3Aold"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "AQAAA_new",
+                "refresh_token": "1:new",
+                "expires_in": 31536000,
+                "token_type": "bearer"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let oc = OAuthClient::with_base(reqwest::Client::new(), server.uri());
+        let app = OAuthApp {
+            client_id: "cid".into(),
+            client_secret: None,
+        };
+        let tok = oc.refresh_token(&app, "1:old").await.unwrap();
+        assert_eq!(tok.access_token, "AQAAA_new");
+        assert_eq!(tok.refresh_token.as_deref(), Some("1:new"));
+        assert_eq!(tok.expires_in, Some(31536000));
     }
 
     #[tokio::test]

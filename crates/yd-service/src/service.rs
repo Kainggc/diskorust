@@ -3,10 +3,12 @@
 //! Держит `Store`, `Engine` и настройки; даёт методы для GUI и для
 //! контрольного HTTP-API (`server.rs`). Все действия — через движок.
 
+use crate::account::TokenMeta;
 use crate::control::API_VERSION;
 use crate::dto::*;
 use crate::server::ControlServer;
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use yd_api::netcheck::ConnectionInfo;
 use yd_api::{ApiError, DiskClient, DiskInfo, MailRuClient, PublicMeta};
 use yd_core::{
@@ -17,6 +19,37 @@ use yd_engine::{Command, Engine, EngineConfig};
 const SETTINGS_KEY: &str = "app_settings";
 /// Допустимый диапазон пула воркеров.
 pub const MAX_CONCURRENCY: usize = 128;
+
+/// Как часто проверять необходимость обновления OAuth-токена (секунды).
+const TOKEN_REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+/// Обновлять access-токен заранее, если до истечения осталось меньше недели.
+const TOKEN_REFRESH_MARGIN_SECS: u64 = 7 * 24 * 3600;
+/// Яндекс рекомендует обновлять долгоживущие токены раз в три месяца;
+/// обновляем чуть раньше — через 80 дней после получения/обновления.
+const TOKEN_REFRESH_MAX_AGE_SECS: u64 = 80 * 24 * 3600;
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Пора ли обновлять access-токен по refresh-токену: осталось меньше недели
+/// до `expires_at` или прошло 80 дней с последнего обновления.
+fn token_needs_refresh(meta: &TokenMeta, now: u64) -> bool {
+    match (&meta.refresh_token, meta.expires_at, meta.refreshed_at) {
+        (None, _, _) => false,
+        (Some(_), None, None) => true,
+        (Some(_), expires_at, refreshed_at) => {
+            let near_expiry =
+                expires_at.is_some_and(|e| now.saturating_add(TOKEN_REFRESH_MARGIN_SECS) >= e);
+            let old =
+                refreshed_at.is_some_and(|r| now >= r.saturating_add(TOKEN_REFRESH_MAX_AGE_SECS));
+            near_expiry || old
+        }
+    }
+}
 
 pub struct AppService {
     paths: AppPaths,
@@ -31,6 +64,11 @@ pub struct AppService {
     device: Arc<RwLock<DeviceState>>,
     /// Базовый адрес GitHub API для проверки обновлений (`None` — настоящий).
     update_base: RwLock<Option<String>>,
+    /// Метаданные OAuth-токена: refresh-токен, срок жизни, время обновления.
+    token_meta: RwLock<TokenMeta>,
+    /// Сериализует фоновое обновление токена (несколько воркеров не должны
+    /// одновременно менять refresh-токен).
+    refresh_lock: tokio::sync::Mutex<()>,
 }
 
 impl AppService {
@@ -109,6 +147,11 @@ impl AppService {
         if persist_token && let Some(t) = crate::account::load_token() {
             api.set_token(Some(t));
         }
+        let token_meta = if persist_token && api.has_token() {
+            crate::account::load_token_meta().unwrap_or_default()
+        } else {
+            TokenMeta::default()
+        };
         let engine = Arc::new(Engine::with_clients(
             store.clone(),
             api.clone(),
@@ -128,6 +171,8 @@ impl AppService {
             persist_token,
             device: Arc::new(RwLock::new(DeviceState::default())),
             update_base: RwLock::new(None),
+            token_meta: RwLock::new(token_meta),
+            refresh_lock: tokio::sync::Mutex::new(()),
         }))
     }
 
@@ -489,11 +534,29 @@ impl AppService {
     }
 
     /// Информация об аккаунте (нужен токен). Нет токена → ошибка с кодом 401/NoToken.
+    /// При 401/403 от Яндекса и наличии refresh-токена пробует обновить токен
+    /// и повторить запрос один раз.
     pub async fn account_info(&self) -> Result<DiskInfo, ApiError> {
         if !self.api.has_token() {
             return Err(Self::no_token_error());
         }
-        self.api.disk_info().await
+        match self.api.disk_info().await {
+            Ok(info) => Ok(info),
+            Err(e) if matches!(e.status(), Some(401) | Some(403)) => {
+                let has_refresh = self
+                    .token_meta
+                    .read()
+                    .unwrap_or_else(|x| x.into_inner())
+                    .refresh_token
+                    .is_some();
+                if has_refresh && self.refresh_access_token().await.is_ok() {
+                    self.api.disk_info().await
+                } else {
+                    Err(e)
+                }
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Запомнить, каким способом подключён аккаунт (`code` / `token`).
@@ -521,6 +584,32 @@ impl AppService {
         token: &str,
         method: &str,
     ) -> Result<DiskInfo, ApiError> {
+        self.set_token_inner(token, method, None, None).await
+    }
+
+    /// Подключить аккаунт токеном из OAuth (device flow): вместе с access-токеном
+    /// сохраняются refresh-токен и срок жизни для автоматического продления.
+    async fn set_token_oauth(
+        &self,
+        tok: &yd_api::OAuthToken,
+        method: &str,
+    ) -> Result<DiskInfo, ApiError> {
+        self.set_token_inner(
+            &tok.access_token,
+            method,
+            tok.refresh_token.clone(),
+            tok.expires_in,
+        )
+        .await
+    }
+
+    async fn set_token_inner(
+        &self,
+        token: &str,
+        method: &str,
+        refresh_token: Option<String>,
+        expires_in: Option<u64>,
+    ) -> Result<DiskInfo, ApiError> {
         let token = token.trim().trim_start_matches("OAuth ").trim().to_string();
         if token.is_empty() {
             return Err(ApiError::Api {
@@ -531,20 +620,47 @@ impl AppService {
             });
         }
         let prev = self.api.token();
+        let prev_meta = self
+            .token_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         self.api.set_token(Some(token.clone()));
         match self.api.disk_info().await {
             Ok(info) => {
                 if self.persist_token
                     && let Err(e) = crate::account::save_token(&token)
                 {
-                    tracing::warn!("не удалось сохранить токен в диспетчер учётных данных: {e}");
+                    tracing::warn!("не удалось сохранить токен в диспетчере учётных данных: {e}");
                 }
+                let now = now_unix();
+                let new_meta = match refresh_token.filter(|s| !s.trim().is_empty()) {
+                    Some(rt) => TokenMeta {
+                        refresh_token: Some(rt),
+                        expires_at: expires_in.map(|s| now.saturating_add(s)),
+                        refreshed_at: Some(now),
+                    },
+                    None => TokenMeta::default(),
+                };
+                if self.persist_token {
+                    if new_meta.refresh_token.is_some() {
+                        if let Err(e) = crate::account::save_token_meta(&new_meta) {
+                            tracing::warn!(
+                                "не удалось сохранить метаданные OAuth-токена в диспетчер учётных данных: {e}"
+                            );
+                        }
+                    } else {
+                        crate::account::delete_token_meta();
+                    }
+                }
+                *self.token_meta.write().unwrap_or_else(|e| e.into_inner()) = new_meta;
                 self.set_auth_method(Some(method));
                 tracing::info!(method = %method, "аккаунт подключён");
                 Ok(info)
             }
             Err(e) => {
                 self.api.set_token(prev);
+                *self.token_meta.write().unwrap_or_else(|e| e.into_inner()) = prev_meta;
                 Err(ApiError::Api {
                     status: 400,
                     code: "BadToken".into(),
@@ -559,10 +675,70 @@ impl AppService {
     pub fn logout(&self) {
         self.set_auth_method(None);
         self.api.set_token(None);
+        *self.token_meta.write().unwrap_or_else(|e| e.into_inner()) = TokenMeta::default();
         if self.persist_token {
             crate::account::delete_token();
+            crate::account::delete_token_meta();
         }
         tracing::info!("аккаунт отключён");
+    }
+
+    /// Обновить access-токен по refresh-токену (с сохранением в хранилище).
+    async fn refresh_access_token(&self) -> Result<(), String> {
+        let _guard = self.refresh_lock.lock().await;
+        let meta = self
+            .token_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let rt = meta
+            .refresh_token
+            .clone()
+            .ok_or_else(|| "нет refresh-токена".to_string())?;
+        let app = self.oauth_app().map_err(|e| e.to_string())?;
+        let oc = yd_api::OAuthClient::new(self.api.http_client().clone());
+        let tok = oc.refresh_token(&app, &rt).await?;
+        let now = now_unix();
+        let new_meta = TokenMeta {
+            refresh_token: tok
+                .refresh_token
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or(Some(rt)),
+            expires_at: tok.expires_in.map(|s| now.saturating_add(s)),
+            refreshed_at: Some(now),
+        };
+        if self.persist_token {
+            crate::account::save_token(&tok.access_token)
+                .map_err(|e| format!("сохранение обновлённого токена: {e}"))?;
+            if let Err(e) = crate::account::save_token_meta(&new_meta) {
+                tracing::warn!("не удалось сохранить метаданные обновлённого токена: {e}");
+            }
+        }
+        self.api.set_token(Some(tok.access_token.clone()));
+        *self.token_meta.write().unwrap_or_else(|e| e.into_inner()) = new_meta;
+        tracing::info!("OAuth-токен обновлён по refresh-токену");
+        Ok(())
+    }
+
+    /// Проверить срок жизни токена и при необходимости обновить его. Возвращает
+    /// `true`, если токен был обновлён.
+    async fn refresh_token_if_needed(&self) -> bool {
+        let meta = self
+            .token_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if meta.refresh_token.is_none() || !token_needs_refresh(&meta, now_unix()) {
+            return false;
+        }
+        match self.refresh_access_token().await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("не удалось обновить OAuth-токен: {e}");
+                false
+            }
+        }
     }
 
     // ---------- Вход по коду (device flow) ----------
@@ -662,7 +838,7 @@ impl AppService {
                         continue;
                     }
                     Ok(yd_api::TokenPoll::Token(tok)) => {
-                        let res = svc.set_token_with_method(&tok.access_token, "code").await;
+                        let res = svc.set_token_oauth(&tok, "code").await;
                         *svc.device.write().unwrap_or_else(|e| e.into_inner()) = match res {
                             Ok(info) => DeviceState {
                                 state: "done".to_string(),
@@ -915,6 +1091,15 @@ impl AppService {
 
     /// Поднять loopback HTTP-API и записать `control.json`.
     pub async fn start_control(self: &Arc<Self>) -> CoreResult<ControlServer> {
+        if self.persist_token {
+            let svc = self.clone();
+            tokio::spawn(async move {
+                loop {
+                    let _ = svc.refresh_token_if_needed().await;
+                    tokio::time::sleep(TOKEN_REFRESH_CHECK_INTERVAL).await;
+                }
+            });
+        }
         crate::server::start(self.clone()).await
     }
 }
@@ -1041,5 +1226,36 @@ mod tests {
         assert_eq!(d.total, 5);
         // «Все» на задаче без пропущенных — без ошибок.
         svc.unskip_all_files("pg1").unwrap();
+    }
+
+    #[test]
+    fn token_refresh_schedule_is_before_expiry_and_every_80_days() {
+        let now = 1_000_000u64;
+        assert!(!token_needs_refresh(&TokenMeta::default(), now));
+        let fresh = TokenMeta {
+            refresh_token: Some("rt".into()),
+            expires_at: Some(now + 90 * 24 * 3600),
+            refreshed_at: Some(now),
+        };
+        assert!(!token_needs_refresh(&fresh, now + 10));
+        // До истечения меньше недели — пора обновлять.
+        assert!(token_needs_refresh(
+            &fresh,
+            now + 90 * 24 * 3600 - 6 * 24 * 3600
+        ));
+        // Прошло 80 дней с последнего обновления — пора обновлять, даже если срок ещё далёк.
+        let far = TokenMeta {
+            expires_at: Some(now + 400 * 24 * 3600),
+            ..fresh.clone()
+        };
+        assert!(!token_needs_refresh(&far, now + 79 * 24 * 3600));
+        assert!(token_needs_refresh(&far, now + 80 * 24 * 3600));
+        // Есть refresh-токен, но нет сроков — обновляем один раз.
+        let unknown = TokenMeta {
+            refresh_token: Some("rt".into()),
+            expires_at: None,
+            refreshed_at: None,
+        };
+        assert!(token_needs_refresh(&unknown, now));
     }
 }

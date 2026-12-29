@@ -68,3 +68,51 @@ pub fn delete_token() {
         let _ = e.delete_credential();
     }
 }
+
+/// Метаданные OAuth-токена (кроме самого токена): refresh-токен, время
+/// истечения access-токена и время последнего обновления (Unix, секунды).
+/// Хранятся в диспетчере учётных данных Windows отдельной записью; в файлы и
+/// state.db не попадают.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct TokenMeta {
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub refreshed_at: Option<u64>,
+}
+
+const META_USER: &str = "yandex-disk-oauth-meta";
+
+fn meta_entry() -> Result<keyring::Entry, keyring::Error> {
+    keyring::Entry::new(SERVICE, META_USER)
+}
+
+/// Прочитать метаданные токена (None — нет записи/пусто/ошибка хранилища).
+pub fn load_token_meta() -> Option<TokenMeta> {
+    let e = meta_entry().ok()?;
+    let raw = e.get_password().ok()?;
+    let meta: TokenMeta = serde_json::from_str(&raw).ok()?;
+    if meta.refresh_token.is_none() && meta.expires_at.is_none() && meta.refreshed_at.is_none() {
+        None
+    } else {
+        Some(meta)
+    }
+}
+
+/// Сохранить метаданные токена в диспетчер учётных данных.
+pub fn save_token_meta(meta: &TokenMeta) -> Result<(), String> {
+    let raw = serde_json::to_string(meta).map_err(|e| format!("json: {e}"))?;
+    meta_entry()
+        .map_err(|e| format!("keyring: {e}"))?
+        .set_password(&raw)
+        .map_err(|e| format!("keyring: {e}"))
+}
+
+/// Удалить метаданные токена (нет записи — не ошибка).
+pub fn delete_token_meta() {
+    if let Ok(e) = meta_entry() {
+        let _ = e.delete_credential();
+    }
+}
