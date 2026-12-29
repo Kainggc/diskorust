@@ -116,6 +116,18 @@ enum Cmd {
         /// Гео проверки подключения через сторонний ipwho.is (IP уходит ему): on или off.
         #[arg(long, value_parser = ["on", "off"])]
         netcheck_geo: Option<String>,
+        /// Включить MCP-сервер: on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        mcp_enabled: Option<String>,
+        /// Разрешить MCP изменяющие инструменты (режим --allow-write): on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        mcp_allow_write: Option<String>,
+        /// Папка, разрешённая MCP (полный список; можно несколько раз).
+        #[arg(long = "mcp-allow-path", value_name = "DIR")]
+        mcp_allow_paths: Vec<PathBuf>,
+        /// Очистить список разрешённых MCP папок.
+        #[arg(long)]
+        clear_mcp_paths: bool,
     },
     /// Подключение к Яндекс.Диску: из какой страны и через какой IP виден трафик (VPN или напрямую).
     Connection,
@@ -394,6 +406,10 @@ async fn main() -> Result<()> {
             clear_oauth_client_secret,
             check_updates,
             netcheck_geo,
+            mcp_enabled,
+            mcp_allow_write,
+            mcp_allow_paths,
+            clear_mcp_paths,
         } => {
             if default_dest.is_none()
                 && concurrency.is_none()
@@ -404,6 +420,10 @@ async fn main() -> Result<()> {
                 && !clear_oauth_client_secret
                 && check_updates.is_none()
                 && netcheck_geo.is_none()
+                && mcp_enabled.is_none()
+                && mcp_allow_write.is_none()
+                && mcp_allow_paths.is_empty()
+                && !clear_mcp_paths
             {
                 let s = client.get_settings().await?;
                 println!("одновременных загрузок: {}", s.settings.concurrency);
@@ -480,6 +500,26 @@ async fn main() -> Result<()> {
                         "нет"
                     }
                 );
+                println!(
+                    "MCP-сервер: {} ({})",
+                    if s.settings.mcp_enabled {
+                        "включён"
+                    } else {
+                        "выключен"
+                    },
+                    if s.settings.mcp_allow_write {
+                        "чтение и запись"
+                    } else {
+                        "только чтение"
+                    }
+                );
+                if s.settings.mcp_allowed_paths.is_empty() {
+                    println!("разрешённые папки MCP: (нет, только папка загрузок)");
+                } else {
+                    for p in &s.settings.mcp_allowed_paths {
+                        println!("разрешённая папка MCP: {}", p.display());
+                    }
+                }
             } else {
                 let parse_fmt = |v: &Option<String>| -> Result<Option<ByteFormat>, String> {
                     match v.as_deref() {
@@ -509,6 +549,16 @@ async fn main() -> Result<()> {
                 } else {
                     None
                 };
+                if clear_mcp_paths && !mcp_allow_paths.is_empty() {
+                    anyhow::bail!("--clear-mcp-paths и --mcp-allow-path нельзя вместе");
+                }
+                let mcp_allowed_paths = if clear_mcp_paths {
+                    Some(Vec::new())
+                } else if !mcp_allow_paths.is_empty() {
+                    Some(mcp_allow_paths)
+                } else {
+                    None
+                };
                 let s = client
                     .patch_settings(&SettingsPatch {
                         default_dest_dir: default_dest,
@@ -519,6 +569,9 @@ async fn main() -> Result<()> {
                         oauth_client_secret,
                         check_updates_on_start: check_updates.as_deref().map(|v| v == "on"),
                         netcheck_external_geo: netcheck_geo.as_deref().map(|v| v == "on"),
+                        mcp_enabled: mcp_enabled.as_deref().map(|v| v == "on"),
+                        mcp_allow_write: mcp_allow_write.as_deref().map(|v| v == "on"),
+                        mcp_allowed_paths,
                         ..Default::default()
                     })
                     .await?;

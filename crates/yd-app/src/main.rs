@@ -105,10 +105,17 @@ struct Root {
     show_ip: Rc<Cell<bool>>,
     /// Открыт ли оверлей «Настройки».
     settings_open: bool,
+    /// Активная вкладка «Настроек».
+    settings_tab: SettingsTab,
     /// Поле «Папка по умолчанию» в «Настройках».
     settings_dir_input: Entity<InputState>,
     /// Поле «Одновременных загрузок» в настройках.
     conc_input: Entity<InputState>,
+    /// Вкладка MCP: включение, режим записи, разрешённые папки.
+    mcp_enabled_setting: bool,
+    mcp_allow_write_setting: bool,
+    mcp_allowed_paths_setting: Vec<PathBuf>,
+    mcp_path_input: Entity<InputState>,
     /// Состояние подвижного разделителя между списком задач и деталью.
     resizable_state: Entity<ResizableState>,
     /// Результат выбора папки в системном диалоге (заполняется из фонового потока).
@@ -218,6 +225,9 @@ impl Root {
         let files_fmt = settings.files_format;
         let concurrency_setting = settings.concurrency;
         let updates_on_start = settings.check_updates_on_start;
+        let mcp_enabled_setting = settings.mcp_enabled;
+        let mcp_allow_write_setting = settings.mcp_allow_write;
+        let mcp_allowed_paths_setting = settings.mcp_allowed_paths.clone();
         let oauth_id_val = settings.oauth_client_id.clone().unwrap_or_default();
         let oauth_secret_val = settings.oauth_client_secret.clone().unwrap_or_default();
 
@@ -247,6 +257,9 @@ impl Root {
                 .placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
         });
         let conc_input = cx.new(|cx| InputState::new(window, cx).placeholder("от 1 до 128"));
+        let mcp_path_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Render")
+        });
         conc_input.update(cx, |st, cx| {
             st.set_value(settings.concurrency.to_string(), window, cx)
         });
@@ -313,8 +326,13 @@ impl Root {
             files_fmt,
             show_ip: Rc::new(Cell::new(false)),
             settings_open: false,
+            settings_tab: SettingsTab::General,
             settings_dir_input,
             conc_input,
+            mcp_enabled_setting,
+            mcp_allow_write_setting,
+            mcp_allowed_paths_setting,
+            mcp_path_input,
             resizable_state,
             browsed: Arc::new(Mutex::new(None)),
             token_input,
@@ -492,6 +510,9 @@ impl Root {
         self.netcheck_geo_setting = st.netcheck_external_geo;
         self.concurrency_setting = st.concurrency;
         self.updates_on_start = st.check_updates_on_start;
+        self.mcp_enabled_setting = st.mcp_enabled;
+        self.mcp_allow_write_setting = st.mcp_allow_write;
+        self.mcp_allowed_paths_setting = st.mcp_allowed_paths.clone();
         // Результат фоновой проверки обновлений.
         let ures = self.update_slot.lock().unwrap().take();
         if let Some(res) = ures {
@@ -835,6 +856,10 @@ impl Root {
                 }
                 PickKind::TaskDest => {
                     self.dest_choice = Some(path);
+                }
+                PickKind::McpAllowedDir => {
+                    self.mcp_path_input
+                        .update(cx, |st, cx| st.set_value(text, window, cx));
                 }
             }
         }

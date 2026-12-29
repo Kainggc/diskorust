@@ -194,6 +194,137 @@ impl Root {
         cx.notify();
     }
 
+    /// Переключить доступ к MCP-серверу (по умолчанию выключен).
+    pub(crate) fn on_toggle_mcp_enabled(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.mcp_enabled_setting = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                mcp_enabled: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "MCP-сервер {}.",
+                    if checked {
+                        "включён (изменения применяются сразу)"
+                    } else {
+                        "выключен"
+                    }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    /// Переключить режим записи MCP (--allow-write).
+    pub(crate) fn on_toggle_mcp_write(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.mcp_allow_write_setting = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                mcp_allow_write: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Режим записи MCP {}.",
+                    if checked {
+                        "включён (19 инструментов)"
+                    } else {
+                        "выключен (только чтение, 8 инструментов)"
+                    }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    /// Добавить разрешённую папку MCP из поля ввода.
+    pub(crate) fn on_add_mcp_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.mcp_path_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            self.push_log("Папка MCP: впишите полный путь, например D:\\Render.");
+            cx.notify();
+            return;
+        }
+        let p = PathBuf::from(&raw);
+        if !p.is_absolute() {
+            self.push_log("Папка MCP: нужен абсолютный путь (например D:\\Render).");
+            cx.notify();
+            return;
+        }
+        if p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            self.push_log("Папка MCP: путь не должен содержать «..».");
+            cx.notify();
+            return;
+        }
+        let key = p.to_string_lossy().to_lowercase();
+        if self
+            .mcp_allowed_paths_setting
+            .iter()
+            .any(|q| q.to_string_lossy().to_lowercase() == key)
+        {
+            self.push_log("Папка MCP уже добавлена.");
+            cx.notify();
+            return;
+        }
+        self.mcp_allowed_paths_setting.push(p);
+        let list = self.mcp_allowed_paths_setting.clone();
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                mcp_allowed_paths: Some(list.clone()),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Разрешённая папка MCP добавлена: {}",
+                    list.last()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                ),
+                Err(e) => format!("Ошибка: не удалось сохранить папку MCP: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        self.mcp_path_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Убрать разрешённую папку MCP по индексу.
+    pub(crate) fn on_remove_mcp_path(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.mcp_allowed_paths_setting.len() {
+            return;
+        }
+        let removed = self.mcp_allowed_paths_setting.remove(index);
+        let list = self.mcp_allowed_paths_setting.clone();
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                mcp_allowed_paths: Some(list),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!("Разрешённая папка MCP убрана: {}", removed.display()),
+                Err(e) => format!("Ошибка: не удалось убрать папку MCP: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     /// Запустить фоновую проверку обновлений на GitHub Releases.
     pub(crate) fn spawn_update_check(&mut self) {
         if self.update_checking {
@@ -223,6 +354,7 @@ impl Root {
 
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = true;
+        self.settings_tab = SettingsTab::General;
         let path = self.default_dir.display().to_string();
         self.settings_dir_input
             .update(cx, |st, cx| st.set_value(path, window, cx));
@@ -336,6 +468,9 @@ impl Root {
     }
 
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.settings_tab == SettingsTab::Mcp {
+            return self.render_settings_mcp(cx);
+        }
         let dark = Theme::global(cx).mode.is_dark();
         let pal = palette(dark);
         let panel_bg = if dark { pal.card } else { pal.detail };
@@ -757,6 +892,30 @@ impl Root {
                     .child(
                         div()
                             .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("settings-tab-general")
+                                    .primary()
+                                    .label("Основные")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.settings_tab = SettingsTab::General;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("settings-tab-mcp")
+                                    .label("MCP")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.settings_tab = SettingsTab::Mcp;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
                             .flex_col()
                             .gap_1()
                             .child(
@@ -1172,6 +1331,209 @@ impl Root {
                             ),
                     )
                     .child(account_section),
+            )
+            .into_any_element()
+    }
+
+    /// Вкладка «MCP» в «Настройках»: включение сервера, режим записи,
+    /// разрешённые локальные папки. Все переключатели действуют сразу.
+    pub(crate) fn render_settings_mcp(&self, cx: &mut Context<Self>) -> AnyElement {
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+
+        let mut paths_col = div().flex().flex_col().gap_1();
+        if self.mcp_allowed_paths_setting.is_empty() {
+            paths_col = paths_col.child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child(
+                        "Дополнительных папок нет — разрешена только папка загрузок по умолчанию.",
+                    ),
+            );
+        } else {
+            for (idx, path) in self.mcp_allowed_paths_setting.iter().enumerate() {
+                paths_col = paths_col.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(pal.text)
+                                .child(path.display().to_string()),
+                        )
+                        .child(
+                            Button::new(format!("mcp-path-remove-{idx}"))
+                                .label("Убрать")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                    this.on_remove_mcp_path(idx, cx)
+                                })),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .id("settings-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.close_settings(cx)))
+            .child(
+                div()
+                    .id("settings-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(560.))
+                    .max_w(relative(0.9))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .child(div().text_lg().font_weight(FontWeight::BOLD).child("Настройки"))
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("settings-close")
+                                    .ghost()
+                                    .label("Закрыть")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.close_settings(cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("settings-tab-general")
+                                    .label("Основные")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.settings_tab = SettingsTab::General;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("settings-tab-mcp")
+                                    .primary()
+                                    .label("MCP")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.settings_tab = SettingsTab::Mcp;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                Checkbox::new("mcp-enabled")
+                                    .checked(self.mcp_enabled_setting)
+                                    .label("Включить MCP-сервер (подключение ИИ-агентов)")
+                                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
+                                        this.on_toggle_mcp_enabled(*checked, cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("По умолчанию выключен: пока галочка не стоит, ИИ-агент не увидит инструменты, а вызовы отклоняются. Переключатель действует сразу, перезапуск программы не нужен."),
+                            )
+                            .child(
+                                Checkbox::new("mcp-write")
+                                    .checked(self.mcp_allow_write_setting)
+                                    .label("Разрешить изменение (режим --allow-write)")
+                                    .on_click(cx.listener(|this, checked: &bool, _w, cx| {
+                                        this.on_toggle_mcp_write(*checked, cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Без этого режима доступны 8 инструментов только для чтения; с ним — 19: скачивание, выгрузка, публикация и снятие с публикации, управление задачами. Агент может прочитать файлы и опубликовать их — включайте, только если доверяете агенту."),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Разрешённые папки для скачивания и выгрузки"),
+                            )
+                            .child(paths_col)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("mcp-path-wrap")
+                                            .flex_1()
+                                            .min_w_0()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|_, _: &MouseDownEvent, _w, cx| {
+                                                    cx.stop_propagation()
+                                                }),
+                                            )
+                                            .child(Input::new(&self.mcp_path_input)),
+                                    )
+                                    .child(
+                                        Button::new("mcp-path-browse")
+                                            .label("Обзор…")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                                this.pick_folder(PickKind::McpAllowedDir);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("mcp-path-add")
+                                            .primary()
+                                            .label("Добавить")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                                this.on_add_mcp_path(window, cx)
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Локальные файлы для скачивания и выгрузки должны лежать только в этих папках или в папке загрузок по умолчанию. Путь — абсолютный, например D:\\Render; «..» не допускается. Список хранится в базе рядом с программой."),
+                            ),
+                    ),
             )
             .into_any_element()
     }

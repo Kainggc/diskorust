@@ -113,6 +113,15 @@ pub struct SettingsPatch {
     /// стороне); по умолчанию выкл.
     #[serde(default)]
     pub netcheck_external_geo: Option<bool>,
+    /// Включить MCP-сервер (по умолчанию выкл.).
+    #[serde(default)]
+    pub mcp_enabled: Option<bool>,
+    /// Разрешить MCP изменяющие инструменты (режим `--allow-write`).
+    #[serde(default)]
+    pub mcp_allow_write: Option<bool>,
+    /// Дополнительные локальные папки, разрешённые MCP (полный список).
+    #[serde(default)]
+    pub mcp_allowed_paths: Option<Vec<PathBuf>>,
 }
 
 /// Тело `PATCH /api/v1/tasks/{id}/title`: новое название задачи (`null` или

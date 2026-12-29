@@ -112,6 +112,15 @@ pub(crate) enum PickKind {
     SettingsDir,
     /// «Папка назначения» текущей задачи в строке добавления.
     TaskDest,
+    /// Разрешённая папка MCP в «Настройках» → «MCP».
+    McpAllowedDir,
+}
+
+/// Вкладка окна «Настройки».
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    General,
+    Mcp,
 }
 
 // ---------- Экран (Root view) ----------

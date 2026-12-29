@@ -298,6 +298,44 @@ impl AppService {
         if let Some(v) = patch.netcheck_external_geo {
             cur.netcheck_external_geo = v;
         }
+        if let Some(v) = patch.mcp_enabled {
+            cur.mcp_enabled = v;
+        }
+        if let Some(v) = patch.mcp_allow_write {
+            cur.mcp_allow_write = v;
+        }
+        if let Some(paths) = &patch.mcp_allowed_paths {
+            let mut out: Vec<std::path::PathBuf> = Vec::new();
+            for p in paths {
+                if p.as_os_str().to_string_lossy().trim().is_empty() {
+                    return Err(CoreError::InvalidInput(
+                        "пустая папка в списке разрешённых MCP".into(),
+                    ));
+                }
+                if !p.is_absolute() {
+                    return Err(CoreError::InvalidInput(format!(
+                        "папка MCP должна быть абсолютной: {}",
+                        p.display()
+                    )));
+                }
+                if p.components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    return Err(CoreError::InvalidInput(format!(
+                        "путь MCP не должен содержать «..»: {}",
+                        p.display()
+                    )));
+                }
+                let key = p.to_string_lossy().to_lowercase();
+                if !out
+                    .iter()
+                    .any(|q| q.to_string_lossy().to_lowercase() == key)
+                {
+                    out.push(p.clone());
+                }
+            }
+            cur.mcp_allowed_paths = out;
+        }
         if let Some(d) = &patch.default_dest_dir {
             if d.as_os_str().is_empty() {
                 return Err(CoreError::InvalidInput(
@@ -1239,6 +1277,59 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, CoreError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn mcp_settings_default_off_and_paths_validate() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::new(paths.clone()).unwrap();
+        let s = svc.settings_response();
+        assert!(!s.settings.mcp_enabled, "MCP по умолчанию выключен");
+        assert!(!s.settings.mcp_allow_write);
+        assert!(s.settings.mcp_allowed_paths.is_empty());
+
+        let err = svc
+            .update_settings(&SettingsPatch {
+                mcp_allowed_paths: Some(vec![std::path::PathBuf::from("relative\\dir")]),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+
+        let err = svc
+            .update_settings(&SettingsPatch {
+                mcp_allowed_paths: Some(vec![std::path::PathBuf::from("D:\\Render\\..\\Windows")]),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput(_)));
+
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                mcp_enabled: Some(true),
+                mcp_allow_write: Some(true),
+                mcp_allowed_paths: Some(vec![
+                    std::path::PathBuf::from("D:\\Render"),
+                    std::path::PathBuf::from("d:\\render"),
+                ]),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(resp.settings.mcp_enabled);
+        assert!(resp.settings.mcp_allow_write);
+        assert_eq!(resp.settings.mcp_allowed_paths.len(), 1);
+
+        drop(svc);
+        let svc2 = AppService::new(paths).unwrap();
+        let s2 = svc2.settings();
+        assert!(s2.mcp_enabled);
+        assert!(s2.mcp_allow_write);
+        assert_eq!(s2.mcp_allowed_paths.len(), 1);
+        assert_eq!(
+            s2.mcp_allowed_paths[0],
+            std::path::PathBuf::from("D:\\Render")
+        );
     }
 
     #[test]

@@ -233,6 +233,16 @@ pub struct AppSettings {
     /// сервис ipwho.is (гео: страна/город/провайдер). По умолчанию выкл.
     #[serde(default)]
     pub netcheck_external_geo: bool,
+    /// MCP-сервер разрешён (по умолчанию выкл.; включается в «Настройках» → «MCP»).
+    #[serde(default)]
+    pub mcp_enabled: bool,
+    /// MCP-серверу разрешены изменяющие инструменты (режим `--allow-write`).
+    #[serde(default)]
+    pub mcp_allow_write: bool,
+    /// Дополнительные локальные папки, внутри которых MCP разрешено
+    /// скачивать/читать при выгрузке (кроме папки загрузок по умолчанию).
+    #[serde(default)]
+    pub mcp_allowed_paths: Vec<PathBuf>,
 }
 
 fn default_true() -> bool {
@@ -261,6 +271,9 @@ impl Default for AppSettings {
             check_updates_on_start: true,
             last_update_check: None,
             netcheck_external_geo: false,
+            mcp_enabled: false,
+            mcp_allow_write: false,
+            mcp_allowed_paths: Vec::new(),
         }
     }
 }
