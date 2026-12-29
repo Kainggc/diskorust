@@ -151,22 +151,99 @@ impl OAuthClient {
         }
     }
 
+    /// Код ошибки OAuth: только короткий безопасный идентификатор
+    /// (`invalid_grant`, `authorization_pending`, …), иначе `None`.
+    fn safe_error_code(raw: &str) -> Option<String> {
+        let s = raw.trim();
+        if s.is_empty()
+            || s.len() > 64
+            || (s.len() >= 20 && s.chars().any(|c| c.is_ascii_digit()))
+            || !s
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            return None;
+        }
+        Some(s.to_string())
+    }
+
+    /// Текст `error_description` для журнала/интерфейса: без управляющих
+    /// символов, ссылок и токеноподобных фрагментов, с ограничением длины.
+    fn sanitize_detail(raw: &str) -> String {
+        let mut words: Vec<String> = Vec::new();
+        for word in raw.split_whitespace() {
+            let lower = word.to_ascii_lowercase();
+            let core: String = word
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
+                .collect();
+            let is_url = lower.starts_with("http://") || lower.starts_with("https://");
+            let looks_like_secret = lower.contains("access_token")
+                || lower.contains("refresh_token")
+                || lower.contains("client_secret")
+                || lower.contains("bearer")
+                || lower.contains("token=")
+                || (core.len() >= 20
+                    && core.chars().filter(|c| c.is_ascii_alphanumeric()).count() >= 14);
+            let piece = if is_url {
+                "<ссылка>".to_string()
+            } else if looks_like_secret {
+                "<скрыто>".to_string()
+            } else {
+                word.chars()
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect::<String>()
+            };
+            words.push(piece);
+        }
+        let joined = words.join(" ");
+        let mut out: String = joined.chars().take(240).collect();
+        if joined.chars().count() > 240 {
+            out.push('…');
+        }
+        out
+    }
+
+    /// Ошибка без сырого тела ответа: только HTTP-статус, код `error` и
+    /// отфильтрованный `error_description` (N-8/N-22 — токены не утекают).
     fn err_from(status: u16, body: &str) -> String {
-        #[derive(Deserialize)]
-        struct ErrBody {
-            error: Option<String>,
-            error_description: Option<String>,
+        if body.trim().is_empty() {
+            return format!("HTTP {status}: пустой ответ OAuth");
         }
-        match serde_json::from_str::<ErrBody>(body) {
-            Ok(e) => {
-                let code = e.error.unwrap_or_else(|| format!("HTTP {status}"));
-                match e.error_description {
-                    Some(d) if !d.is_empty() => format!("{code}: {d}"),
-                    _ => code,
-                }
-            }
-            Err(_) => format!("HTTP {status}: {body}"),
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+            return format!("HTTP {status}: не-JSON ответ OAuth (тело скрыто)");
+        };
+        let code = v
+            .get("error")
+            .and_then(|x| x.as_str())
+            .and_then(Self::safe_error_code);
+        let desc = v
+            .get("error_description")
+            .and_then(|x| x.as_str())
+            .map(Self::sanitize_detail)
+            .filter(|s| !s.is_empty());
+        match (code, desc) {
+            (Some(c), Some(d)) => format!("HTTP {status}: {c}: {d}"),
+            (Some(c), None) => format!("HTTP {status}: {c}"),
+            (None, Some(d)) => format!("HTTP {status}: {d}"),
+            (None, None) => format!("HTTP {status}: OAuth-ошибка без описания"),
         }
+    }
+
+    /// Ошибка разбора успешного ответа: только вид ошибки и позиция в JSON,
+    /// без тела и без значения поля (оно может быть токеном).
+    fn parse_error(what: &str, status: u16, e: &serde_json::Error) -> String {
+        let kind = match e.classify() {
+            serde_json::error::Category::Io => "ошибка чтения",
+            serde_json::error::Category::Syntax => "синтаксическая ошибка JSON",
+            serde_json::error::Category::Data => "структура ответа не подходит",
+            serde_json::error::Category::Eof => "неожиданный конец JSON",
+        };
+        format!(
+            "разбор {what} (HTTP {status}): {kind}, строка {}, столбец {}",
+            e.line(),
+            e.column()
+        )
     }
 
     /// Запросить коды подтверждения (device_code + user_code).
@@ -194,7 +271,7 @@ impl OAuthClient {
         let body = resp.text().await.unwrap_or_default();
         if status.is_success() {
             serde_json::from_str::<DeviceCode>(&body)
-                .map_err(|e| format!("разбор ответа: {e}; {body}"))
+                .map_err(|e| Self::parse_error("ответа с кодами", status.as_u16(), &e))
         } else {
             Err(Self::err_from(status.as_u16(), &body))
         }
@@ -222,8 +299,8 @@ impl OAuthClient {
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         if status.is_success() {
-            let tok: OAuthToken =
-                serde_json::from_str(&body).map_err(|e| format!("разбор токена: {e}; {body}"))?;
+            let tok: OAuthToken = serde_json::from_str(&body)
+                .map_err(|e| Self::parse_error("токена", status.as_u16(), &e))?;
             return Ok(TokenPoll::Token(tok));
         }
         #[derive(Deserialize)]
@@ -268,7 +345,7 @@ impl OAuthClient {
         let body = resp.text().await.unwrap_or_default();
         if status.is_success() {
             serde_json::from_str::<OAuthToken>(&body)
-                .map_err(|e| format!("разбор токена: {e}; {body}"))
+                .map_err(|e| Self::parse_error("токена", status.as_u16(), &e))
         } else {
             Err(Self::err_from(status.as_u16(), &body))
         }
@@ -402,6 +479,85 @@ mod tests {
         };
         let r = oc.poll_token(&app, "dev123").await.unwrap();
         assert!(matches!(r, TokenPoll::SlowDown));
+    }
+
+    const TOKEN_MARKER: &str = "AQAAA_SECRET_TOKEN_MARKER_1234567890";
+
+    #[test]
+    fn error_text_hides_body_and_token_marker() {
+        // Не-JSON тело: только статус, тело целиком не попадает.
+        let raw = format!("<html>{TOKEN_MARKER}</html>");
+        let e = OAuthClient::err_from(502, &raw);
+        assert!(e.contains("HTTP 502"));
+        assert!(e.contains("не-JSON"));
+        assert!(!e.contains(TOKEN_MARKER), "e={e}");
+
+        // JSON-ошибка: код сохраняется, описание фильтруется.
+        let body = format!(
+            r#"{{"error":"invalid_grant","error_description":"refresh_token {TOKEN_MARKER} Bad Request https://example.test/x"}}"#
+        );
+        let e = OAuthClient::err_from(400, &body);
+        assert!(e.contains("HTTP 400"), "e={e}");
+        assert!(e.contains("invalid_grant"), "e={e}");
+        assert!(e.contains("Bad Request"), "e={e}");
+        assert!(e.contains("<скрыто>"), "e={e}");
+        assert!(e.contains("<ссылка>"), "e={e}");
+        assert!(!e.contains(TOKEN_MARKER), "e={e}");
+        assert!(!e.contains("https://"), "e={e}");
+
+        // Токен в поле error не превращается в код ошибки.
+        let body = format!(r#"{{"error":"{TOKEN_MARKER}"}}"#);
+        let e = OAuthClient::err_from(400, &body);
+        assert!(e.contains("HTTP 400"));
+        assert!(!e.contains(TOKEN_MARKER), "e={e}");
+
+        // Пустое тело.
+        let e = OAuthClient::err_from(500, "  ");
+        assert!(e.contains("HTTP 500"));
+        assert!(e.contains("пустой"));
+    }
+
+    #[tokio::test]
+    async fn success_parse_errors_do_not_leak_token_body() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let bad_token = format!(
+            r#"{{"access_token":"{TOKEN_MARKER}","token_type":"bearer","expires_in":"not-a-number"}}"#
+        );
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(bad_token.clone()))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/device/code"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"{{"device_code":"{TOKEN_MARKER}","user_code":"u","interval":"oops"}}"#
+            )))
+            .mount(&server)
+            .await;
+
+        let oc = OAuthClient::with_base(reqwest::Client::new(), server.uri());
+        let app = OAuthApp {
+            client_id: "cid".into(),
+            client_secret: None,
+        };
+
+        let err = oc.refresh_token(&app, "1:old").await.unwrap_err();
+        assert!(err.contains("разбор токена"), "err={err}");
+        assert!(err.contains("HTTP 200"), "err={err}");
+        assert!(!err.contains(TOKEN_MARKER), "err={err}");
+        assert!(!err.contains("access_token"), "err={err}");
+
+        let err = oc.poll_token(&app, "dev").await.unwrap_err();
+        assert!(err.contains("разбор токена"), "err={err}");
+        assert!(!err.contains(TOKEN_MARKER), "err={err}");
+
+        let err = oc.request_device_code(&app, None, None).await.unwrap_err();
+        assert!(err.contains("разбор ответа с кодами"), "err={err}");
+        assert!(!err.contains(TOKEN_MARKER), "err={err}");
     }
 
     #[test]
