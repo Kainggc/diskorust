@@ -26,4 +26,5 @@
   Проверка: код `snapshot_loop`/`refresh`, тесты `yd-app`.
 
 - **UI-12. Доступность.** GUI на `gpui-kit 1.2` (gpui-component/gpui-base 1.2: доступность Input/Editor и клавиатура компонентов); у самодельной кнопки пауза/продолжить в списке задач есть роль кнопки и доступное имя (`Role::Button`, `aria_label` «Пауза»/«Продолжить»).
-  Проверка: `cargo check -p yd-app`; код `ui_master.rs`.
+
+- **UI-13. Цвета компонентов gpui-component.** Палитра `Pal` переносится в тему gpui-component через `Theme::update(cx, |theme| { … })` в `override_palette` (синхронизирует `Theme::colors` → `Theme::tokens` → `gpui_base`); `Theme::global_mut` без синхронизации токенов использовать нельзя — иначе primary/danger-кнопки, чекбоксы и поля остаются встроенными (монохромными) при верных цветах самодельных элементов.  Проверка: `cargo check -p yd-app`; код `ui_master.rs`.

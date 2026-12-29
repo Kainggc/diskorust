@@ -251,47 +251,59 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
 pub(crate) fn override_palette(cx: &mut App, theme: ThemePreference) {
     let p = palette(theme);
     let dark = theme.is_dark();
-    let t = Theme::global_mut(cx);
-    let c = &mut t.colors;
-    // В светлых темах gpui-component красит поля ввода в colors.background —
-    // поэтому там белый (поле выделяется на сером окне), в тёмной — фон окна.
-    c.background = if dark { p.window } else { p.field_bg_light };
-    c.foreground = p.text;
-    c.border = p.border;
-    c.muted = p.card;
-    c.muted_foreground = p.muted;
-    c.secondary = p.card;
-    c.secondary_foreground = p.text;
-    c.primary = p.accent;
-    c.primary_foreground = p.accent_fg;
-    c.primary_hover = p.accent;
-    c.primary_active = p.accent;
-    // Рамка фокуса: в «мяте» мята слишком светлая — берём глубокий бирюзовый.
-    c.ring = if theme.is_mint() {
-        p.accent_text
-    } else {
-        p.accent
-    };
-    c.input = p.field_border;
-    c.title_bar = p.panel;
-    c.sidebar = p.panel;
-    c.sidebar_border = p.border;
-    c.progress_bar = p.run;
-    c.danger = p.err;
-    c.button = p.button_bg;
-    c.button_hover = p.button_hover;
-    c.button_active = p.button_active;
-    c.button_foreground = p.text;
-    c.button_primary = p.accent;
-    c.button_primary_hover = p.accent;
-    c.button_primary_active = p.accent;
-    c.button_primary_foreground = p.accent_fg;
-    c.button_danger = p.danger_bg;
-    c.button_danger_hover = p.danger_hover;
-    c.button_danger_active = p.danger_active;
-    c.button_danger_foreground = p.danger_fg;
-    c.list_hover = p.card;
-    c.list_even = p.panel;
+    // ВАЖНО: `Theme::global_mut` меняет только `colors`, а компоненты
+    // gpui-component 1.2 (Button, Checkbox, Input и др.) рисуют из `tokens`
+    // и проекции `gpui_base` — без `Theme::update` кнопки остаются встроенными
+    // монохромными (белыми в тёмной, чёрными в светлой). `Theme::update`
+    // синхронизирует `colors` → `tokens` → Base и перерисовывает окна.
+    Theme::update(cx, |t| {
+        let c = &mut t.colors;
+        // В светлых темах gpui-component красит поля ввода в colors.background —
+        // поэтому там белый (поле выделяется на сером окне), в тёмной — фон окна.
+        c.background = if dark { p.window } else { p.field_bg_light };
+        c.foreground = p.text;
+        c.border = p.border;
+        c.muted = p.card;
+        c.muted_foreground = p.muted;
+        c.secondary = p.card;
+        c.secondary_foreground = p.text;
+        c.primary = p.accent;
+        c.primary_foreground = p.accent_fg;
+        c.primary_hover = p.accent;
+        c.primary_active = p.accent;
+        // Рамка фокуса: в «мяте» мята слишком светлая — берём глубокий бирюзовый.
+        c.ring = if theme.is_mint() {
+            p.accent_text
+        } else {
+            p.accent
+        };
+        c.input = p.field_border;
+        c.title_bar = p.panel;
+        c.sidebar = p.panel;
+        c.sidebar_border = p.border;
+        c.progress_bar = p.run;
+        c.danger = p.err;
+        c.button = p.button_bg;
+        c.button_hover = p.button_hover;
+        c.button_active = p.button_active;
+        c.button_foreground = p.text;
+        c.button_primary = p.accent;
+        c.button_primary_hover = p.accent;
+        c.button_primary_active = p.accent;
+        c.button_primary_foreground = p.accent_fg;
+        c.button_danger = p.danger_bg;
+        c.button_danger_hover = p.danger_hover;
+        c.button_danger_active = p.danger_active;
+        c.button_danger_foreground = p.danger_fg;
+        c.list_hover = p.card;
+        c.list_even = p.panel;
+    });
+    // Страховка от регресса: Button/Checkbox рисуют из tokens, а не из colors.
+    debug_assert_eq!(Theme::global(cx).tokens.button_primary.color, p.accent);
+    debug_assert_eq!(
+        Theme::global(cx).tokens.button_primary_foreground.color,
+        p.accent_fg
+    );
 }
 
 pub(crate) fn apply_theme(cx: &mut App, theme: ThemePreference) {

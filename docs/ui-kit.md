@@ -44,31 +44,48 @@ gpui-component 1.1): палитра, токены темы, готовые пр�
 | `upload_badge_bg/fg` | `accent` 14% / `accent` | `#3FD5C0` / `#1E2024` | `accent` 14% / `accent` | `#FF47A9` / `#230817` | бейдж выгрузки (22×22) |
 | `tray_badge_icons` | `false` | `true` | `false` | `true` | трафаретные стрелки в лоток/из лотка (`ICON_DOWNLOAD_TRAY_SVG` / `ICON_UPLOAD_TRAY_SVG`); в Light/Dark — залитые `ICON_DOWN_SVG` / `ICON_UP_SVG` |
 
-`override_palette(cx, theme)` переносит палитру в токены gpui-component (обязательно **после каждого**
-`Theme::change`, т.к. `Theme::change` сбрасывает цвета к встроенной теме):
+`override_palette(cx, theme)` переносит палитру в тему gpui-component (обязательно **после каждого**
+`Theme::change`, т.к. `Theme::change` сбрасывает цвета к встроенной теме). В gpui-component 1.2
+тема хранится в двух слоях: `Theme::colors` (`ThemeColor`) и `Theme::tokens` (`ThemeTokens` —
+разрешённые цвета/градиенты, из которых рисуют Button, Checkbox, Input, Progress и др.), плюс
+проекция `gpui_base::Theme` для скроллбаров/ручек. **Менять цвета можно только через
+`Theme::update(cx, |theme| { … })`**: он сверяет `colors` до/после и синхронизирует `tokens`,
+пересобирает `gpui_base` и перерисовывает окна. Прямая правка `Theme::global_mut(cx)` меняет
+только `colors` — `tokens.button_primary` и т.п. остаются встроенными (primary-кнопки становятся
+белыми в тёмной теме и чёрными в светлой, хотя кастомные `Pal`-элементы уже правильные).
 
 ```rust
-c.background = if theme.is_dark() { p.window } else { p.field_bg_light }; // в светлых темах из background красится фон Input!
-c.foreground = p.text;  c.border = p.border;
-c.muted = p.card;       c.muted_foreground = p.muted;
-c.secondary = p.card;   c.secondary_foreground = p.text;
-c.primary = p.accent;   c.primary_foreground = p.accent_fg;
-c.primary_hover = p.accent; c.primary_active = p.accent;
-c.ring = if theme.is_mint() { p.accent_text } else { p.accent }; // рамка фокуса Input
-c.input = p.field_border; // рамка Input и Default-кнопок (+ фон Input в dark: mix с transparent 0.3)
-c.title_bar = p.panel;  c.sidebar = p.panel;  c.sidebar_border = p.border;
-c.progress_bar = p.accent;
-c.danger = p.err;
-c.button = p.button_bg; c.button_hover = p.button_hover; c.button_active = p.button_active;
-c.button_foreground = p.text;
-c.button_primary = p.accent; c.button_primary_hover = p.accent;
-c.button_primary_active = p.accent; c.button_primary_foreground = p.accent_fg;
-c.button_danger = p.danger_bg; c.button_danger_hover = p.danger_hover;
-c.button_danger_active = p.danger_active; c.button_danger_foreground = p.danger_fg;
-c.list_hover = p.card;  c.list_even = p.panel;
+Theme::update(cx, |theme| {
+    let c = &mut theme.colors;
+    c.background = if theme.is_dark() { p.window } else { p.field_bg_light }; // в светлых темах из background красится фон Input!
+    c.foreground = p.text;  c.border = p.border;
+    c.muted = p.card;       c.muted_foreground = p.muted;
+    c.secondary = p.card;   c.secondary_foreground = p.text;
+    c.primary = p.accent;   c.primary_foreground = p.accent_fg;
+    c.primary_hover = p.accent; c.primary_active = p.accent;
+    c.ring = if mint { p.accent_text } else { p.accent }; // mint — ThemePreference::is_mint() (вне замыкания)
+    c.input = p.field_border; // рамка Input и Default-кнопок (+ фон Input в dark: mix с transparent 0.3)
+    c.title_bar = p.panel;  c.sidebar = p.panel;  c.sidebar_border = p.border;
+    c.progress_bar = p.run;
+    c.danger = p.err;
+    c.button = p.button_bg; c.button_hover = p.button_hover; c.button_active = p.button_active;
+    c.button_foreground = p.text;
+    c.button_primary = p.accent; c.button_primary_hover = p.accent;
+    c.button_primary_active = p.accent; c.button_primary_foreground = p.accent_fg;
+    c.button_danger = p.danger_bg; c.button_danger_hover = p.danger_hover;
+    c.button_danger_active = p.danger_active; c.button_danger_foreground = p.danger_fg;
+    c.list_hover = p.card;  c.list_even = p.panel;
+});
 ```
 
 ### Квирки gpui-component (почему так настроено)
+- **Два слоя темы (1.2)**: `Theme::colors` + `Theme::tokens` + `gpui_base::Theme`. Компоненты
+  (`Button::primary()` → `cx.theme().tokens.button_primary`, `Checkbox` → `tokens.primary`,
+  `Progress` → `tokens.progress_bar` и т.д.) читают `tokens`, а не `colors`. После правки палитры
+  обязательно `Theme::update(cx, |theme| …)`, а не `Theme::global_mut(cx)`. Это была причина
+  «в теме меняются только самодельные элементы, а кнопки остаются белыми/чёрными» (исправлено
+  29.12.2026). Проверка после правки палитры: в тёмной/светлой теме primary-кнопка «Скачать» в
+  шапке имеет цвет `accent` (`#18C1CD` в «Неоне», `#3FD5C0` в «мяте»), а не белая/чёрная.
 - **Input**: фон поля = `colors.input` (в тёмной теме `input.mix(transparent, 0.3)`) и в светлой теме —
   `colors.background`; рамка = `colors.input`; рамка фокуса = `colors.ring`. Один токен `input` на рамку
   поля и рамку Default-кнопки. Поэтому светлый фон полей = `colors.background`, а не `p.input_bg`.
@@ -77,7 +94,7 @@ c.list_hover = p.card;  c.list_even = p.panel;
 - **Danger-кнопка**: фон и рамка = `colors.button_danger`, текст = `colors.button_danger_foreground`.
 - **Ghost-кнопка**: прозрачный фон (шапка — «Настройки», «Скрыть» и т.п.).
 - **Активный переключатель** (тема, ГБ/МБ): `.primary()` на выбранном, обычная кнопка на остальных.
-- `Theme::change(mode, window, cx)` перезагружает встроенную тему → **всегда** звать `override_palette(cx, theme)` следом (в коде — `apply_theme` / `apply_theme_with_window`).
+- `Theme::change(mode, window, cx)` перезагружает встроенную тему → **всегда** звать `override_palette(cx, theme)` следом (в коде — `apply_theme` / `apply_theme_with_window`); внутри `override_palette` — только `Theme::update`, не `Theme::global_mut`.
 - В render палитра берётся как `palette(active_theme())`; `Theme::global(cx).mode.is_dark()` для выбора палитры больше не используется (Mint — светлый режим gpui с собственной палитрой).
 
 ---

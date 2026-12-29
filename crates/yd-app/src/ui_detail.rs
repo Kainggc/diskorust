@@ -310,6 +310,7 @@ impl Root {
         pub_url: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let pal = palette(active_theme());
         let active = matches!(
             status,
             TaskStatus::Queued | TaskStatus::Scanning | TaskStatus::Running | TaskStatus::Verifying
@@ -370,8 +371,16 @@ impl Root {
         {
             let id = id.to_string();
             let name = name.clone();
+            // Как в макете: «Проверить новые файлы» — акцентная кнопка-подсветка
+            // (цветной фон 20%, рамка и текст цвета темы, не залитая primary).
+            let rescan_style = ButtonCustomVariant::new(cx)
+                .color(pal.accent)
+                .foreground(pal.text)
+                .hover(pal.accent.opacity(0.30))
+                .active(pal.accent.opacity(0.38));
             row = row.child(
                 Button::new("act-rescan")
+                    .custom(rescan_style)
                     .label("Проверить новые файлы")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         this.rescan_task(id.clone(), name.clone(), cx)

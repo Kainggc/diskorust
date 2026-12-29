@@ -23,7 +23,9 @@ mod ui_upload;
 mod util;
 
 mod prelude {
-    pub(crate) use gpui_kit::component::button::{Button, ButtonVariants as _};
+    pub(crate) use gpui_kit::component::button::{
+        Button, ButtonCustomVariant, ButtonVariants as _,
+    };
     pub(crate) use gpui_kit::component::checkbox::Checkbox;
     pub(crate) use gpui_kit::component::input::{Input, InputEvent, InputState};
     pub(crate) use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
