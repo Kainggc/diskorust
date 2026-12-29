@@ -35,8 +35,9 @@ impl Root {
                 cx.listener(move |this, _: &ClickEvent, _w, cx| this.select(sel_id.clone(), cx));
 
             // Плашка типа задачи: скачивание — стрелка вниз, выгрузка — вверх.
-            // В «мяте» это контрастные залитые бейджи с трафаретными стрелками
-            // (скачивание — глубокий бирюзовый, выгрузка — мята).
+            // В «мяте» и «неоне» это контрастные залитые бейджи с трафаретными
+            // стрелками (в «мяте» — глубокий бирюзовый и мята, в «неоне» —
+            // бирюзовый и розовый).
             let is_upload_task = t.kind == yd_core::TaskKind::Upload;
             let (badge_bg, badge_fg, badge_svg) = if is_upload_task {
                 if pal.tray_badge_icons {
@@ -113,18 +114,18 @@ impl Root {
                         .h(px(18.))
                         .px(px(5.))
                         .rounded(px(9.))
-                        .bg(pal.accent_text.opacity(0.14))
+                        .bg(pal.mark_bg)
                         .child(
                             Icon::default()
                                 .data(ICON_REFRESH_SVG)
                                 .with_size(px(12.))
-                                .text_color(pal.accent_text),
+                                .text_color(pal.mark_fg),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.accent_text)
+                                .text_color(pal.mark_fg)
                                 .child(format!("{}м", t.auto_rescan_interval_minutes.max(1))),
                         ),
                 );
@@ -184,6 +185,7 @@ impl Root {
 
             let mut row = div()
                 .id(SharedString::from(format!("task-row-{i}")))
+                .relative()
                 .cursor_pointer()
                 .p_2()
                 .rounded(px(9.))
@@ -277,9 +279,24 @@ impl Root {
             }
 
             row = if selected {
-                row.bg(pal.selected_bg)
+                let styled = row
+                    .bg(pal.selected_bg)
                     .border_1()
-                    .border_color(pal.selected_border)
+                    .border_color(pal.selected_border);
+                if let Some(stripe) = pal.selected_stripe {
+                    styled.child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(0.))
+                            .bottom(px(0.))
+                            .w(px(3.))
+                            .rounded(px(1.5))
+                            .bg(stripe),
+                    )
+                } else {
+                    styled
+                }
             } else {
                 row.bg(pal.panel)
             };

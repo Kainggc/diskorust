@@ -132,11 +132,14 @@ pub enum ThemePreference {
     /// мятный акцент, глубокий бирюзовый и графит, красный для ошибок.
     Mint,
     Dark,
+    /// Тёмная тема «Неон»: графитовые поверхности, яркий бирюзовый
+    /// и яркий розовый акценты.
+    Neon,
 }
 
 impl ThemePreference {
     pub fn is_dark(self) -> bool {
-        matches!(self, Self::Dark)
+        matches!(self, Self::Dark | Self::Neon)
     }
 
     pub fn is_mint(self) -> bool {
@@ -148,6 +151,7 @@ impl ThemePreference {
             Self::Light => "светлая",
             Self::Mint => "холодная мята",
             Self::Dark => "тёмная",
+            Self::Neon => "неон",
         }
     }
 }
@@ -358,6 +362,7 @@ mod tests {
         assert_eq!(serde_json::to_string(&Light).unwrap(), "\"light\"");
         assert_eq!(serde_json::to_string(&Mint).unwrap(), "\"mint\"");
         assert_eq!(serde_json::to_string(&Dark).unwrap(), "\"dark\"");
+        assert_eq!(serde_json::to_string(&Neon).unwrap(), "\"neon\"");
         assert_eq!(
             serde_json::from_str::<ThemePreference>("\"light\"").unwrap(),
             Light
@@ -370,11 +375,17 @@ mod tests {
             serde_json::from_str::<ThemePreference>("\"dark\"").unwrap(),
             Dark
         );
+        assert_eq!(
+            serde_json::from_str::<ThemePreference>("\"neon\"").unwrap(),
+            Neon
+        );
         assert_eq!(Light.label(), "светлая");
         assert_eq!(Mint.label(), "холодная мята");
         assert_eq!(Dark.label(), "тёмная");
+        assert_eq!(Neon.label(), "неон");
         assert!(!Mint.is_dark() && Mint.is_mint());
         assert!(Dark.is_dark() && !Dark.is_mint());
+        assert!(Neon.is_dark() && !Neon.is_mint());
     }
 
     #[test]

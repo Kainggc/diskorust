@@ -13,34 +13,36 @@ gpui-component 1.1): палитра, токены темы, готовые пр�
 
 ## 1. Палитра `Pal` и тема gpui-component
 
-`Pal` — структура в `theme.rs`, значения в `palette(theme: ThemePreference)`; тем три: `Light`, `Mint` («холодная мята»), `Dark`. Активная тема для UI-модулей — `active_theme()` (процессный atomic, выставляется в `apply_theme`/`apply_theme_with_window`), палитра — `palette(active_theme())`.
+`Pal` — структура в `theme.rs`, значения в `palette(theme: ThemePreference)`; тем четыре: `Light`, `Mint` («холодная мята»), `Dark`, `Neon` («Неон»). Активная тема для UI-модулей — `active_theme()` (процессный atomic, выставляется в `apply_theme`/`apply_theme_with_window`), палитра — `palette(active_theme())`.
 
-| Поле | Светлая | Холодная мята | Тёмная | Где используется |
-|---|---|---|---|---|
-| `window` | `#eef0f5` | `#F2F4F7` | `#141518` | фон окна (root) |
-| `panel` | `#f7f8fb` | `#F8FAFC` | `#181a1e` | шапка, список задач, шапка журнала |
-| `detail` | `#ffffff` | `#FFFFFF` | `#141518` | панель детали, фон полей настроек (светлые) |
-| `card` | `#f7f8fb` | `#FFFFFF` | `#1b1d22` | карточки статистики, баннер-карточка, инструкция, инлайн-фон |
-| `card_border` | `#e6e9f0` | `#DCE4EB` | `#282b32` | рамка карточек, контейнера файлов |
-| `border` | `#e1e5ec` | `#D8E1E8` | `#26282e` | рамки панелей/модалок, дорожка прогресса |
-| `border_soft` | `#eef0f5` | `#E8EDF2` | `#23262c` | разделители строк внутри карточек |
-| `text` | `#1a1c20` | `#1E2024` | `#e6e7ea` | основной текст |
-| `muted` | `#737987` | `#5E6E7A` | `#868c98` | подписи, заголовки секций |
-| `accent` | `#5b5ce6` | `#3FD5C0` (мята) | `#ffdb4d` | primary-кнопки, активные переключатели, галочки |
-| `accent_fg` | `#ffffff` | `#162628` | `#16171a` | текст на акценте |
-| `accent_text` | `= accent` | `#117A87` | `= accent` | ссылки, статусы/иконки на светлом фоне (в «мяте» — глубокий бирюзовый для контраста) |
-| `ok` | `#1a9b54` | `#137985` | `#37b26c` | «готово», проверка хэша |
-| `err` | `#d6453a` | `#E63946` | `#e5484d` | ошибки, журнал |
-| `warn` | `#c79a2b` | `#B7791F` | `#e0b23c` | пауза, предупреждения |
-| `run` | `#5b5ce6` | `#1B9AAA` | `#ffdb4d` | активные статусы, прогресс, «качается» |
-| `field_bg_light` | `#ffffff` | `#FFFFFF` | `#141518` | `colors.background` gpui-component (в светлых = фон полей) |
-| `field_border` | `#c3c9d6` | `#BCCBD5` | `#3a4150` | `colors.input` — рамка полей и Default-кнопок |
-| `button_bg/hover/active` | `#ffffff` / `#f1f3f8` / `#e8ebf2` | `#FFFFFF` / `#EEF4F7` / `#E2ECF2` | `#262b34` / `#2f3542` / `#3a4150` | обычная кнопка |
-| `danger_bg/hover/active`, `danger_fg` | `#fdeceb` / `#fbe0de` / `#f8d3d0`, `#b93a30` | `#FDEBEC` / `#FBDDE0` / `#F7CDD1`, `#C92B39` | `#3a2224` / `#472a2d` / `#543135`, `#ff8a80` | кнопка `.danger()` |
-| `selected_bg` / `selected_border` | `detail` / `border` | `#E8F8F6` / `#1B9AAA` | `detail` / `border` | выбранная карточка задачи |
-| `download_badge_bg/fg` | `ok` 16% / `ok` | `#1B9AAA` / `#FFFFFF` | `ok` 16% / `ok` | бейдж скачивания (22×22) |
-| `upload_badge_bg/fg` | `accent` 14% / `accent` | `#3FD5C0` / `#1E2024` | `accent` 14% / `accent` | бейдж выгрузки (22×22) |
-| `tray_badge_icons` | `false` | `true` | `false` | в «мяте» — трафаретные стрелки в лоток/из лотка (`ICON_DOWNLOAD_TRAY_SVG` / `ICON_UPLOAD_TRAY_SVG`); в остальных — залитые `ICON_DOWN_SVG` / `ICON_UP_SVG` |
+| Поле | Светлая | Холодная мята | Тёмная | Неон | Где используется |
+|---|---|---|---|---|---|
+| `window` | `#eef0f5` | `#F2F4F7` | `#141518` | `#121318` | фон окна (root) |
+| `panel` | `#f7f8fb` | `#F8FAFC` | `#181a1e` | `#181A20` | шапка, список задач, шапка журнала |
+| `detail` | `#ffffff` | `#FFFFFF` | `#141518` | `#15171C` | панель детали, фон полей настроек (светлые) |
+| `card` | `#f7f8fb` | `#FFFFFF` | `#1b1d22` | `#1D2028` | карточки статистики, баннер-карточка, инструкция, инлайн-фон |
+| `card_border` | `#e6e9f0` | `#DCE4EB` | `#282b32` | `#2B303B` | рамка карточек, контейнера файлов |
+| `border` | `#e1e5ec` | `#D8E1E8` | `#26282e` | `#272C36` | рамки панелей/модалок, дорожка прогресса |
+| `border_soft` | `#eef0f5` | `#E8EDF2` | `#23262c` | `#21252D` | разделители строк внутри карточек |
+| `text` | `#1a1c20` | `#1E2024` | `#e6e7ea` | `#E9ECF2` | основной текст |
+| `muted` | `#737987` | `#5E6E7A` | `#868c98` | `#8C95A4` | подписи, заголовки секций |
+| `accent` | `#5b5ce6` | `#3FD5C0` (мята) | `#ffdb4d` | `#18C1CD` (бирюза) | primary-кнопки, активные переключатели, галочки |
+| `accent_fg` | `#ffffff` | `#162628` | `#16171a` | `#04191C` | текст на акценте |
+| `accent_text` | `= accent` | `#117A87` | `= accent` | `#5CDDE7` | ссылки, статусы/иконки на тёмном/светлом фоне (в «мяте» глубже, в «неоне» светлее для контраста) |
+| `ok` | `#1a9b54` | `#137985` | `#37b26c` | `#18C1CD` | «готово», проверка хэша |
+| `err` | `#d6453a` | `#E63946` | `#e5484d` | `#FF5D6C` | ошибки, журнал |
+| `warn` | `#c79a2b` | `#B7791F` | `#e0b23c` | `#E0B23C` | пауза, предупреждения |
+| `run` | `#5b5ce6` | `#1B9AAA` | `#ffdb4d` | `#18C1CD` | активные статусы, прогресс, «качается» |
+| `field_bg_light` | `#ffffff` | `#FFFFFF` | `#141518` | `#101216` | `colors.background` gpui-component (в светлых = фон полей) |
+| `field_border` | `#c3c9d6` | `#BCCBD5` | `#3a4150` | `#323946` | `colors.input` — рамка полей и Default-кнопок |
+| `button_bg/hover/active` | `#ffffff` / `#f1f3f8` / `#e8ebf2` | `#FFFFFF` / `#EEF4F7` / `#E2ECF2` | `#262b34` / `#2f3542` / `#3a4150` | `#232832` / `#2B323F` / `#323B49` | обычная кнопка |
+| `danger_bg/hover/active`, `danger_fg` | `#fdeceb` / `#fbe0de` / `#f8d3d0`, `#b93a30` | `#FDEBEC` / `#FBDDE0` / `#F7CDD1`, `#C92B39` | `#3a2224` / `#472a2d` / `#543135`, `#ff8a80` | `#3A2328` / `#482A31` / `#563239`, `#FF8A93` | кнопка `.danger()` |
+| `selected_bg` / `selected_border` | `detail` / `border` | `#E8F8F6` / `#1B9AAA` | `detail` / `border` | `#123038` / `#18C1CD` | выбранная карточка задачи |
+| `selected_stripe` | `None` | `None` | `None` | `Some(#FF47A9)` | левая полоса выбранной карточки (в «неоне» розовая, 3 px) |
+| `mark_bg` / `mark_fg` | `accent_text` 14% / `accent_text` | `#117A87` 14% / `#117A87` | `accent_text` 14% / `accent_text` | `#FF47A9` 16% / `#FF7FC1` | плашка автопроверки у названия задачи (`Nм`) |
+| `download_badge_bg/fg` | `ok` 16% / `ok` | `#1B9AAA` / `#FFFFFF` | `ok` 16% / `ok` | `#18C1CD` / `#04191C` | бейдж скачивания (22×22) |
+| `upload_badge_bg/fg` | `accent` 14% / `accent` | `#3FD5C0` / `#1E2024` | `accent` 14% / `accent` | `#FF47A9` / `#230817` | бейдж выгрузки (22×22) |
+| `tray_badge_icons` | `false` | `true` | `false` | `true` | трафаретные стрелки в лоток/из лотка (`ICON_DOWNLOAD_TRAY_SVG` / `ICON_UPLOAD_TRAY_SVG`); в Light/Dark — залитые `ICON_DOWN_SVG` / `ICON_UP_SVG` |
 
 `override_palette(cx, theme)` переносит палитру в токены gpui-component (обязательно **после каждого**
 `Theme::change`, т.к. `Theme::change` сбрасывает цвета к встроенной теме):
@@ -267,7 +269,7 @@ cx.subscribe_in(&url_input, window, |this, _input, ev: &InputEvent, window, cx| 
 2. Деструктивное действие — через модалку с пояснением последствий.
 3. Результат/ошибки действия — в журнал (`act(ok_msg, …)` или `push_log`) — баннера больше нет.
 4. Живые данные — в `refresh()` по тику 250 мс; снимки брать из `svc`; асинхронные операции — через `self.rt.spawn`.
-5. Проверить все три темы: светлая, «холодная мята», тёмная (`palette(theme)`, `override_palette`).
+5. Проверить все четыре темы: светлая, «холодная мята», тёмная, «Неон» (`palette(theme)`, `override_palette`).
 6. Сверять с макетами `sketches/index.html` (C) и `sketches/inputs.html` (вариант 1); новые макеты —
    в `sketches/*.html` и открывать в панели предпросмотра до реализации.
 7. Сборка: `cargo build -p yd-app`; не убивать запущенный GUI без проверки `yadirust-cli status` (активные задачи > 0 —

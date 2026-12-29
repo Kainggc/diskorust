@@ -1551,6 +1551,7 @@ impl Root {
                                 div()
                                     .flex()
                                     .flex_row()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap_2()
                                     .child({
@@ -1589,6 +1590,19 @@ impl Root {
                                         b.on_click(cx.listener(
                                             |this, _: &ClickEvent, window, cx| {
                                                 this.set_theme(ThemePreference::Dark, window, cx)
+                                            },
+                                        ))
+                                    })
+                                    .child({
+                                        let b = Button::new("theme-neon").label("Неон");
+                                        let b = if theme == ThemePreference::Neon {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(
+                                            |this, _: &ClickEvent, window, cx| {
+                                                this.set_theme(ThemePreference::Neon, window, cx)
                                             },
                                         ))
                                     })

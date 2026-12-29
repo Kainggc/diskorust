@@ -1,4 +1,4 @@
-//! Палитра приложения (три темы: светлая, холодная мята, тёмная), маппинг
+//! Палитра приложения (четыре темы: светлая, холодная мята, тёмная, неон), маппинг
 //! токенов gpui-component и цвета статусов задачи/файла.
 
 use crate::prelude::*;
@@ -14,6 +14,7 @@ fn theme_code(theme: ThemePreference) -> u8 {
         ThemePreference::Light => 0,
         ThemePreference::Mint => 1,
         ThemePreference::Dark => 2,
+        ThemePreference::Neon => 3,
     }
 }
 
@@ -25,6 +26,7 @@ pub(crate) fn active_theme() -> ThemePreference {
     match ACTIVE_THEME.load(Ordering::Relaxed) {
         1 => ThemePreference::Mint,
         2 => ThemePreference::Dark,
+        3 => ThemePreference::Neon,
         _ => ThemePreference::Light,
     }
 }
@@ -32,7 +34,8 @@ pub(crate) fn active_theme() -> ThemePreference {
 /// Цвета интерфейса: светлая — Fluent-серый + индиго (#5b5ce6), тёмная —
 /// #141518 / #ffdb4d / #37b26c, «холодная мята» — вторая светлая тема
 /// (холст #F2F4F7, мята #3FD5C0, глубокий бирюзовый #1B9AAA, графит #1E2024,
-/// сигнальный красный #E63946).
+/// сигнальный красный #E63946), «неон» — тёмная тема на графите
+/// (бирюзовый #18C1CD, розовый #FF47A9).
 #[derive(Clone, Copy)]
 pub(crate) struct Pal {
     pub(crate) window: Hsla,
@@ -72,6 +75,11 @@ pub(crate) struct Pal {
     /// Выбранная карточка задачи в левой панели.
     pub(crate) selected_bg: Hsla,
     pub(crate) selected_border: Hsla,
+    /// Левая полоса выбранной карточки (в «неоне» — розовая); `None` — без полосы.
+    pub(crate) selected_stripe: Option<Hsla>,
+    /// Плашка автопроверки в списке задач (рядом с названием).
+    pub(crate) mark_bg: Hsla,
+    pub(crate) mark_fg: Hsla,
     /// Плашка типа задачи в списке: скачивание / выгрузка.
     pub(crate) download_badge_bg: Hsla,
     pub(crate) download_badge_fg: Hsla,
@@ -115,11 +123,51 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             danger_fg: hx(0xff8a80),
             selected_bg: hx(0x141518),
             selected_border: hx(0x26282e),
+            selected_stripe: None,
+            mark_bg: hx(0xffdb4d).opacity(0.14),
+            mark_fg: hx(0xffdb4d),
             download_badge_bg: hx(0x37b26c).opacity(0.16),
             download_badge_fg: hx(0x37b26c),
             upload_badge_bg: hx(0xffdb4d).opacity(0.14),
             upload_badge_fg: hx(0xffdb4d),
             tray_badge_icons: false,
+        },
+        ThemePreference::Neon => Pal {
+            window: hx(0x121318),
+            panel: hx(0x181A20),
+            detail: hx(0x15171C),
+            border: hx(0x272C36),
+            border_soft: hx(0x21252D),
+            text: hx(0xE9ECF2),
+            muted: hx(0x8C95A4),
+            card: hx(0x1D2028),
+            card_border: hx(0x2B303B),
+            accent: hx(0x18C1CD),
+            accent_fg: hx(0x04191C),
+            accent_text: hx(0x5CDDE7),
+            ok: hx(0x18C1CD),
+            err: hx(0xFF5D6C),
+            warn: hx(0xE0B23C),
+            run: hx(0x18C1CD),
+            field_bg_light: hx(0x101216),
+            field_border: hx(0x323946),
+            button_bg: hx(0x232832),
+            button_hover: hx(0x2B323F),
+            button_active: hx(0x323B49),
+            danger_bg: hx(0x3A2328),
+            danger_hover: hx(0x482A31),
+            danger_active: hx(0x563239),
+            danger_fg: hx(0xFF8A93),
+            selected_bg: hx(0x123038),
+            selected_border: hx(0x18C1CD),
+            selected_stripe: Some(hx(0xFF47A9)),
+            mark_bg: hx(0xFF47A9).opacity(0.16),
+            mark_fg: hx(0xFF7FC1),
+            download_badge_bg: hx(0x18C1CD),
+            download_badge_fg: hx(0x04191C),
+            upload_badge_bg: hx(0xFF47A9),
+            upload_badge_fg: hx(0x230817),
+            tray_badge_icons: true,
         },
         ThemePreference::Mint => Pal {
             window: hx(0xF2F4F7),
@@ -149,6 +197,9 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             danger_fg: hx(0xC92B39),
             selected_bg: hx(0xE8F8F6),
             selected_border: hx(0x1B9AAA),
+            selected_stripe: None,
+            mark_bg: hx(0x117A87).opacity(0.14),
+            mark_fg: hx(0x117A87),
             download_badge_bg: hx(0x1B9AAA),
             download_badge_fg: hx(0xFFFFFF),
             upload_badge_bg: hx(0x3FD5C0),
@@ -183,6 +234,9 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             danger_fg: hx(0xb93a30),
             selected_bg: hx(0xffffff),
             selected_border: hx(0xe1e5ec),
+            selected_stripe: None,
+            mark_bg: hx(0x5b5ce6).opacity(0.14),
+            mark_fg: hx(0x5b5ce6),
             download_badge_bg: hx(0x1a9b54).opacity(0.16),
             download_badge_fg: hx(0x1a9b54),
             upload_badge_bg: hx(0x5b5ce6).opacity(0.14),
@@ -326,5 +380,29 @@ mod tests {
         assert_eq!(dark.accent, hx(0xffdb4d));
         assert!(dark.window == hx(0x141518));
         assert!(!dark.tray_badge_icons);
+        assert!(dark.selected_stripe.is_none());
+    }
+
+    #[test]
+    fn neon_palette_uses_teal_and_pink() {
+        let neon = palette(ThemePreference::Neon);
+        assert_eq!(neon.window, hx(0x121318));
+        assert_eq!(neon.panel, hx(0x181A20));
+        assert_eq!(neon.detail, hx(0x15171C));
+        assert_eq!(neon.accent, hx(0x18C1CD));
+        assert_eq!(neon.accent_fg, hx(0x04191C));
+        assert_eq!(neon.run, hx(0x18C1CD));
+        assert_eq!(neon.accent_text, hx(0x5CDDE7));
+        assert_eq!(neon.text, hx(0xE9ECF2));
+        assert_eq!(neon.err, hx(0xFF5D6C));
+        assert_eq!(neon.selected_bg, hx(0x123038));
+        assert_eq!(neon.selected_border, hx(0x18C1CD));
+        assert_eq!(neon.selected_stripe, Some(hx(0xFF47A9)));
+        assert_eq!(neon.download_badge_bg, hx(0x18C1CD));
+        assert_eq!(neon.download_badge_fg, hx(0x04191C));
+        assert_eq!(neon.upload_badge_bg, hx(0xFF47A9));
+        assert_eq!(neon.upload_badge_fg, hx(0x230817));
+        assert_eq!(neon.mark_fg, hx(0xFF7FC1));
+        assert!(neon.tray_badge_icons);
     }
 }

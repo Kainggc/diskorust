@@ -1415,6 +1415,24 @@ mod tests {
     }
 
     #[test]
+    fn neon_theme_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::new(paths.clone()).unwrap();
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                theme: Some(yd_core::ThemePreference::Neon),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(resp.settings.theme, yd_core::ThemePreference::Neon);
+        drop(svc);
+        let svc2 = AppService::new(paths).unwrap();
+        assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Neon);
+        assert_eq!(svc2.settings().theme.label(), "неон");
+    }
+
+    #[test]
     fn notify_sound_settings_validate_and_persist() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
