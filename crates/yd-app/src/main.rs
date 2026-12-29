@@ -161,6 +161,7 @@ struct Root {
     mcp_enabled_setting: bool,
     mcp_allow_write_setting: bool,
     mcp_allowed_paths_setting: Vec<PathBuf>,
+    mcp_allow_all_paths_setting: bool,
     mcp_path_input: Entity<InputState>,
     /// Состояние подвижного разделителя между списком задач и деталью.
     resizable_state: Entity<ResizableState>,
@@ -280,6 +281,7 @@ impl Root {
         let mcp_enabled_setting = settings.mcp_enabled;
         let mcp_allow_write_setting = settings.mcp_allow_write;
         let mcp_allowed_paths_setting = settings.mcp_allowed_paths.clone();
+        let mcp_allow_all_paths_setting = settings.mcp_allow_all_paths;
         let show_ip_initial = settings.show_ip;
         let speed_limit_setting = settings.speed_limit_kbps;
         let log_height = settings.ui_log_height.unwrap_or(150).clamp(80, 600) as f32;
@@ -439,6 +441,7 @@ impl Root {
             mcp_enabled_setting,
             mcp_allow_write_setting,
             mcp_allowed_paths_setting,
+            mcp_allow_all_paths_setting,
             mcp_path_input,
             resizable_state,
             browsed: Arc::new(Mutex::new(None)),
@@ -727,6 +730,7 @@ impl Root {
         self.mcp_enabled_setting = st.mcp_enabled;
         self.mcp_allow_write_setting = st.mcp_allow_write;
         self.mcp_allowed_paths_setting = st.mcp_allowed_paths.clone();
+        self.mcp_allow_all_paths_setting = st.mcp_allow_all_paths;
         let play_error = finished_err && self.notify_sound_error_setting;
         let play_complete = finished_ok && self.notify_sound_complete_setting && !play_error;
         if play_error {

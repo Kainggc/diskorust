@@ -358,6 +358,9 @@ impl AppService {
         if let Some(v) = patch.mcp_allow_write {
             cur.mcp_allow_write = v;
         }
+        if let Some(v) = patch.mcp_allow_all_paths {
+            cur.mcp_allow_all_paths = v;
+        }
         if let Some(v) = patch.notify_sound {
             cur.notify_sound_complete = v;
             cur.notify_sound_error = v;

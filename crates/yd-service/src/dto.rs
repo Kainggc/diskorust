@@ -125,6 +125,9 @@ pub struct SettingsPatch {
     /// Дополнительные локальные папки, разрешённые MCP (полный список).
     #[serde(default)]
     pub mcp_allowed_paths: Option<Vec<PathBuf>>,
+    /// Разрешить MCP любые локальные папки.
+    #[serde(default)]
+    pub mcp_allow_all_paths: Option<bool>,
     /// Звуковое уведомление при успешном завершении задачи.
     #[serde(default)]
     pub notify_sound_complete: Option<bool>,

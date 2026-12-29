@@ -148,6 +148,9 @@ enum Cmd {
         /// Очистить список разрешённых MCP папок.
         #[arg(long)]
         clear_mcp_paths: bool,
+        /// Разрешить MCP любые локальные папки: on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        mcp_allow_all_paths: Option<String>,
         /// Звук при завершении задачи или ошибке (оба сразу): on или off.
         #[arg(long, value_parser = ["on", "off"])]
         notify_sound: Option<String>,
@@ -500,6 +503,7 @@ async fn main() -> Result<()> {
             mcp_allow_write,
             mcp_allow_paths,
             clear_mcp_paths,
+            mcp_allow_all_paths,
             notify_sound,
             notify_sound_complete,
             notify_sound_error,
@@ -525,6 +529,7 @@ async fn main() -> Result<()> {
                 && mcp_allow_write.is_none()
                 && mcp_allow_paths.is_empty()
                 && !clear_mcp_paths
+                && mcp_allow_all_paths.is_none()
                 && notify_sound.is_none()
                 && notify_sound_complete.is_none()
                 && notify_sound_error.is_none()
@@ -622,6 +627,14 @@ async fn main() -> Result<()> {
                         "чтение и запись"
                     } else {
                         "только чтение"
+                    }
+                );
+                println!(
+                    "MCP: любые папки: {}",
+                    if s.settings.mcp_allow_all_paths {
+                        "да"
+                    } else {
+                        "нет"
                     }
                 );
                 if s.settings.mcp_allowed_paths.is_empty() {
@@ -745,6 +758,7 @@ async fn main() -> Result<()> {
                         mcp_enabled: mcp_enabled.as_deref().map(|v| v == "on"),
                         mcp_allow_write: mcp_allow_write.as_deref().map(|v| v == "on"),
                         mcp_allowed_paths,
+                        mcp_allow_all_paths: mcp_allow_all_paths.as_deref().map(|v| v == "on"),
                         notify_sound: notify_sound.as_deref().map(|v| v == "on"),
                         notify_sound_complete: notify_sound_complete.as_deref().map(|v| v == "on"),
                         notify_sound_error: notify_sound_error.as_deref().map(|v| v == "on"),

@@ -283,6 +283,9 @@ pub struct AppSettings {
     /// скачивать/читать при выгрузке (кроме папки загрузок по умолчанию).
     #[serde(default)]
     pub mcp_allowed_paths: Vec<PathBuf>,
+    /// Разрешить MCP любые локальные папки (список разрешённых не ограничивает).
+    #[serde(default)]
+    pub mcp_allow_all_paths: bool,
     /// Звуковое уведомление при успешном завершении задачи.
     #[serde(default = "default_true")]
     pub notify_sound_complete: bool,
@@ -368,6 +371,7 @@ impl Default for AppSettings {
             mcp_enabled: false,
             mcp_allow_write: false,
             mcp_allowed_paths: Vec::new(),
+            mcp_allow_all_paths: false,
             notify_sound_complete: true,
             notify_sound_error: true,
             notify_sound_file_complete: None,

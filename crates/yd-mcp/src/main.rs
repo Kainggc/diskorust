@@ -166,12 +166,18 @@ impl YadiskMcp {
     }
 
     /// Корни, внутри которых разрешены локальные пути MCP: папка загрузок по
-    /// умолчанию + разрешённые папки из настроек.
-    async fn allowed_roots(&self, c: &ControlClient) -> Result<Vec<PathBuf>, rmcp::ErrorData> {
+    /// умолчанию + разрешённые папки из настроек. `None` — разрешены все папки.
+    async fn allowed_roots(
+        &self,
+        c: &ControlClient,
+    ) -> Result<Option<Vec<PathBuf>>, rmcp::ErrorData> {
         let settings = c.get_settings().await.map_err(mcp_err)?;
+        if settings.settings.mcp_allow_all_paths {
+            return Ok(None);
+        }
         let mut roots = vec![settings.default_dest_dir];
         roots.extend(settings.settings.mcp_allowed_paths);
-        Ok(roots.iter().map(|r| canonical_with_tail(r)).collect())
+        Ok(Some(roots.iter().map(|r| canonical_with_tail(r)).collect()))
     }
 }
 
@@ -224,7 +230,7 @@ fn path_is_within(child: &Path, root: &Path) -> bool {
 
 /// Проверить локальный путь MCP: только абсолютный, без `..`, канонически
 /// внутри одного из разрешённых корней (папка загрузок или `--allow-path`).
-fn check_local_path(raw: &str, roots: &[PathBuf]) -> Result<PathBuf, rmcp::ErrorData> {
+fn check_local_path(raw: &str, roots: Option<&[PathBuf]>) -> Result<PathBuf, rmcp::ErrorData> {
     let path = PathBuf::from(raw);
     if !path.is_absolute() {
         return Err(mcp_err(format!("нужен абсолютный путь: {raw}")));
@@ -235,12 +241,15 @@ fn check_local_path(raw: &str, roots: &[PathBuf]) -> Result<PathBuf, rmcp::Error
     {
         return Err(mcp_err(format!("путь не должен содержать «..»: {raw}")));
     }
+    let Some(roots) = roots else {
+        return Ok(path);
+    };
     let canonical = canonical_with_tail(&path);
     if roots.iter().any(|r| path_is_within(&canonical, r)) {
         Ok(path)
     } else {
         Err(mcp_err(format!(
-            "путь вне разрешённых папок MCP: {raw}. Разрешена папка загрузок по умолчанию и папки из «Настройки → MCP»"
+            "путь вне разрешённых папок MCP: {raw}. Разрешена папка загрузок по умолчанию и папки из «Настройки → MCP» (или включите «Разрешать все папки»)"
         )))
     }
 }
@@ -422,7 +431,7 @@ impl YadiskMcp {
         let c = self.client()?;
         let roots = self.allowed_roots(&c).await?;
         let dest_dir = match p.dest_dir {
-            Some(d) => Some(check_local_path(&d, &roots)?),
+            Some(d) => Some(check_local_path(&d, roots.as_deref())?),
             None => None,
         };
         let accepted = c
@@ -457,7 +466,7 @@ impl YadiskMcp {
         let roots = self.allowed_roots(&c).await?;
         let mut paths = Vec::with_capacity(p.paths.len());
         for raw in &p.paths {
-            paths.push(check_local_path(raw, &roots)?);
+            paths.push(check_local_path(raw, roots.as_deref())?);
         }
         let accepted = c
             .add_upload(&CreateUploadRequest {
@@ -1053,21 +1062,27 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         let roots = vec![canonical_with_tail(&root)];
         let inside = root.join("file.txt");
-        assert!(check_local_path(inside.to_str().unwrap(), &roots).is_ok());
-        assert!(check_local_path(root.to_str().unwrap(), &roots).is_ok());
+        assert!(check_local_path(inside.to_str().unwrap(), Some(&roots)).is_ok());
+        assert!(check_local_path(root.to_str().unwrap(), Some(&roots)).is_ok());
         let bad = outside.join("file.txt");
         assert!(
-            check_local_path(bad.to_str().unwrap(), &roots).is_err(),
+            check_local_path(bad.to_str().unwrap(), Some(&roots)).is_err(),
             "путь вне разрешённого корня должен отвергаться"
         );
+        // «Разрешать все папки»: любой абсолютный путь без «..» подходит.
+        assert!(check_local_path(bad.to_str().unwrap(), None).is_ok());
         let dotdot = format!("{}\\..\\outside", root.display());
         assert!(
-            check_local_path(&dotdot, &roots).is_err(),
+            check_local_path(&dotdot, Some(&roots)).is_err(),
             "путь с .. должен отвергаться"
         );
         assert!(
-            check_local_path("relative\\file.txt", &roots).is_err(),
+            check_local_path("relative\\file.txt", Some(&roots)).is_err(),
             "относительный путь должен отвергаться"
+        );
+        assert!(
+            check_local_path(&dotdot, None).is_err(),
+            "путь с .. должен отвергаться даже при всех папках"
         );
     }
 }

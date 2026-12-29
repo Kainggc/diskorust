@@ -427,6 +427,32 @@ impl Root {
         cx.notify();
     }
 
+    /// Переключить «Разрешать все папки» для MCP.
+    pub(crate) fn on_toggle_mcp_allow_all_paths(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.mcp_allow_all_paths_setting = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                mcp_allow_all_paths: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "MCP: любые локальные папки {}.",
+                    if checked {
+                        "разрешены"
+                    } else {
+                        "запрещены"
+                    }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     /// Переключить режим записи MCP (--allow-write).
     pub(crate) fn on_toggle_mcp_write(&mut self, checked: bool, cx: &mut Context<Self>) {
         self.mcp_allow_write_setting = checked;
@@ -1611,6 +1637,29 @@ impl Root {
                                             .text_color(pal.muted)
                                             .whitespace_normal()
                                             .child("Запасной способ: если агент не смог сам настроить MCP по навыку — скопируйте строку и вставьте в config.yaml агента (например, Hermes). Путь к diskorust-mcp.exe уже подставлен."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        Checkbox::new("mcp-allow-all-paths")
+                                            .checked(self.mcp_allow_all_paths_setting)
+                                            .label("Разрешать все папки")
+                                            .on_click(cx.listener(
+                                                |this, checked: &bool, _w, cx| {
+                                                    this.on_toggle_mcp_allow_all_paths(*checked, cx)
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .whitespace_normal()
+                                            .child("Агент сможет читать любые локальные файлы и скачивать в любую папку на этом компьютере (пути только абсолютные, без «..»). Список разрешённых папок ниже тогда не используется. Включайте, только если доверяете агенту."),
                                     ),
                             )
                             .child(
