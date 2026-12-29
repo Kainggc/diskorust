@@ -19,8 +19,9 @@ mcp_servers:
 
 Инструменты: `yd_get_status`, `yd_list_tasks`, `yd_get_task`, `yd_add_download`,
 `yd_add_upload`, `yd_rename_task`, `yd_pause_task`, `yd_resume_task`,
-`yd_cancel_task`, `yd_verify_task`, `yd_skip_files`, `yd_remove_task`, `yd_get_account`,
-`yd_list_remote`, `yd_get_settings`, `yd_check_updates`, `yd_get_connection`.
+`yd_cancel_task`, `yd_verify_task`, `yd_skip_files`, `yd_remove_task`, `yd_publish_task`,
+`yd_unpublish_task`, `yd_get_account`, `yd_list_remote`, `yd_get_settings`,
+`yd_check_updates`, `yd_get_connection`.
 
 `yd_get_task` по умолчанию показывает первые 100 файлов (`total/offset/limit` в ответе —
 следующие страницы через `offset`; `limit` до 1000, `0` — все файлы). Названия задач,
@@ -29,9 +30,7 @@ mcp_servers:
 (`readOnlyHint`, `destructiveHint` и др.): `yd_remove_task`, `yd_cancel_task`,
 `yd_add_upload` и `yd_add_download` помечены как разрушительные.
 
-Чего пока нет в MCP: публикация/снятие с публикации (это в GUI кнопкой
-«Получить ссылку» / «Снять с публикации» или в CLI `yadirust-cli publish <id>` /
-`yadirust-cli unpublish <id>`), и удаление файлов на самом Диске. Синхронизации нет:
+Чего пока нет в MCP: удаления файлов на самом Диске. Синхронизации нет:
 никаких фоновых действий без явной команды.
 
 ---

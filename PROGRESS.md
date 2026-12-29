@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — MCP: публикация и снятие с публикации (сессия 8, доп. 112)
+- В `yd-mcp` добавлены инструменты `yd_publish_task` (POST `/api/v1/tasks/{id}/publish`, возвращает `PublishResponse { links: [{path,url,public_key}] }`, только задача выгрузки) и `yd_unpublish_task` (DELETE `/publish`); оба в `WRITE_TOOLS` (без `--allow-write` отключены), аннотации read_only=false, destructive=true, open_world=true. Всего 19 инструментов (8 читающих + 11 изменяющих). Спека `mcp.md` M-2/M-3; `docs/mcp-examples.md`; README; тесты `tools_have_annotations_and_paging_params` (19, аннотации publish/unpublish), `default_mode_is_read_only`. Версия не поднималась.
+
 ## 29.12.2026 — MCP: только чтение по умолчанию и разрешённые локальные папки (сессия 8, доп. 111)
 - Аудит, п.2: `yd-mcp` без `--allow-write` отключает 9 изменяющих инструментов через `ToolRouter::disable_route` (в `tools/list` остаются 8 читающих; `#[tool_handler(router = self.tool_router)]`); `--allow-write` включает все 17. С флагом `yd_add_download.dest_dir` и `yd_add_upload.paths` проверяются `check_local_path`: только абсолютный путь без `..`, канонически внутри папки загрузок по умолчанию (из `SettingsResponse.default_dest_dir`) или папок `--allow-path <DIR>` (повторяемый, абсолютный); иначе ошибка до создания задачи. `yd_add_download` теперь `destructive_hint = true`. Спеки `mcp.md` M-1/M-2/M-3/M-7; `docs/mcp-examples.md` (флаг и allow-path); README; тесты `default_mode_is_read_only`, `local_paths_are_limited_to_allowed_roots`, обновлён `tools_have_annotations_and_paging_params`; `yd-mcp` dev-dependency `tempfile`. Проверено: `cargo test -p yd-mcp` (5 ok), `cargo test --workspace`, fmt, clippy. Версия не поднималась.
 
