@@ -17,6 +17,28 @@ pub fn restrict_to_owner(path: &std::path::Path) {
     }
 }
 
+/// Ограничить права на папку данных (и всё, что в ней создаётся, — state.db,
+/// control.json, журналы) только владельцу: на Windows — наследуемая DACL
+/// `D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, на Unix — 0700.
+/// Это защищает данные, даже если портативная сборка лежит в общей папке.
+/// Best-effort: ошибки не возвращаются.
+pub fn restrict_dir_to_owner(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let p = yd_core::fs_path(path);
+        let _ = imp::restrict_with_sddl(&p, imp::DIR_SDDL);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = path;
+    }
+}
+
 /// Атомарно записать файл, создав его сразу с приватной DACL (только владелец,
 /// SYSTEM, администраторы; на Unix — режим 0600). Используется для `control.json`.
 pub fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -53,6 +75,8 @@ mod imp {
     // D:P — защищённая DACL (наследуемые ACE снимаются); FA — полный доступ:
     // OW — владелец объекта, SY — SYSTEM, BA — администраторы.
     const SDDL: &str = "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)";
+    /// Для папки — те же права, но наследуемые на создаваемые файлы/папки.
+    pub const DIR_SDDL: &str = "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
     const SDDL_REVISION_1: u32 = 1;
 
     fn wide(s: &OsStr) -> Vec<u16> {
@@ -60,7 +84,11 @@ mod imp {
     }
 
     pub fn restrict(path: &Path) -> Result<(), ()> {
-        let sddl = wide(OsStr::new(SDDL));
+        restrict_with_sddl(path, SDDL)
+    }
+
+    pub fn restrict_with_sddl(path: &Path, sddl_str: &str) -> Result<(), ()> {
+        let sddl = wide(OsStr::new(sddl_str));
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: sddl — валидная UTF-16 строка с нулём; sd освобождается LocalFree.
         let ok = unsafe {
@@ -253,6 +281,15 @@ mod imp_unix {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    unsafe fn wide_string(p: *mut u16) -> String {
+        let mut n = 0usize;
+        while unsafe { *p.add(n) } != 0 {
+            n += 1;
+        }
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
+    }
+
     #[test]
     fn restrict_creates_owner_only_dacl() {
         let dir = std::env::temp_dir().join("yadirust_acl_test");
@@ -263,6 +300,93 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"{}");
         let _ = std::fs::remove_file(&p);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restrict_dir_creates_owner_only_inheritable_dacl() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+            SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("data");
+        std::fs::create_dir_all(&sub).unwrap();
+        restrict_dir_to_owner(&sub);
+        let w: Vec<u16> = sub
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let err = unsafe {
+            GetNamedSecurityInfoW(
+                w.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        assert_eq!(err, 0, "GetNamedSecurityInfoW: {err}");
+        let mut s: *mut u16 = std::ptr::null_mut();
+        let ok = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd,
+                1,
+                DACL_SECURITY_INFORMATION,
+                &mut s,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(ok, 0);
+        let sddl = unsafe { wide_string(s) };
+        assert!(sddl.contains("OW"), "{sddl}");
+        assert!(sddl.contains("OICI"), "наследование на вложенные: {sddl}");
+        for bad in [";WD", ";AU", ";BU"] {
+            assert!(!sddl.contains(bad), "лишний доступ {bad}: {sddl}");
+        }
+        // Файл внутри папки наследует приватную DACL.
+        let child = sub.join("state.db");
+        std::fs::write(&child, b"x").unwrap();
+        let mut sd2: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let cw: Vec<u16> = child
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let err = unsafe {
+            GetNamedSecurityInfoW(
+                cw.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut sd2,
+            )
+        };
+        assert_eq!(err, 0);
+        let mut s2: *mut u16 = std::ptr::null_mut();
+        let ok = unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                sd2,
+                1,
+                DACL_SECURITY_INFORMATION,
+                &mut s2,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(ok, 0);
+        let child_sddl = unsafe { wide_string(s2) };
+        assert!(child_sddl.contains("OW"), "{child_sddl}");
+        assert!(!child_sddl.contains(";AU"), "{child_sddl}");
     }
 
     #[cfg(windows)]

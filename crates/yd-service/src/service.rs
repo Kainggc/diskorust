@@ -87,6 +87,21 @@ impl AppService {
         persist_token: bool,
     ) -> CoreResult<Arc<Self>> {
         paths.ensure_dirs()?;
+        // Папка данных (state.db, control.json, журналы) — только владельцу,
+        // наследуемо: даже в общей папке другой пользователь Windows не прочитает
+        // задачи, имена файлов и публичные ключи (сам state.db не шифруется).
+        crate::file_acl::restrict_dir_to_owner(&paths.data_dir);
+        let logs = paths.logs_dir();
+        if logs.is_dir() {
+            crate::file_acl::restrict_dir_to_owner(&logs);
+            if let Ok(rd) = std::fs::read_dir(yd_core::fs_path(&logs)) {
+                for e in rd.flatten() {
+                    if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                        crate::file_acl::restrict_to_owner(&e.path());
+                    }
+                }
+            }
+        }
         let mut store = Store::open(paths.db_path())?;
         // В state.db настройки/история задач — доступ только владельцу (токен и
         // Client secret хранятся не в базе, а в диспетчере учётных данных Windows).

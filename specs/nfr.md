@@ -17,7 +17,7 @@ ID: **N-1…**.
 
 ## Безопасность
 
-- **N-6. Секреты только в хранилище ОС.** OAuth access/refresh-токен, метаданные токена и Client secret — в диспетчере учётных данных Windows; в `state.db`/логах/`control.json` их нет; старые копии секрета в базе стираются сжатием базы (S-5, S-9).
+- **N-6. Секреты только в хранилище ОС.** OAuth access/refresh-токен, метаданные токена и Client secret — в диспетчере учётных данных Windows; в `state.db`/логах/`control.json` их нет; старые копии секрета в базе стираются сжатием базы (S-5, S-9). Файлы данных и сама папка данных (`state.db`, `control.json`, `logs\`) — доступ только владельцу (N-26); сам `state.db` не шифруется (портативность).
   Проверка: `grep oauth_client_secret state.db` = 0, `cmdkey /list`, `settings_api_does_not_leak_oauth_secret`.
 - **N-7. Локальный API закрыт.** Только `127.0.0.1`, Bearer на всех маршрутах, constant-time сравнение, без CORS/cookie; файлы `control.json`/`state.db` — DACL только владелец/SYSTEM/администраторы (S-6). Локальный API равносилен правам пользователя — доступ к `control.json` не передавать.
   Проверка: `auth_required_and_status_ok`, `token_compare`, `icacls`.
@@ -60,3 +60,6 @@ ID: **N-1…**.
 - **N-18. Одна копия GUI на папку данных.** `control.json`/`state.db` принадлежат запущенному `yadirust.exe`. Второй экземпляр на ту же папку данных блокируется именованным мьютексом `Local\YadirustData_<fnv64>` (хеш нормализованного пути папки данных в нижнем регистре; `yd-app::startup::acquire_instance`): показывает окно `MessageBoxW` «Yadirust уже запущен» и выходит, не открывая `state.db` и не перезаписывая `control.json`. Один аккаунт (хранилище ОС) на все копии (S-8).
   Проверка: `startup::tests::single_instance_mutex_is_exclusive_per_data_dir`, `mutex_name_ignores_windows_case`.
 - **N-19. Платформа.** Windows 10/11 x64; портативная поставка (`dist/yadirust-<версия>-win64.zip`); GUI в release без консольного окна.
+
+- **N-26. Защита папки данных в общей папке.** При запуске `AppPaths.data_dir` и `logs` получают DACL только для владельца/SYSTEM/администраторов с наследованием (`D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`), существующие файлы журналов и `state.db` — персональную DACL; на Unix — 0700/0600. Поэтому даже портативная сборка в общей папке не даёт другим пользователям Windows читать имена файлов, публичные ключи ссылок и `control.json`. `state.db` остаётся незашифрованным (портативность между ПК), защита — на уровне прав ОС.
+  Проверка: `file_acl::tests::{restrict_dir_creates_owner_only_inheritable_dacl, restrict_creates_owner_only_dacl, write_private_file_has_owner_only_dacl}`.
