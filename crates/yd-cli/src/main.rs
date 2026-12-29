@@ -8,7 +8,10 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use yd_core::ByteFormat;
 use yd_core::{AppPaths, TaskStatus};
-use yd_service::{ControlClient, CreateDownloadRequest, CreateUploadRequest, SettingsPatch};
+use yd_service::{
+    ControlClient, CreateDownloadRequest, CreateUploadRequest, DEFAULT_TASK_FILES_LIMIT,
+    SettingsPatch,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -40,7 +43,7 @@ enum Cmd {
         /// Показать окно файлов: смещение (по умолчанию 0).
         #[arg(long)]
         offset: Option<u32>,
-        /// Показать окно файлов: сколько файлов (по умолчанию весь список).
+        /// Показать окно файлов: сколько файлов (по умолчанию 100; 0 — все файлы).
         #[arg(long)]
         limit: Option<u32>,
     },
@@ -263,14 +266,16 @@ async fn main() -> Result<()> {
             offset,
             limit,
         } => {
-            // С --offset/--limit запрашивается только окно файлов (для больших задач).
-            let d = if offset.is_some() || limit.is_some() {
-                client
-                    .get_task_page(&task_id, failed, offset.unwrap_or(0), limit.unwrap_or(100))
-                    .await?
-            } else {
-                client.get_task(&task_id).await?
-            };
+            // Всегда окно файлов (по умолчанию 100): у 100-тысячной задачи
+            // весь список — мегабайты JSON. `--limit 0` — явно все файлы.
+            let d = client
+                .get_task_page(
+                    &task_id,
+                    failed,
+                    offset.unwrap_or(0),
+                    limit.unwrap_or(DEFAULT_TASK_FILES_LIMIT),
+                )
+                .await?;
             let t = &d.task;
             println!(
                 "Задача {}  [{}]  {}/{} файлов, {} / {}",

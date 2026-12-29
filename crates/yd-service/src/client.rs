@@ -92,12 +92,10 @@ impl ControlClient {
         if only_failed {
             q.push("only_failed=true".to_string());
         }
-        if offset > 0 {
-            q.push(format!("offset={offset}"));
-        }
-        if limit > 0 {
-            q.push(format!("limit={limit}"));
-        }
+        // Передаём окно всегда явно: API по умолчанию отдаёт только 100 файлов,
+        // а `limit=0` здесь означает «весь список» (например, для get_task).
+        q.push(format!("offset={offset}"));
+        q.push(format!("limit={limit}"));
         if !q.is_empty() {
             url.push('?');
             url.push_str(&q.join("&"));

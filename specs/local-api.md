@@ -14,7 +14,7 @@
 |---|---|
 | `GET /status` | `StatusResponse {app_version, api_version, pid, concurrency, active_tasks}` |
 | `GET /tasks` | список `Task` (новые сверху) |
-| `GET /tasks/{id}?offset=&limit=&only_failed=` | `TaskDetail {task, files, total, offset, limit}`; без `offset`/`limit` — весь список; `only_failed=1` — только проблемные |
+| `GET /tasks/{id}?offset=&limit=&only_failed=` | `TaskDetail {task, files, total, offset, limit}`; по умолчанию `limit=100` (окно), `limit=0` — явно весь список; `only_failed=1` — только проблемные |
 | `DELETE /tasks/{id}` | удалить задачу (E-7) → `OkResponse` |
 | `PATCH /tasks/{id}/title` | `{title}` (пусто/null — вернуть имя по умолчанию) → `TaskDetail` |
 | `POST /tasks/{id}/pause` · `/resume` · `/cancel` · `/verify` | управление задачей (правила — E-4…E-8) |
@@ -31,7 +31,7 @@
 | `GET/PUT /remote` | содержимое папки на Диске (`?path=&limit=&offset=`) / создать папку `{path}` (U-8) |
 
   Проверка: `control_api::*`, `client::tests` в `yd-service`.
-- **A-5. Окно файлов (`TaskDetail`).** `total` — сколько файлов подходит под фильтр; `files` — окно `offset..offset+limit`; `limit=0` — без ограничения (весь список); `offset` за пределами — пустой список. Поля `total/offset/limit` имеют `serde(default)` (совместимость со старыми ответами).
+- **A-5. Окно файлов (`TaskDetail`).** `total` — сколько файлов подходит под фильтр; `files` — окно `offset..offset+limit`; по умолчанию `limit=100` (`DEFAULT_TASK_FILES_LIMIT`, чтобы у 100-тысячной задачи не отдавать мегабайты JSON); `limit=0` — без ограничения (весь список); `offset` за пределами — пустой список. Клиент всегда передаёт `offset`/`limit` явно (`get_task_page`; `get_task` — `limit=0` для совместимости). Поля `total/offset/limit` имеют `serde(default)` (совместимость со старыми ответами).
   Проверка: `service::tests::task_detail_page_returns_window_and_total`.
 - **A-6. Секреты через API не уходят.** `GET/PATCH /settings` и MCP `yd_get_settings` всегда отдают `oauth_client_secret = null`; признак — `oauth_client_secret_set`. OAuth-токен через API не отдаётся никогда (только `token_present`/признак подключения).
   Проверка: `settings_api_does_not_leak_oauth_secret` (в т.ч. сырой JSON).

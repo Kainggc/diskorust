@@ -135,9 +135,13 @@ async fn h_get_task(
         q.get("only_failed").map(String::as_str),
         Some("true") | Some("1")
     );
-    // Окно файлов: `?offset=0&limit=400`; без них — весь список.
+    // Окно файлов: `?offset=0&limit=400`; по умолчанию 100 (у больших задач
+    // весь список — мегабайты JSON); `limit=0` — явно весь список.
     let offset: u32 = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
-    let limit: u32 = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let limit: u32 = q
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(crate::dto::DEFAULT_TASK_FILES_LIMIT);
     Ok(Json(st.svc.task_detail_page(
         &id,
         only_failed,
