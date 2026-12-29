@@ -40,7 +40,7 @@
 
 - **S-5. OAuth-токен и Client secret — в диспетчере учётных данных Windows** (`keyring`, служба `yadirust`): токен `yandex-disk-oauth-token`, секрет `yandex-oauth-client-secret`. В файлы и `state.db` не пишутся. `AppSettings.oauth_client_secret` помечен `skip_serializing`; при запуске старый секрет из `state.db` переносится в хранилище, стирается из настроек и база сжимается (`Store::compact`, `CompactionMode::Maximum`) — остатков секрета в файле нет. Ошибка хранилища при сохранении секрета → 400, остальные настройки не меняются. Секрет наружу не отдаётся: в ответах API/MCP поле всегда `null`, признак — `oauth_client_secret_set`.
   Проверка: `settings_api_does_not_leak_oauth_secret`, живая проверка (`cmdkey /list`, `grep oauth_client_secret state.db` = 0).
-- **S-6. Права на файлы.** `control.json` (Bearer-токен локального API) и `state.db` получают Windows DACL «только владелец, SYSTEM, администраторы» без наследования (`file_acl::restrict_to_owner`, SDDL `D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)`); best-effort, на не-Windows — no-op.
+- **S-6. Права на файлы.** `control.json` (Bearer-токен локального API) создаётся сразу с Windows DACL «только владелец, SYSTEM, администраторы» без наследования (SDDL `D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)` передаётся в `SECURITY_ATTRIBUTES` при `CreateFileW`) и атомарно заменяется через temp + `MoveFileExW` (`file_acl::write_private_file`); на Unix — `0600` + rename. `state.db` получает ту же DACL через `file_acl::restrict_to_owner` (best-effort); на не-Windows `restrict_to_owner` — no-op.
   Проверка: `file_acl::tests::restrict_creates_owner_only_dacl`, живая проверка `icacls`.
 
 ## Портативность и расположение данных

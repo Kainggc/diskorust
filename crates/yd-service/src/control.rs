@@ -28,7 +28,7 @@ impl ControlInfo {
     }
 }
 
-/// Случайный токен (128 бит) для Bearer-заголовка.
+/// Случайный токен (256 бит — два UUID v4) для Bearer-заголовка.
 pub fn generate_token() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
@@ -39,9 +39,10 @@ pub fn write_control_info(path: &Path, info: &ControlInfo) -> std::io::Result<()
     }
     let json = serde_json::to_vec_pretty(info)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(fs_path(path), json)?;
-    // В control.json лежит Bearer-токен локального API — доступ только владельцу.
-    crate::file_acl::restrict_to_owner(path);
+    // В control.json лежит Bearer-токен локального API: файл создаётся сразу с
+    // DACL только владельцу (без окна «доступ всем») и атомарно подменяется
+    // (temp + rename) — см. file_acl::write_private_file.
+    crate::file_acl::write_private_file(path, &json)?;
     Ok(())
 }
 
@@ -68,7 +69,8 @@ mod tests {
         assert_eq!(got.port, 12345);
         assert_eq!(got.pid, 42);
         assert_eq!(got.api_version, API_VERSION);
-        assert!(got.token.len() >= 32);
+        assert_eq!(got.token.len(), 64, "токен — два UUID v4 (256 бит)");
+        assert!(got.token.chars().all(|c| c.is_ascii_hexdigit()));
         remove_control_info(&path);
         assert!(read_control_info(&path).is_none());
     }

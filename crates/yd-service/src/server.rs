@@ -89,17 +89,14 @@ impl From<CoreError> for ApiErr {
     }
 }
 
-/// Сравнение токена без раннего выхода (constant-time по длине и байтам).
+/// Сравнение токена constant-time (subtle): сравниваем SHA-256 обоих значений,
+/// чтобы не было раннего выхода ни по длине, ни по первому несовпавшему байту.
 fn token_matches(given: &str, expected: &str) -> bool {
-    let (a, b) = (given.as_bytes(), expected.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for i in 0..a.len() {
-        diff |= a[i] ^ b[i];
-    }
-    diff == 0
+    use sha2::{Digest, Sha256};
+    use subtle::ConstantTimeEq;
+    let a = Sha256::digest(given.as_bytes());
+    let b = Sha256::digest(expected.as_bytes());
+    bool::from(a.as_slice().ct_eq(b.as_slice()))
 }
 
 async fn require_auth(State(st): State<ApiState>, req: Request, next: Next) -> Response {

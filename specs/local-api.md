@@ -2,9 +2,9 @@
 
 Область: `yd-service::{server, dto, client, control, service}`. ID: **A-1…**. GUI-процесс (`yadirust.exe`) — единственный владелец Store и движка; `yadirust-cli.exe` и `yadirust-mcp.exe` — тонкие клиенты `ControlClient`.
 
-- **A-1. Привязка и авторизация.** Сервер слушает только `127.0.0.1` (порт выбирается ОС). Все маршруты требуют `Authorization: Bearer <token>`; токен — 192+ бита случайности, сравнение constant-time; без/с неверным токеном — `401` с конвертом ошибки. CORS и cookie не используются.
+- **A-1. Привязка и авторизация.** Сервер слушает только `127.0.0.1` (порт выбирается ОС). Все маршруты требуют `Authorization: Bearer <token>`; токен — 256 бит (два UUID v4, 64 hex-символа); сравнение constant-time через `subtle` по SHA-256 обоих значений (без раннего выхода по длине/байтам); без/с неверным токеном — `401` с конвертом ошибки. CORS и cookie не используются.
   Проверка: `control_api::auth_required_and_status_ok`, `server::tests::token_compare`.
-- **A-2. Обнаружение — `control.json`.** Рядом с `yadirust.exe` (или в `YADIRUST_DATA_DIR`) пишется `{api_version, port, token, pid}`; удаляется при штатной остановке. Права файла — см. S-6. Клиенты берут путь через свой `--control-file` или ищут рядом с собой/в своей папке данных.
+- **A-2. Обнаружение — `control.json`.** Рядом с `yadirust.exe` (или в `YADIRUST_DATA_DIR`) пишется `{api_version, port, token, pid}`; удаляется при штатной остановке. Файл создаётся сразу с приватной DACL и атомарно подменяется (temp-файл в той же папке + `MoveFileExW` с заменой; `file_acl::write_private_file`) — без промежутка, когда токен доступен другим; см. S-6. Клиенты берут путь через свой `--control-file` или ищут рядом с собой/в своей папке данных.
   Проверка: `control::tests::control_info_roundtrip`, `control_api::client_download_default_folder_and_settings`.
 - **A-3. Конверт ошибок.** `{"error":{"code","message"}}`. Маппинг: `NotFound` → 404 `not_found`, `InvalidInput` → 400 `bad_request`, `CoreError::Api` → 502 `api_error`, прочее → 500 `internal`. Специальные коды: 401 `unauthorized`, 400 `bad_token`, 400 `no_token`, 502 `yandex_api`, 502 `update_check_failed`.
   Проверка: `client_download_default_folder_and_settings`, `account_token_flow_and_remote_listing`.
