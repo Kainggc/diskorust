@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — прокси: системные настройки Windows (сессия 8, доп. 105)
+- `Cargo.toml`: в workspace-зависимости `reqwest` добавлена feature `system-proxy` (`hyper-util/client-proxy-system`) при сохранении `default-features = false` → системный прокси Windows и `HTTP(S)_PROXY`/`NO_PROXY` подхватываются автоматически для всех клиентов (`yd-api` DiskClient/MailRu/проверка подключения/обновления). Проверено `cargo tree -p yd-api -e features` (reqwest `system-proxy` → hyper-util `client-proxy-system`), `cargo check -p yd-api`. Спека `nfr.md` N-27.
+
 ## 29.12.2026 — защита папки данных от других пользователей (сессия 8, доп. 104)
 - `file_acl.rs`: `restrict_dir_to_owner(path)` — на Windows DACL `D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)` (наследуемая), на Unix `0700`; `imp::restrict_with_sddl` + `DIR_SDDL`. `AppService::with_options` применяет к `paths.data_dir` и `paths.logs_dir()` до открытия `state.db`, существующие файлы журналов — `restrict_to_owner`; `state.db` уже ограничивается отдельно. Тест `restrict_dir_creates_owner_only_inheritable_dacl` (папка OW/OICI, без WD/AU/BU; созданный внутри файл наследует OW без AU). Спека `nfr.md` N-6/N-26. Примечание: сам `state.db` не шифруется (портативность между ПК) — защита на уровне прав ОС. Проверено: `cargo test -p yd-service --lib file_acl` (4 ok).
 

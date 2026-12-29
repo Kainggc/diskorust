@@ -63,3 +63,6 @@ ID: **N-1…**.
 
 - **N-26. Защита папки данных в общей папке.** При запуске `AppPaths.data_dir` и `logs` получают DACL только для владельца/SYSTEM/администраторов с наследованием (`D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`), существующие файлы журналов и `state.db` — персональную DACL; на Unix — 0700/0600. Поэтому даже портативная сборка в общей папке не даёт другим пользователям Windows читать имена файлов, публичные ключи ссылок и `control.json`. `state.db` остаётся незашифрованным (портативность между ПК), защита — на уровне прав ОС.
   Проверка: `file_acl::tests::{restrict_dir_creates_owner_only_inheritable_dacl, restrict_creates_owner_only_dacl, write_private_file_has_owner_only_dacl}`.
+
+- **N-27. Системный прокси.** `reqwest` собирается с feature `system-proxy` (`hyper-util/client-proxy-system`): HTTP-клиент Яндекса, Mail.ru, проверки подключения и обновлений автоматически берёт системный прокси Windows (реестр Internet Settings) и переменные окружения `HTTP(S)_PROXY`/`NO_PROXY`; за корпоративным прокси работает без отдельной настройки.
+  Проверка: `cargo tree -p yd-api -e features` содержит `reqwest feature "system-proxy"` → `hyper-util feature "client-proxy-system"`.
