@@ -292,6 +292,18 @@ pub struct AppSettings {
     /// Показывать IP в полоске подключения (правый клик по журналу).
     #[serde(default)]
     pub show_ip: bool,
+    /// Размер окна (ширина, px), запоминается автоматически.
+    #[serde(default)]
+    pub ui_window_width: Option<u32>,
+    /// Размер окна (высота, px).
+    #[serde(default)]
+    pub ui_window_height: Option<u32>,
+    /// Ширина левой панели задач, px.
+    #[serde(default)]
+    pub ui_left_panel_width: Option<u32>,
+    /// Высота развёрнутого журнала, px.
+    #[serde(default)]
+    pub ui_log_height: Option<u32>,
     /// Режим конфиденциальности для скриншотов: подменять в интерфейсе
     /// названия задач, ссылки, пути, имена файлов/папок, IP/гео, аккаунт
     /// и путь к MCP нейтральными подписями (данные не меняются).
@@ -332,6 +344,10 @@ impl Default for AppSettings {
             notify_sound: true,
             notify_sound_file: None,
             show_ip: false,
+            ui_window_width: None,
+            ui_window_height: None,
+            ui_left_panel_width: None,
+            ui_log_height: None,
             privacy_mode: false,
         }
     }

@@ -137,6 +137,15 @@ pub struct SettingsPatch {
     /// Показывать IP в полоске подключения.
     #[serde(default)]
     pub show_ip: Option<bool>,
+    /// Запоминаемая ширина/высота окна и размеры панелей (px).
+    #[serde(default)]
+    pub ui_window_width: Option<u32>,
+    #[serde(default)]
+    pub ui_window_height: Option<u32>,
+    #[serde(default)]
+    pub ui_left_panel_width: Option<u32>,
+    #[serde(default)]
+    pub ui_log_height: Option<u32>,
 }
 
 /// Тело `PATCH /api/v1/tasks/{id}/title`: новое название задачи (`null` или

@@ -364,6 +364,18 @@ impl AppService {
         if let Some(v) = patch.show_ip {
             cur.show_ip = v;
         }
+        if let Some(v) = patch.ui_window_width {
+            cur.ui_window_width = Some(v.clamp(640, 10000));
+        }
+        if let Some(v) = patch.ui_window_height {
+            cur.ui_window_height = Some(v.clamp(480, 10000));
+        }
+        if let Some(v) = patch.ui_left_panel_width {
+            cur.ui_left_panel_width = Some(v.clamp(240, 680));
+        }
+        if let Some(v) = patch.ui_log_height {
+            cur.ui_log_height = Some(v.clamp(80, 600));
+        }
         if let Some(v) = patch.privacy_mode {
             cur.privacy_mode = v;
         }

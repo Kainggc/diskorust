@@ -240,7 +240,7 @@ impl Root {
                 .id("log-list")
                 .flex()
                 .flex_col()
-                .h(px(150.))
+                .h(px(self.log_height))
                 .w_full()
                 .overflow_y_scroll()
                 .px_4()
@@ -285,7 +285,27 @@ impl Root {
                         ),
                 );
             }
-            panel = panel.child(list);
+            // Полоса-разделитель над журналом: тянется мышью, высота запоминается.
+            panel = panel
+                .child(
+                    div()
+                        .id("log-resize")
+                        .w_full()
+                        .h(px(6.))
+                        .cursor_row_resize()
+                        .bg(pal.panel)
+                        .border_b_1()
+                        .border_color(pal.border)
+                        .hover(|s| s.bg(pal.accent_text))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, _w, cx| {
+                                this.log_drag = Some((f32::from(ev.position.y), this.log_height));
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+                .child(list);
         }
         panel.into_any_element()
     }

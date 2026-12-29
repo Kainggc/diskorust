@@ -118,6 +118,17 @@ struct Root {
     files_fmt: ByteFormat,
     /// Показывать ли IP в плашке «Подключение к ЯД» (ПКМ → «Показать IP»).
     show_ip: Rc<Cell<bool>>,
+    /// Высота развёрнутого журнала, px (запоминается между запусками).
+    log_height: f32,
+    /// Активное перетаскивание верхней границы журнала: (мышь Y, высота на старте).
+    log_drag: Option<(f32, f32)>,
+    /// Последний увиденный размер окна (для автосохранения после паузы).
+    pending_window_size: Option<(u32, u32)>,
+    window_size_dirty_at: Option<Instant>,
+    /// Последний сохранённый размер окна.
+    window_size_saved: (u32, u32),
+    /// Ширина левой панели задач, px.
+    left_panel_width: f32,
     /// Открыт ли оверлей «Настройки».
     settings_open: bool,
     /// Активная вкладка «Настроек».
@@ -260,6 +271,12 @@ impl Root {
         let mcp_allow_write_setting = settings.mcp_allow_write;
         let mcp_allowed_paths_setting = settings.mcp_allowed_paths.clone();
         let show_ip_initial = settings.show_ip;
+        let log_height = settings.ui_log_height.unwrap_or(150).clamp(80, 600) as f32;
+        let left_panel_width = settings.ui_left_panel_width.unwrap_or(360).clamp(240, 680) as f32;
+        let window_size_saved = (
+            settings.ui_window_width.unwrap_or(0),
+            settings.ui_window_height.unwrap_or(0),
+        );
         let oauth_id_val = settings.oauth_client_id.clone().unwrap_or_default();
         let oauth_secret_val = settings.oauth_client_secret.clone().unwrap_or_default();
 
@@ -374,6 +391,12 @@ impl Root {
             total_fmt,
             files_fmt,
             show_ip: Rc::new(Cell::new(show_ip_initial)),
+            log_height,
+            log_drag: None,
+            pending_window_size: None,
+            window_size_dirty_at: None,
+            window_size_saved,
+            left_panel_width,
             settings_open: false,
             settings_tab: SettingsTab::General,
             settings_offset_x: 0.0,
@@ -452,6 +475,22 @@ impl Root {
         root.refresh();
         root.request_connection();
         root.request_account();
+        // Запоминаем размер окна после паузы в перетаскивании/изменении.
+        cx.observe_window_bounds(window, |this, window, cx| {
+            let sz = window.viewport_size();
+            let w = f32::from(sz.width).round().max(1.0) as u32;
+            let h = f32::from(sz.height).round().max(1.0) as u32;
+            if w >= 640
+                && h >= 480
+                && this.window_size_saved != (w, h)
+                && this.pending_window_size != Some((w, h))
+            {
+                this.pending_window_size = Some((w, h));
+                this.window_size_dirty_at = Some(Instant::now());
+                cx.notify();
+            }
+        })
+        .detach();
 
         // Тикер: 4 раза в секунду обновляет снимки задач из движка
         // и подставляет путь, выбранный в диалоге «Выбор папки».
@@ -464,6 +503,7 @@ impl Root {
                     .update_in(cx, |this, window, cx| {
                         this.apply_browsed(window, cx);
                         this.refresh();
+                        this.flush_window_size();
                         this.apply_publish(cx);
                         cx.notify();
                     })
@@ -476,6 +516,41 @@ impl Root {
         .detach();
 
         root
+    }
+
+    /// Сохранить размер окна, если пользователь перестал его менять.
+    pub(crate) fn flush_window_size(&mut self) {
+        if let (Some(size), Some(at)) = (self.pending_window_size, self.window_size_dirty_at) {
+            if at.elapsed() < Duration::from_millis(600) {
+                return;
+            }
+            self.pending_window_size = None;
+            self.window_size_dirty_at = None;
+            if self.window_size_saved == size {
+                return;
+            }
+            self.window_size_saved = size;
+            let svc = self.svc.clone();
+            self.rt.spawn(async move {
+                let _ = svc.update_settings(&SettingsPatch {
+                    ui_window_width: Some(size.0),
+                    ui_window_height: Some(size.1),
+                    ..Default::default()
+                });
+            });
+        }
+    }
+
+    /// Сохранить высоту журнала после перетаскивания его границы.
+    pub(crate) fn save_log_height(&mut self) {
+        let h = self.log_height.round().clamp(80.0, 600.0) as u32;
+        let svc = self.svc.clone();
+        self.rt.spawn(async move {
+            let _ = svc.update_settings(&SettingsPatch {
+                ui_log_height: Some(h),
+                ..Default::default()
+            });
+        });
     }
 
     /// Переключить показ IP в полоске подключения и запомнить выбор.
@@ -608,6 +683,14 @@ impl Root {
         self.show_ip.set(st.show_ip);
         self.privacy_mode = st.privacy_mode;
         self.concurrency_setting = st.concurrency;
+        let saved_w = st.ui_window_width.unwrap_or(0);
+        let saved_h = st.ui_window_height.unwrap_or(0);
+        if self.window_size_saved == (0, 0) {
+            self.window_size_saved = (saved_w, saved_h);
+        }
+        if let Some(w) = st.ui_left_panel_width {
+            self.left_panel_width = w.clamp(240, 680) as f32;
+        }
         self.updates_on_start = st.check_updates_on_start;
         self.mcp_enabled_setting = st.mcp_enabled;
         self.mcp_allow_write_setting = st.mcp_allow_write;
@@ -1306,6 +1389,34 @@ impl Render for Root {
                     window.blur(cx);
                 }),
             )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
+                if let Some((start_y, start_h)) = this.log_drag {
+                    let dy = f32::from(ev.position.y) - start_y;
+                    let h = (start_h - dy).clamp(80.0, 600.0);
+                    if (h - this.log_height).abs() > 0.5 {
+                        this.log_height = h;
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _w, cx| {
+                    if this.log_drag.take().is_some() {
+                        this.save_log_height();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _w, cx| {
+                    if this.log_drag.take().is_some() {
+                        this.save_log_height();
+                        cx.notify();
+                    }
+                }),
+            )
             .flex()
             .flex_col()
             .bg(pal.window)
@@ -1318,9 +1429,26 @@ impl Render for Root {
             div().flex_1().min_h_0().w_full().overflow_hidden().child(
                 h_resizable("main-split")
                     .with_state(&self.resizable_state)
+                    .on_resize({
+                        let svc = self.svc.clone();
+                        move |state, _window, cx| {
+                            let w = state
+                                .read(cx)
+                                .sizes()
+                                .first()
+                                .map(|p| f32::from(*p).round() as u32)
+                                .unwrap_or(0);
+                            if (240..=680).contains(&w) {
+                                let _ = svc.update_settings(&SettingsPatch {
+                                    ui_left_panel_width: Some(w),
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                    })
                     .child(
                         resizable_panel()
-                            .size(px(360.))
+                            .size(px(self.left_panel_width))
                             .size_range(px(240.)..px(680.))
                             .child(self.render_master(cx)),
                     )
@@ -1474,13 +1602,20 @@ fn main() {
         }
     });
 
-    let initial_theme = svc.settings().theme;
+    let initial_settings = svc.settings();
+    let initial_theme = initial_settings.theme;
+    let saved_window = initial_settings
+        .ui_window_width
+        .zip(initial_settings.ui_window_height);
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
             apply_theme(cx, initial_theme);
+            let window_bounds = saved_window
+                .map(|(w, h)| WindowBounds::centered(None, size(px(w as f32), px(h as f32)), cx));
             let options = WindowOptions {
+                window_bounds,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Diskorust".into()),
                     ..Default::default()
