@@ -1,5 +1,12 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — версия 0.9.9 (сессия 8, доп. 99)
+- Версия воркспейса 0.9.8 → **0.9.9** по просьбе автора (после аудит-пунктов 10 и 12); `Cargo.lock` — `yd-* 0.9.9`. Коммиты: п.10 — `2393e9e`, п.12 — `5c6a6d8`.
+- `CHANGELOG.md`: в конец добавлен раздел «0.9.9 — Надёжный OAuth и бережная выгрузка». `TASKS.md`/`REQUIREMENTS.md` — имя архива 0.9.9.
+- Release-сборка: `yadirust-cli --version` и `yadirust-mcp --version` → `0.9.9`.
+- Архив `dist/yadirust-0.9.9-win64.zip` (20 277 111 байт, 7 файлов, `testzip` ок), SHA-256 `44f5d67754485e254a8ffbd258f838b255404b8cfd5c7acb606751c5446da2bc` (`dist/SHA256SUMS.txt`); старых архивов в dist нет.
+- Git: коммит «Версия 0.9.9: надёжный OAuth и бережная выгрузка» + тег `v0.9.9`.
+
 ## 29.12.2026 — аудит, п.12: выгрузка — кэш и параллельное создание папок, место на Диске, понятные ошибки, Retry-After (сессия 8, доп. 98)
 - Папки (`upload.rs`, `engine.rs`): `FolderCache` в `TaskRuntime` (`tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<bool>>>>`), `ensure_folder_cached(engine, rt, dir)` — одна папка создаётся один раз (per-folder lock; воркеры в той же папке ждут), разные папки создаются параллельно; ошибки/остановка не кэшируются (`forget`), 409 «уже существует» — ок; ретраи с `failure_delay` (Retry-After ≤300 с). В `upload_coordinator` предсоздание папок: сортировка по глубине (`matches('/').count()`), уровни по очереди, внутри уровня `futures::stream::iter(...).buffer_unordered(folder_conc)` (4..16); неудачи логируются. `upload_one` больше не вызывает `create_folder` на каждый файл/попытку — только `ensure_folder_cached` через `tokio::select!` с отменой. Тест `folders_are_created_once_and_in_parallel` (8 подпапок: `folder_calls == 9`, `max_parallel_folders >= 2` при задержке 60 мс).
 - Свободное место: перед стартом выгрузки (после обхода) `GET /v1/disk`; `insufficient_space_message(required,total,used)` — если суммарный объём файлов > `total-used`, задача сразу `Failed` с «недостаточно места на Яндекс.Диске: для выгрузки нужно …, свободно … (занято … из …)»; 401/403 → Failed с пояснением про токен; прочие ошибки `disk_info` — warning и продолжение. Тест `upload_fails_early_when_disk_has_not_enough_space` (href/folder не вызываются, файлы не отправлены); unit `space_check_warns_before_upload`.
