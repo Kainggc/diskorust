@@ -289,9 +289,12 @@ pub struct AppSettings {
     /// Звуковое уведомление при ошибке задачи.
     #[serde(default = "default_true")]
     pub notify_sound_error: bool,
-    /// Свой WAV-файл для звукового уведомления; None — системный звук.
+    /// Свой WAV-файл звука при успешном завершении задачи; None — системный звук.
     #[serde(default)]
-    pub notify_sound_file: Option<PathBuf>,
+    pub notify_sound_file_complete: Option<PathBuf>,
+    /// Свой WAV-файл звука при ошибке задачи; None — системный звук.
+    #[serde(default)]
+    pub notify_sound_file_error: Option<PathBuf>,
     /// Показывать IP в полоске подключения (правый клик по журналу).
     #[serde(default)]
     pub show_ip: bool,
@@ -367,7 +370,8 @@ impl Default for AppSettings {
             mcp_allowed_paths: Vec::new(),
             notify_sound_complete: true,
             notify_sound_error: true,
-            notify_sound_file: None,
+            notify_sound_file_complete: None,
+            notify_sound_file_error: None,
             show_ip: false,
             speed_limit_kbps: 0,
             ui_window_width: None,

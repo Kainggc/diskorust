@@ -160,12 +160,18 @@ enum Cmd {
         /// Общий лимит скорости, Мбит/с (0 — без ограничения).
         #[arg(long)]
         speed_limit_mbps: Option<f64>,
-        /// Свой WAV-файл для звука уведомлений (абсолютный путь).
+        /// Свой WAV-файл для звука завершения задачи (абсолютный путь).
         #[arg(long, value_name = "WAV")]
-        notify_sound_file: Option<PathBuf>,
-        /// Вернуть системный звук уведомлений (очистить свой файл).
+        notify_sound_file_complete: Option<PathBuf>,
+        /// Вернуть системный звук завершения (очистить свой файл).
         #[arg(long)]
-        clear_notify_sound_file: bool,
+        clear_notify_sound_file_complete: bool,
+        /// Свой WAV-файл для звука ошибки задачи (абсолютный путь).
+        #[arg(long, value_name = "WAV")]
+        notify_sound_file_error: Option<PathBuf>,
+        /// Вернуть системный звук ошибки (очистить свой файл).
+        #[arg(long)]
+        clear_notify_sound_file_error: bool,
         /// Режим конфиденциальности для скриншотов: on или off.
         #[arg(long, value_parser = ["on", "off"])]
         privacy_mode: Option<String>,
@@ -497,8 +503,10 @@ async fn main() -> Result<()> {
             notify_sound,
             notify_sound_complete,
             notify_sound_error,
-            notify_sound_file,
-            clear_notify_sound_file,
+            notify_sound_file_complete,
+            clear_notify_sound_file_complete,
+            notify_sound_file_error,
+            clear_notify_sound_file_error,
             privacy_mode,
             speed_limit_mbps,
         } => {
@@ -521,8 +529,10 @@ async fn main() -> Result<()> {
                 && notify_sound_complete.is_none()
                 && notify_sound_error.is_none()
                 && speed_limit_mbps.is_none()
-                && notify_sound_file.is_none()
-                && !clear_notify_sound_file
+                && notify_sound_file_complete.is_none()
+                && !clear_notify_sound_file_complete
+                && notify_sound_file_error.is_none()
+                && !clear_notify_sound_file_error
                 && privacy_mode.is_none()
             {
                 let s = client.get_settings().await?;
@@ -638,9 +648,13 @@ async fn main() -> Result<()> {
                     "лимит скорости: {}",
                     yd_core::settings::speed_limit_label(s.settings.speed_limit_kbps)
                 );
-                match &s.settings.notify_sound_file {
-                    Some(p) => println!("свой звук уведомлений: {}", p.display()),
-                    None => println!("свой звук уведомлений: системный"),
+                match &s.settings.notify_sound_file_complete {
+                    Some(p) => println!("свой звук завершения: {}", p.display()),
+                    None => println!("свой звук завершения: системный"),
+                }
+                match &s.settings.notify_sound_file_error {
+                    Some(p) => println!("свой звук ошибки: {}", p.display()),
+                    None => println!("свой звук ошибки: системный"),
                 }
             } else {
                 let speed_limit_kbps = match speed_limit_mbps {
@@ -689,13 +703,25 @@ async fn main() -> Result<()> {
                 if clear_mcp_paths && !mcp_allow_paths.is_empty() {
                     anyhow::bail!("--clear-mcp-paths и --mcp-allow-path нельзя вместе");
                 }
-                if notify_sound_file.is_some() && clear_notify_sound_file {
-                    anyhow::bail!("--notify-sound-file и --clear-notify-sound-file нельзя вместе");
+                if notify_sound_file_complete.is_some() && clear_notify_sound_file_complete {
+                    anyhow::bail!(
+                        "--notify-sound-file-complete и --clear-notify-sound-file-complete нельзя вместе"
+                    );
                 }
-                let notify_sound_file_patch = if clear_notify_sound_file {
+                if notify_sound_file_error.is_some() && clear_notify_sound_file_error {
+                    anyhow::bail!(
+                        "--notify-sound-file-error и --clear-notify-sound-file-error нельзя вместе"
+                    );
+                }
+                let notify_sound_file_complete_patch = if clear_notify_sound_file_complete {
                     Some(PathBuf::new())
                 } else {
-                    notify_sound_file
+                    notify_sound_file_complete
+                };
+                let notify_sound_file_error_patch = if clear_notify_sound_file_error {
+                    Some(PathBuf::new())
+                } else {
+                    notify_sound_file_error
                 };
                 let mcp_allowed_paths = if clear_mcp_paths {
                     Some(Vec::new())
@@ -722,7 +748,8 @@ async fn main() -> Result<()> {
                         notify_sound: notify_sound.as_deref().map(|v| v == "on"),
                         notify_sound_complete: notify_sound_complete.as_deref().map(|v| v == "on"),
                         notify_sound_error: notify_sound_error.as_deref().map(|v| v == "on"),
-                        notify_sound_file: notify_sound_file_patch,
+                        notify_sound_file_complete: notify_sound_file_complete_patch,
+                        notify_sound_file_error: notify_sound_file_error_patch,
                         privacy_mode: privacy_mode.as_deref().map(|v| v == "on"),
                         speed_limit_kbps,
                         ..Default::default()

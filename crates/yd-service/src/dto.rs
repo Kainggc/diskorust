@@ -134,9 +134,12 @@ pub struct SettingsPatch {
     /// Совместимость: старый общий флаг звука (включает/выключает оба).
     #[serde(default)]
     pub notify_sound: Option<bool>,
-    /// Свой WAV-файл для звукового уведомления; пустой путь — системный звук.
+    /// Свой WAV-файл звука при завершении задачи; пустой путь — системный звук.
     #[serde(default)]
-    pub notify_sound_file: Option<PathBuf>,
+    pub notify_sound_file_complete: Option<PathBuf>,
+    /// Свой WAV-файл звука при ошибке задачи; пустой путь — системный звук.
+    #[serde(default)]
+    pub notify_sound_file_error: Option<PathBuf>,
     /// Режим конфиденциальности для скриншотов.
     #[serde(default)]
     pub privacy_mode: Option<bool>,

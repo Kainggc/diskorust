@@ -79,8 +79,10 @@ struct Root {
     notify_sound_complete_setting: bool,
     /// Звук при ошибке задачи.
     notify_sound_error_setting: bool,
-    /// Свой WAV-файл уведомления (None — системный звук).
-    notify_sound_file_setting: Option<PathBuf>,
+    /// Свой WAV-файл звука при завершении задачи (None — системный звук).
+    notify_sound_file_complete_setting: Option<PathBuf>,
+    /// Свой WAV-файл звука при ошибке задачи (None — системный звук).
+    notify_sound_file_error_setting: Option<PathBuf>,
     /// Статусы задач в прошлом снимке — для звука при завершении/ошибке.
     task_status_seen: HashMap<String, TaskStatus>,
     /// Настройка «гео проверки подключения через ipwho.is» (из AppSettings).
@@ -266,7 +268,8 @@ impl Root {
         let overwrite_uploads_setting = settings.overwrite_uploads;
         let notify_sound_complete_setting = settings.notify_sound_complete;
         let notify_sound_error_setting = settings.notify_sound_error;
-        let notify_sound_file_setting = settings.notify_sound_file.clone();
+        let notify_sound_file_complete_setting = settings.notify_sound_file_complete.clone();
+        let notify_sound_file_error_setting = settings.notify_sound_file_error.clone();
         let netcheck_geo_setting = settings.netcheck_external_geo;
         let privacy_mode = settings.privacy_mode;
         let log_open = settings.log_open;
@@ -390,7 +393,8 @@ impl Root {
             overwrite_uploads_setting,
             notify_sound_complete_setting,
             notify_sound_error_setting,
-            notify_sound_file_setting,
+            notify_sound_file_complete_setting,
+            notify_sound_file_error_setting,
             task_status_seen: HashMap::new(),
             netcheck_geo_setting,
             privacy_mode,
@@ -704,7 +708,8 @@ impl Root {
         self.overwrite_uploads_setting = st.overwrite_uploads;
         self.notify_sound_complete_setting = st.notify_sound_complete;
         self.notify_sound_error_setting = st.notify_sound_error;
-        self.notify_sound_file_setting = st.notify_sound_file.clone();
+        self.notify_sound_file_complete_setting = st.notify_sound_file_complete.clone();
+        self.notify_sound_file_error_setting = st.notify_sound_file_error.clone();
         self.netcheck_geo_setting = st.netcheck_external_geo;
         self.show_ip.set(st.show_ip);
         self.privacy_mode = st.privacy_mode;
@@ -724,8 +729,13 @@ impl Root {
         self.mcp_allowed_paths_setting = st.mcp_allowed_paths.clone();
         let play_error = finished_err && self.notify_sound_error_setting;
         let play_complete = finished_ok && self.notify_sound_complete_setting && !play_error;
-        if play_error || play_complete {
-            crate::sound::play_notification(play_error, self.notify_sound_file_setting.as_deref());
+        if play_error {
+            crate::sound::play_notification(true, self.notify_sound_file_error_setting.as_deref());
+        } else if play_complete {
+            crate::sound::play_notification(
+                false,
+                self.notify_sound_file_complete_setting.as_deref(),
+            );
         }
         // Результат фоновой проверки обновлений.
         let ures = self.update_slot.lock().unwrap().take();
@@ -1075,22 +1085,31 @@ impl Root {
                     self.mcp_path_input
                         .update(cx, |st, cx| st.set_value(text, window, cx));
                 }
-                PickKind::NotifySoundFile => {
-                    self.on_set_notify_sound_file(path, cx);
+                PickKind::NotifySoundComplete => {
+                    self.on_set_notify_sound_file(false, path, cx);
+                }
+                PickKind::NotifySoundError => {
+                    self.on_set_notify_sound_file(true, path, cx);
                 }
             }
         }
     }
 
     /// Открыть системный диалог выбора WAV-файла для звука уведомлений.
-    pub(crate) fn pick_sound_file(&self) {
+    /// `error` — звук ошибки, иначе звук завершения.
+    pub(crate) fn pick_sound_file(&self, error: bool) {
         let slot = self.browsed.clone();
         std::thread::spawn(move || {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("Звук WAV", &["wav"])
                 .pick_file()
             {
-                *slot.lock().unwrap() = Some((PickKind::NotifySoundFile, path));
+                let kind = if error {
+                    PickKind::NotifySoundError
+                } else {
+                    PickKind::NotifySoundComplete
+                };
+                *slot.lock().unwrap() = Some((kind, path));
             }
         });
     }

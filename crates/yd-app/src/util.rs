@@ -144,8 +144,10 @@ pub(crate) enum PickKind {
     TaskDest,
     /// Разрешённая папка MCP в «Настройках» → «MCP».
     McpAllowedDir,
-    /// Свой WAV-файл звука уведомлений в «Настройках».
-    NotifySoundFile,
+    /// Свой WAV-файл звука при завершении задачи.
+    NotifySoundComplete,
+    /// Свой WAV-файл звука при ошибке задачи.
+    NotifySoundError,
 }
 
 /// Вкладка окна «Настройки».
