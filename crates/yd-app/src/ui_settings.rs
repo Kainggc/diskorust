@@ -1568,7 +1568,7 @@ impl Root {
                                         ))
                                     })
                                     .child({
-                                        let b = Button::new("theme-mint").label("Холодная мята");
+                                        let b = Button::new("theme-mint").label("Светлая мята");
                                         let b = if theme == ThemePreference::Mint {
                                             b.primary()
                                         } else {
@@ -1594,7 +1594,7 @@ impl Root {
                                         ))
                                     })
                                     .child({
-                                        let b = Button::new("theme-neon").label("Неон");
+                                        let b = Button::new("theme-neon").label("Тёмная неон");
                                         let b = if theme == ThemePreference::Neon {
                                             b.primary()
                                         } else {

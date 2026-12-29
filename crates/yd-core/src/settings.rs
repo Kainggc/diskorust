@@ -123,17 +123,19 @@ impl AppPaths {
 
 /// Тема оформления интерфейса. Хранится в настройках (`state.db`), чтобы
 /// выбранная тема переживала перезапуск и обновление программы.
+/// Ключи `serde` (`light`/`mint`/`dark`/`neon`) не меняются при переименовании
+/// отображаемых названий тем — старые `state.db` остаются совместимыми.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemePreference {
     #[default]
     Light,
-    /// Вторая светлая тема — «холодная мята»: холодный белый фон,
+    /// Вторая светлая тема — «Светлая мята» (ключ `mint`): холодный белый фон,
     /// мятный акцент, глубокий бирюзовый и графит, красный для ошибок.
     Mint,
     Dark,
-    /// Тёмная тема «Неон»: графитовые поверхности, яркий бирюзовый
-    /// и яркий розовый акценты.
+    /// Тёмная тема «Тёмная неон» (ключ `neon`): графитовые поверхности,
+    /// яркий бирюзовый и яркий розовый акценты.
     Neon,
 }
 
@@ -149,9 +151,9 @@ impl ThemePreference {
     pub fn label(self) -> &'static str {
         match self {
             Self::Light => "светлая",
-            Self::Mint => "холодная мята",
+            Self::Mint => "светлая мята",
             Self::Dark => "тёмная",
-            Self::Neon => "неон",
+            Self::Neon => "тёмная неон",
         }
     }
 }
@@ -380,9 +382,9 @@ mod tests {
             Neon
         );
         assert_eq!(Light.label(), "светлая");
-        assert_eq!(Mint.label(), "холодная мята");
+        assert_eq!(Mint.label(), "светлая мята");
         assert_eq!(Dark.label(), "тёмная");
-        assert_eq!(Neon.label(), "неон");
+        assert_eq!(Neon.label(), "тёмная неон");
         assert!(!Mint.is_dark() && Mint.is_mint());
         assert!(Dark.is_dark() && !Dark.is_mint());
         assert!(Neon.is_dark() && !Neon.is_mint());

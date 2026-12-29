@@ -1411,7 +1411,7 @@ mod tests {
         drop(svc);
         let svc2 = AppService::new(paths).unwrap();
         assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Mint);
-        assert_eq!(svc2.settings().theme.label(), "холодная мята");
+        assert_eq!(svc2.settings().theme.label(), "светлая мята");
     }
 
     #[test]
@@ -1429,7 +1429,7 @@ mod tests {
         drop(svc);
         let svc2 = AppService::new(paths).unwrap();
         assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Neon);
-        assert_eq!(svc2.settings().theme.label(), "неон");
+        assert_eq!(svc2.settings().theme.label(), "тёмная неон");
     }
 
     #[test]

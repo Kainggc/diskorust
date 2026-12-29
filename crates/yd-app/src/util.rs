@@ -328,7 +328,7 @@ pub(crate) const ICON_PLAY_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/s
 /// Стрелки типа задачи в списке: вниз — скачивание, вверх — выгрузка.
 pub(crate) const ICON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.5 4.2 12.4h4.6V2.5h6.4v9.9h4.6L12 21.5z"/></svg>"#;
 pub(crate) const ICON_UP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5l7.8 9.1h-4.6v9.9H9.2v-9.9H4.6L12 2.5z"/></svg>"#;
-/// Стрелки «в лоток / из лотка» для темы «холодная мята» (вариант 1 макета):
+/// Стрелки «в лоток / из лотка» для темы «Светлая мята» (вариант 1 макета):
 /// скачивание — вниз в лоток, выгрузка — вверх из лотка.
 pub(crate) const ICON_DOWNLOAD_TRAY_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><polyline points="7 10 12 15 17 10"/><path d="M5 20h14"/></svg>"#;
 pub(crate) const ICON_UPLOAD_TRAY_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21V10"/><polyline points="7 14 12 9 17 14"/><path d="M5 4h14"/></svg>"#;
