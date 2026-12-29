@@ -7,8 +7,9 @@ use crate::util::*;
 
 impl Root {
     pub(crate) fn render_master(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dark = Theme::global(cx).mode.is_dark();
-        let pal = palette(dark);
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
         let mut list = div()
             .id("task-list")
             .flex()
@@ -33,13 +34,28 @@ impl Root {
             let click =
                 cx.listener(move |this, _: &ClickEvent, _w, cx| this.select(sel_id.clone(), cx));
 
-            // Плашка-стрелка типа задачи: ↓ — скачивание (зелёная),
-            // ↑ — выгрузка (цвет акцента).
+            // Плашка типа задачи: скачивание — стрелка вниз, выгрузка — вверх.
+            // В «мяте» это контрастные залитые бейджи с трафаретными стрелками
+            // (скачивание — глубокий бирюзовый, выгрузка — мята).
             let is_upload_task = t.kind == yd_core::TaskKind::Upload;
             let (badge_bg, badge_fg, badge_svg) = if is_upload_task {
-                (pal.accent.opacity(0.14), pal.accent, ICON_UP_SVG)
+                if pal.tray_badge_icons {
+                    (
+                        pal.upload_badge_bg,
+                        pal.upload_badge_fg,
+                        ICON_UPLOAD_TRAY_SVG,
+                    )
+                } else {
+                    (pal.upload_badge_bg, pal.upload_badge_fg, ICON_UP_SVG)
+                }
+            } else if pal.tray_badge_icons {
+                (
+                    pal.download_badge_bg,
+                    pal.download_badge_fg,
+                    ICON_DOWNLOAD_TRAY_SVG,
+                )
             } else {
-                (pal.ok.opacity(0.16), pal.ok, ICON_DOWN_SVG)
+                (pal.download_badge_bg, pal.download_badge_fg, ICON_DOWN_SVG)
             };
             let badge = div()
                 .flex_none()
@@ -53,7 +69,7 @@ impl Root {
                 .child(
                     Icon::default()
                         .data(badge_svg)
-                        .with_size(px(12.))
+                        .with_size(px(if pal.tray_badge_icons { 14. } else { 12. }))
                         .text_color(badge_fg),
                 );
 
@@ -97,18 +113,18 @@ impl Root {
                         .h(px(18.))
                         .px(px(5.))
                         .rounded(px(9.))
-                        .bg(pal.accent.opacity(0.14))
+                        .bg(pal.accent_text.opacity(0.14))
                         .child(
                             Icon::default()
                                 .data(ICON_REFRESH_SVG)
                                 .with_size(px(12.))
-                                .text_color(pal.accent),
+                                .text_color(pal.accent_text),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(pal.accent)
+                                .text_color(pal.accent_text)
                                 .child(format!("{}м", t.auto_rescan_interval_minutes.max(1))),
                         ),
                 );
@@ -211,7 +227,7 @@ impl Root {
                         pal.field_border,
                         pal.text,
                         pal.button_hover,
-                        pal.accent,
+                        pal.accent_text,
                     )
                 };
                 let toggle = div()
@@ -261,7 +277,9 @@ impl Root {
             }
 
             row = if selected {
-                row.bg(pal.detail).border_1().border_color(pal.border)
+                row.bg(pal.selected_bg)
+                    .border_1()
+                    .border_color(pal.selected_border)
             } else {
                 row.bg(pal.panel)
             };
@@ -474,7 +492,7 @@ impl Root {
                     .bg(pal.card)
                     .text_xs()
                     .text_color(pal.muted)
-                    .hover(|s| s.border_color(pal.accent))
+                    .hover(|s| s.border_color(pal.accent_text))
                     .on_click(
                         cx.listener(|this, _: &ClickEvent, _w, cx| this.open_upload(None, cx)),
                     )

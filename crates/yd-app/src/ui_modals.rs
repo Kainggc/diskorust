@@ -8,8 +8,9 @@ use crate::theme::*;
 impl Root {
     /// Модалка подтверждения удаления задачи.
     pub(crate) fn render_confirm(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dark = Theme::global(cx).mode.is_dark();
-        let pal = palette(dark);
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
         let Some((_id, name)) = self.confirm_delete.clone() else {
             return div().into_any_element();
@@ -101,8 +102,9 @@ impl Root {
     }
 
     pub(crate) fn render_offline_help(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dark = Theme::global(cx).mode.is_dark();
-        let pal = palette(dark);
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
         let item = |ok: bool, text: &str| {
             div()
@@ -230,14 +232,15 @@ impl Root {
     }
 
     pub(crate) fn render_help_modal(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dark = Theme::global(cx).mode.is_dark();
-        let pal = palette(dark);
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
         let link = |id: &'static str, text: &'static str, url: &'static str| {
             div()
                 .id(id)
                 .cursor_pointer()
-                .text_color(pal.accent)
+                .text_color(pal.accent_text)
                 .hover(|s| s.underline())
                 .child(text)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
@@ -255,7 +258,7 @@ impl Root {
             div()
                 .id(id)
                 .cursor_pointer()
-                .text_color(pal.accent)
+                .text_color(pal.accent_text)
                 .hover(|s| s.underline())
                 .child(text)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {

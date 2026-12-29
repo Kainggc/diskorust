@@ -1397,6 +1397,24 @@ mod tests {
     }
 
     #[test]
+    fn mint_theme_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::new(paths.clone()).unwrap();
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                theme: Some(yd_core::ThemePreference::Mint),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(resp.settings.theme, yd_core::ThemePreference::Mint);
+        drop(svc);
+        let svc2 = AppService::new(paths).unwrap();
+        assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Mint);
+        assert_eq!(svc2.settings().theme.label(), "холодная мята");
+    }
+
+    #[test]
     fn notify_sound_settings_validate_and_persist() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));

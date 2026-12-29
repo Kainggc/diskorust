@@ -584,8 +584,9 @@ impl Root {
             SettingsTab::Account => return self.render_settings_account(cx),
             SettingsTab::General => {}
         }
-        let dark = Theme::global(cx).mode.is_dark();
-        let pal = palette(dark);
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
         // Наведение на строку переключателя проверки хэшей — показываем подсказку.
         let hover_entity = cx.entity();
@@ -972,7 +973,7 @@ impl Root {
                                             .min_w_0()
                                             .text_xs()
                                             .text_color(match &self.update_result {
-                                                Some(Ok(u)) if u.has_update => pal.accent,
+                                                Some(Ok(u)) if u.has_update => pal.accent_text,
                                                 Some(Err(_)) => pal.err,
                                                 _ => pal.muted,
                                             })
@@ -991,7 +992,7 @@ impl Root {
                                     .id("settings-release-link")
                                     .cursor_pointer()
                                     .text_xs()
-                                    .text_color(pal.accent)
+                                    .text_color(pal.accent_text)
                                     .child(format!("Открыть страницу релиза: {url}"))
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                                         this.open_url(u_open.clone(), cx);
@@ -1103,8 +1104,9 @@ impl Root {
     /// Вкладка «MCP» в «Настройках»: включение сервера, режим записи,
     /// разрешённые локальные папки. Все переключатели действуют сразу.
     pub(crate) fn render_settings_mcp(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dark = Theme::global(cx).mode.is_dark();
-        let pal = palette(dark);
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
 
         let mut paths_col = div().flex().flex_col().gap_1();
@@ -1442,8 +1444,9 @@ impl Root {
 
     /// Вкладка «Оформление»: тема и единицы измерения.
     pub(crate) fn render_settings_appearance(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dark = Theme::global(cx).mode.is_dark();
-        let pal = palette(dark);
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
         div()
             .id("settings-backdrop")
@@ -1552,30 +1555,49 @@ impl Root {
                                     .gap_2()
                                     .child({
                                         let b = Button::new("theme-light").label("Светлая");
-                                        let b = if !dark { b.primary() } else { b };
+                                        let b = if theme == ThemePreference::Light {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
                                         b.on_click(cx.listener(
                                             |this, _: &ClickEvent, window, cx| {
-                                                this.set_theme(ThemeMode::Light, window, cx)
+                                                this.set_theme(ThemePreference::Light, window, cx)
+                                            },
+                                        ))
+                                    })
+                                    .child({
+                                        let b = Button::new("theme-mint").label("Холодная мята");
+                                        let b = if theme == ThemePreference::Mint {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(
+                                            |this, _: &ClickEvent, window, cx| {
+                                                this.set_theme(ThemePreference::Mint, window, cx)
                                             },
                                         ))
                                     })
                                     .child({
                                         let b = Button::new("theme-dark").label("Тёмная");
-                                        let b = if dark { b.primary() } else { b };
+                                        let b = if theme == ThemePreference::Dark {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
                                         b.on_click(cx.listener(
                                             |this, _: &ClickEvent, window, cx| {
-                                                this.set_theme(ThemeMode::Dark, window, cx)
+                                                this.set_theme(ThemePreference::Dark, window, cx)
                                             },
                                         ))
                                     })
-                                    .child(div().text_xs().text_color(pal.muted).child(format!(
-                                        "сейчас: {}",
-                                        if dark {
-                                            "тёмная"
-                                        } else {
-                                            "светлая"
-                                        }
-                                    ))),
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(format!("сейчас: {}", theme.label())),
+                                    ),
                             ),
                     )
                     .child(
@@ -1678,15 +1700,16 @@ impl Root {
 
     /// Вкладка «Аккаунт»: вход по коду, токен вручную, отключение.
     pub(crate) fn render_settings_account(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dark = Theme::global(cx).mode.is_dark();
-        let pal = palette(dark);
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
         // Ссылка: клик — открыть в браузере, ПКМ — скопировать в буфер.
         let link = |id: &'static str, text: &'static str, url: &'static str| {
             div()
                 .id(id)
                 .cursor_pointer()
-                .text_color(pal.accent)
+                .text_color(pal.accent_text)
                 .hover(|s| s.underline())
                 .child(text)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {

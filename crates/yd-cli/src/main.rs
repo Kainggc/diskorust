@@ -113,8 +113,8 @@ enum Cmd {
         /// Единицы размеров файлов: gb или mb.
         #[arg(long, value_parser = ["gb", "mb"])]
         files_format: Option<String>,
-        /// Тема оформления: light или dark.
-        #[arg(long, value_parser = ["light", "dark"])]
+        /// Тема оформления: light, mint или dark.
+        #[arg(long, value_parser = ["light", "mint", "dark"])]
         theme: Option<String>,
         /// Перезаписывать существующие файлы при выгрузке по умолчанию: on или off.
         #[arg(long, value_parser = ["on", "off"])]
@@ -627,8 +627,9 @@ async fn main() -> Result<()> {
                 let theme = match theme.as_deref() {
                     None => None,
                     Some("light") => Some(ThemePreference::Light),
+                    Some("mint") => Some(ThemePreference::Mint),
                     Some("dark") => Some(ThemePreference::Dark),
-                    Some(other) => anyhow::bail!("тема {other}: нужно light или dark"),
+                    Some(other) => anyhow::bail!("тема {other}: нужно light, mint или dark"),
                 };
                 if oauth_client_secret_stdin && clear_oauth_client_secret {
                     anyhow::bail!(

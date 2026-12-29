@@ -8,8 +8,7 @@ use crate::util::*;
 
 impl Root {
     pub(crate) fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dark = Theme::global(cx).mode.is_dark();
-        let pal = palette(dark);
+        let pal = palette(active_theme());
         // Вся шапка — одна панель: логотип и название, поле ссылки с кнопками,
         // затем растяжка и «Настройки» (подключение — в полоске журнала).
         let mut header = div()
@@ -126,7 +125,7 @@ impl Root {
     /// В его полоске — информация о подключении; перепроверка и показ IP —
     /// по правой кнопке мыши, чтобы не мешать клику по полоске (свернуть/развернуть).
     pub(crate) fn render_log(&self, cx: &mut Context<Self>) -> AnyElement {
-        let pal = palette(Theme::global(cx).mode.is_dark());
+        let pal = palette(active_theme());
         let open = self.log_open;
         let conn_text = match self.conn.lock().unwrap().as_ref() {
             None => "Подключение к ЯД: проверка…".to_string(),

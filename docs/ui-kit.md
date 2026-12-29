@@ -6,48 +6,53 @@ gpui-component 1.1): палитра, токены темы, готовые пр�
 Утверждённые макеты (визуальный эталон): `sketches/index.html` (вариант C — раскладка и цвета),
 `sketches/inputs.html` (поля ввода и кнопки — вариант 1, «рамка + приподнятое поле»).
 
-Главное правило: **все цвета берём только из `Pal`** (`palette(dark)`), никаких «магических» `rgb(...)`
+Главное правило: **все цвета берём только из `Pal`** (`palette(theme)`), никаких «магических» `rgb(...)`
 в разметке. У `gpui-component` цвета настраиваются один раз в `override_palette()`.
 
 ---
 
 ## 1. Палитра `Pal` и тема gpui-component
 
-`Pal` — 20+ полей (структура `Pal` в `main.rs`), значения в `palette(dark: bool)`:
+`Pal` — структура в `theme.rs`, значения в `palette(theme: ThemePreference)`; тем три: `Light`, `Mint` («холодная мята»), `Dark`. Активная тема для UI-модулей — `active_theme()` (процессный atomic, выставляется в `apply_theme`/`apply_theme_with_window`), палитра — `palette(active_theme())`.
 
-| Поле | Светлая | Тёмная | Где используется |
-|---|---|---|---|
-| `window` | `#eef0f5` | `#141518` | фон окна (root) |
-| `panel` | `#f7f8fb` | `#181a1e` | шапка, список задач, шапка журнала |
-| `detail` | `#ffffff` | `#141518` | панель детали, выбранная задача, фон полей настроек (светлая) |
-| `card` | `#f7f8fb` | `#1b1d22` | карточки статистики, баннер-карточка, инструкция, инлайн-фон (журнал/токен) |
-| `card_border` | `#e6e9f0` | `#282b32` | рамка карточек, контейнера файлов |
-| `border` | `#e1e5ec` | `#26282e` | рамки панелей/модалок, дорожка инлайн-полосы прогресса |
-| `border_soft` | `#eef0f5` | `#23262c` | разделители строк внутри карточек |
-| `text` | `#1a1c20` | `#e6e7ea` | основной текст |
-| `muted` | `#737987` | `#868c98` | подписи, заголовки секций, второстепенный текст |
-| `accent` | `#5b5ce6` | `#ffdb4d` | primary-кнопки, логотип, прогресс «идёт», ссылки (hover) |
-| `accent_fg` | `#ffffff` | `#16171a` | текст на акценте (primary, логотип) |
-| `ok` | `#1a9b54` | `#37b26c` | «готово», проверка хэша |
-| `err` | `#d6453a` | `#e5484d` | ошибки, ошибки в журнале |
-| `warn` | `#c79a2b` | `#e0b23c` | пауза, предупреждения («токен сохранён, но…») |
-| `run` | `#5b5ce6` | `#ffdb4d` | активные статусы (прогресс, «качается») |
-| `field_bg_light` | `#ffffff` | `#141518` | `colors.background` gpui-component (в светлой теме = фон полей ввода) |
-| `field_border` | `#c3c9d6` | `#3a4150` | `colors.input` — рамка полей и обычных кнопок; в тёмной из него же фон полей (0.7 прозрачности) |
-| `button_bg/hover/active` | `#ffffff` / `#f1f3f8` / `#e8ebf2` | `#262b34` / `#2f3542` / `#3a4150` | обычная кнопка (Default) |
-| `danger_bg/hover/active`, `danger_fg` | `#fdeceb` / `#fbe0de` / `#f8d3d0`, `#b93a30` | `#3a2224` / `#472a2d` / `#543135`, `#ff8a80` | кнопка `.danger()` (мягкая красная) |
+| Поле | Светлая | Холодная мята | Тёмная | Где используется |
+|---|---|---|---|---|
+| `window` | `#eef0f5` | `#F2F4F7` | `#141518` | фон окна (root) |
+| `panel` | `#f7f8fb` | `#F8FAFC` | `#181a1e` | шапка, список задач, шапка журнала |
+| `detail` | `#ffffff` | `#FFFFFF` | `#141518` | панель детали, фон полей настроек (светлые) |
+| `card` | `#f7f8fb` | `#FFFFFF` | `#1b1d22` | карточки статистики, баннер-карточка, инструкция, инлайн-фон |
+| `card_border` | `#e6e9f0` | `#DCE4EB` | `#282b32` | рамка карточек, контейнера файлов |
+| `border` | `#e1e5ec` | `#D8E1E8` | `#26282e` | рамки панелей/модалок, дорожка прогресса |
+| `border_soft` | `#eef0f5` | `#E8EDF2` | `#23262c` | разделители строк внутри карточек |
+| `text` | `#1a1c20` | `#1E2024` | `#e6e7ea` | основной текст |
+| `muted` | `#737987` | `#5E6E7A` | `#868c98` | подписи, заголовки секций |
+| `accent` | `#5b5ce6` | `#3FD5C0` (мята) | `#ffdb4d` | primary-кнопки, активные переключатели, галочки |
+| `accent_fg` | `#ffffff` | `#162628` | `#16171a` | текст на акценте |
+| `accent_text` | `= accent` | `#117A87` | `= accent` | ссылки, статусы/иконки на светлом фоне (в «мяте» — глубокий бирюзовый для контраста) |
+| `ok` | `#1a9b54` | `#137985` | `#37b26c` | «готово», проверка хэша |
+| `err` | `#d6453a` | `#E63946` | `#e5484d` | ошибки, журнал |
+| `warn` | `#c79a2b` | `#B7791F` | `#e0b23c` | пауза, предупреждения |
+| `run` | `#5b5ce6` | `#1B9AAA` | `#ffdb4d` | активные статусы, прогресс, «качается» |
+| `field_bg_light` | `#ffffff` | `#FFFFFF` | `#141518` | `colors.background` gpui-component (в светлых = фон полей) |
+| `field_border` | `#c3c9d6` | `#BCCBD5` | `#3a4150` | `colors.input` — рамка полей и Default-кнопок |
+| `button_bg/hover/active` | `#ffffff` / `#f1f3f8` / `#e8ebf2` | `#FFFFFF` / `#EEF4F7` / `#E2ECF2` | `#262b34` / `#2f3542` / `#3a4150` | обычная кнопка |
+| `danger_bg/hover/active`, `danger_fg` | `#fdeceb` / `#fbe0de` / `#f8d3d0`, `#b93a30` | `#FDEBEC` / `#FBDDE0` / `#F7CDD1`, `#C92B39` | `#3a2224` / `#472a2d` / `#543135`, `#ff8a80` | кнопка `.danger()` |
+| `selected_bg` / `selected_border` | `detail` / `border` | `#E8F8F6` / `#1B9AAA` | `detail` / `border` | выбранная карточка задачи |
+| `download_badge_bg/fg` | `ok` 16% / `ok` | `#1B9AAA` / `#FFFFFF` | `ok` 16% / `ok` | бейдж скачивания (22×22) |
+| `upload_badge_bg/fg` | `accent` 14% / `accent` | `#3FD5C0` / `#1E2024` | `accent` 14% / `accent` | бейдж выгрузки (22×22) |
+| `tray_badge_icons` | `false` | `true` | `false` | в «мяте» — трафаретные стрелки в лоток/из лотка (`ICON_DOWNLOAD_TRAY_SVG` / `ICON_UPLOAD_TRAY_SVG`); в остальных — залитые `ICON_DOWN_SVG` / `ICON_UP_SVG` |
 
-`override_palette(cx, dark)` переносит палитру в токены gpui-component (обязательно **после каждого**
+`override_palette(cx, theme)` переносит палитру в токены gpui-component (обязательно **после каждого**
 `Theme::change`, т.к. `Theme::change` сбрасывает цвета к встроенной теме):
 
 ```rust
-c.background = if dark { p.window } else { p.field_bg_light }; // в light из background красится фон Input!
+c.background = if theme.is_dark() { p.window } else { p.field_bg_light }; // в светлых темах из background красится фон Input!
 c.foreground = p.text;  c.border = p.border;
 c.muted = p.card;       c.muted_foreground = p.muted;
 c.secondary = p.card;   c.secondary_foreground = p.text;
 c.primary = p.accent;   c.primary_foreground = p.accent_fg;
 c.primary_hover = p.accent; c.primary_active = p.accent;
-c.ring = p.accent;      // рамка фокуса Input
+c.ring = if theme.is_mint() { p.accent_text } else { p.accent }; // рамка фокуса Input
 c.input = p.field_border; // рамка Input и Default-кнопок (+ фон Input в dark: mix с transparent 0.3)
 c.title_bar = p.panel;  c.sidebar = p.panel;  c.sidebar_border = p.border;
 c.progress_bar = p.accent;
@@ -70,8 +75,8 @@ c.list_hover = p.card;  c.list_even = p.panel;
 - **Danger-кнопка**: фон и рамка = `colors.button_danger`, текст = `colors.button_danger_foreground`.
 - **Ghost-кнопка**: прозрачный фон (шапка — «Настройки», «Скрыть» и т.п.).
 - **Активный переключатель** (тема, ГБ/МБ): `.primary()` на выбранном, обычная кнопка на остальных.
-- `Theme::change(mode, window, cx)` перезагружает встроенную тему → **всегда** звать `override_palette(cx, dark)` следом.
-- `palette(dark)` вычисляется в каждом render через `Theme::global(cx).mode.is_dark()`.
+- `Theme::change(mode, window, cx)` перезагружает встроенную тему → **всегда** звать `override_palette(cx, theme)` следом (в коде — `apply_theme` / `apply_theme_with_window`).
+- В render палитра берётся как `palette(active_theme())`; `Theme::global(cx).mode.is_dark()` для выбора палитры больше не используется (Mint — светлый режим gpui с собственной палитрой).
 
 ---
 
@@ -262,7 +267,7 @@ cx.subscribe_in(&url_input, window, |this, _input, ev: &InputEvent, window, cx| 
 2. Деструктивное действие — через модалку с пояснением последствий.
 3. Результат/ошибки действия — в журнал (`act(ok_msg, …)` или `push_log`) — баннера больше нет.
 4. Живые данные — в `refresh()` по тику 250 мс; снимки брать из `svc`; асинхронные операции — через `self.rt.spawn`.
-5. Проверить оба вида: светлая и тёмная темы (`palette(dark)`, `override_palette`).
+5. Проверить все три темы: светлая, «холодная мята», тёмная (`palette(theme)`, `override_palette`).
 6. Сверять с макетами `sketches/index.html` (C) и `sketches/inputs.html` (вариант 1); новые макеты —
    в `sketches/*.html` и открывать в панели предпросмотра до реализации.
 7. Сборка: `cargo build -p yd-app`; не убивать запущенный GUI без проверки `yadirust-cli status` (активные задачи > 0 —

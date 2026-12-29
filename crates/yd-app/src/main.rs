@@ -1194,20 +1194,15 @@ impl Root {
 
     pub(crate) fn set_theme(
         &mut self,
-        mode: ThemeMode,
+        theme: ThemePreference,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        Theme::change(mode, Some(window), cx);
-        // Theme::change сбрасывает цвета к встроенной теме — возвращаем палитру макета.
-        override_palette(cx, mode.is_dark());
+        // Theme::change сбрасывает цвета к встроенной теме — возвращаем палитру макета
+        // (apply_theme_with_window выставляет активную тему и вызывает override_palette).
+        apply_theme_with_window(cx, theme, Some(window));
         // Выбранная тема сохраняется в базе (state.db), чтобы пережить
         // перезапуск и обновление программы.
-        let theme = if mode.is_dark() {
-            ThemePreference::Dark
-        } else {
-            ThemePreference::Light
-        };
         let svc = self.svc.clone();
         let pending = self.pending_msg.clone();
         self.rt.spawn(async move {
@@ -1265,7 +1260,7 @@ impl Root {
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_auto_input(window, cx);
-        let pal = palette(Theme::global(cx).mode.is_dark());
+        let pal = palette(active_theme());
         let drop_entity = cx.entity();
         let mut root = div()
             .id("root")
@@ -1446,7 +1441,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            apply_theme(cx, initial_theme.is_dark());
+            apply_theme(cx, initial_theme);
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Yadirust".into()),

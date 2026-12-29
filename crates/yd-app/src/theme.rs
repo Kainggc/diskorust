@@ -1,10 +1,38 @@
-//! Палитра приложения (светлая/тёмная темы), маппинг токенов gpui-component
-//! и цвета статусов задачи/файла.
+//! Палитра приложения (три темы: светлая, холодная мята, тёмная), маппинг
+//! токенов gpui-component и цвета статусов задачи/файла.
 
 use crate::prelude::*;
 
-/// Цвета интерфейса из утверждённого макета C: светлая — Fluent-серый +
-/// индиго (#5b5ce6), тёмная — цвета варианта B (#141518 / #ffdb4d / #37b26c).
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Активная тема для `palette()`/`active_theme()`: UI-модули рисуются вне
+/// `Root` (свободные хелперы), поэтому тема хранится глобально на процесс.
+static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
+
+fn theme_code(theme: ThemePreference) -> u8 {
+    match theme {
+        ThemePreference::Light => 0,
+        ThemePreference::Mint => 1,
+        ThemePreference::Dark => 2,
+    }
+}
+
+pub(crate) fn set_active_theme(theme: ThemePreference) {
+    ACTIVE_THEME.store(theme_code(theme), Ordering::Relaxed);
+}
+
+pub(crate) fn active_theme() -> ThemePreference {
+    match ACTIVE_THEME.load(Ordering::Relaxed) {
+        1 => ThemePreference::Mint,
+        2 => ThemePreference::Dark,
+        _ => ThemePreference::Light,
+    }
+}
+
+/// Цвета интерфейса: светлая — Fluent-серый + индиго (#5b5ce6), тёмная —
+/// #141518 / #ffdb4d / #37b26c, «холодная мята» — вторая светлая тема
+/// (холст #F2F4F7, мята #3FD5C0, глубокий бирюзовый #1B9AAA, графит #1E2024,
+/// сигнальный красный #E63946).
 #[derive(Clone, Copy)]
 pub(crate) struct Pal {
     pub(crate) window: Hsla,
@@ -16,14 +44,18 @@ pub(crate) struct Pal {
     pub(crate) muted: Hsla,
     pub(crate) card: Hsla,
     pub(crate) card_border: Hsla,
+    /// Фон primary-кнопок, логотипа, активных переключателей.
     pub(crate) accent: Hsla,
     pub(crate) accent_fg: Hsla,
+    /// Цвет ссылок/иконок/статусов поверх светлой поверхности (в «мяте»
+    /// глубже, чем primary-мята, иначе текст не читается).
+    pub(crate) accent_text: Hsla,
     pub(crate) ok: Hsla,
     pub(crate) err: Hsla,
     pub(crate) warn: Hsla,
     pub(crate) run: Hsla,
-    /// Фон окна для `colors.background` в тёмной теме (в светлой фон полей
-    /// белый: gpui-component красит поле ввода в `colors.background`).
+    /// Фон окна для `colors.background` в тёмной теме (в светлых темах фон
+    /// полей белый: gpui-component красит поле ввода в `colors.background`).
     pub(crate) field_bg_light: Hsla,
     /// `colors.input`: рамка полей ввода и обычных кнопок (в тёмной теме из
     /// него же делается фон поля с прозрачностью 0.7).
@@ -37,15 +69,25 @@ pub(crate) struct Pal {
     pub(crate) danger_hover: Hsla,
     pub(crate) danger_active: Hsla,
     pub(crate) danger_fg: Hsla,
+    /// Выбранная карточка задачи в левой панели.
+    pub(crate) selected_bg: Hsla,
+    pub(crate) selected_border: Hsla,
+    /// Плашка типа задачи в списке: скачивание / выгрузка.
+    pub(crate) download_badge_bg: Hsla,
+    pub(crate) download_badge_fg: Hsla,
+    pub(crate) upload_badge_bg: Hsla,
+    pub(crate) upload_badge_fg: Hsla,
+    /// В «мяте» — трафаретные стрелки «в лоток / из лотка» (вариант 1 макета).
+    pub(crate) tray_badge_icons: bool,
 }
 
 pub(crate) fn hx(v: u32) -> Hsla {
     rgb(v).into()
 }
 
-pub(crate) fn palette(dark: bool) -> Pal {
-    if dark {
-        Pal {
+pub(crate) fn palette(theme: ThemePreference) -> Pal {
+    match theme {
+        ThemePreference::Dark => Pal {
             window: hx(0x141518),
             panel: hx(0x181a1e),
             detail: hx(0x141518),
@@ -57,6 +99,7 @@ pub(crate) fn palette(dark: bool) -> Pal {
             card_border: hx(0x282b32),
             accent: hx(0xffdb4d),
             accent_fg: hx(0x16171a),
+            accent_text: hx(0xffdb4d),
             ok: hx(0x37b26c),
             err: hx(0xe5484d),
             warn: hx(0xe0b23c),
@@ -70,9 +113,49 @@ pub(crate) fn palette(dark: bool) -> Pal {
             danger_hover: hx(0x472a2d),
             danger_active: hx(0x543135),
             danger_fg: hx(0xff8a80),
-        }
-    } else {
-        Pal {
+            selected_bg: hx(0x141518),
+            selected_border: hx(0x26282e),
+            download_badge_bg: hx(0x37b26c).opacity(0.16),
+            download_badge_fg: hx(0x37b26c),
+            upload_badge_bg: hx(0xffdb4d).opacity(0.14),
+            upload_badge_fg: hx(0xffdb4d),
+            tray_badge_icons: false,
+        },
+        ThemePreference::Mint => Pal {
+            window: hx(0xF2F4F7),
+            panel: hx(0xF8FAFC),
+            detail: hx(0xFFFFFF),
+            border: hx(0xD8E1E8),
+            border_soft: hx(0xE8EDF2),
+            text: hx(0x1E2024),
+            muted: hx(0x5E6E7A),
+            card: hx(0xFFFFFF),
+            card_border: hx(0xDCE4EB),
+            accent: hx(0x3FD5C0),
+            accent_fg: hx(0x162628),
+            accent_text: hx(0x117A87),
+            ok: hx(0x137985),
+            err: hx(0xE63946),
+            warn: hx(0xB7791F),
+            run: hx(0x1B9AAA),
+            field_bg_light: hx(0xFFFFFF),
+            field_border: hx(0xBCCBD5),
+            button_bg: hx(0xFFFFFF),
+            button_hover: hx(0xEEF4F7),
+            button_active: hx(0xE2ECF2),
+            danger_bg: hx(0xFDEBEC),
+            danger_hover: hx(0xFBDDE0),
+            danger_active: hx(0xF7CDD1),
+            danger_fg: hx(0xC92B39),
+            selected_bg: hx(0xE8F8F6),
+            selected_border: hx(0x1B9AAA),
+            download_badge_bg: hx(0x1B9AAA),
+            download_badge_fg: hx(0xFFFFFF),
+            upload_badge_bg: hx(0x3FD5C0),
+            upload_badge_fg: hx(0x1E2024),
+            tray_badge_icons: true,
+        },
+        ThemePreference::Light => Pal {
             window: hx(0xeef0f5),
             panel: hx(0xf7f8fb),
             detail: hx(0xffffff),
@@ -84,6 +167,7 @@ pub(crate) fn palette(dark: bool) -> Pal {
             card_border: hx(0xe6e9f0),
             accent: hx(0x5b5ce6),
             accent_fg: hx(0xffffff),
+            accent_text: hx(0x5b5ce6),
             ok: hx(0x1a9b54),
             err: hx(0xd6453a),
             warn: hx(0xc79a2b),
@@ -97,17 +181,25 @@ pub(crate) fn palette(dark: bool) -> Pal {
             danger_hover: hx(0xfbe0de),
             danger_active: hx(0xf8d3d0),
             danger_fg: hx(0xb93a30),
-        }
+            selected_bg: hx(0xffffff),
+            selected_border: hx(0xe1e5ec),
+            download_badge_bg: hx(0x1a9b54).opacity(0.16),
+            download_badge_fg: hx(0x1a9b54),
+            upload_badge_bg: hx(0x5b5ce6).opacity(0.14),
+            upload_badge_fg: hx(0x5b5ce6),
+            tray_badge_icons: false,
+        },
     }
 }
 
 /// Перенести палитру макета в глобальную тему gpui-component (кнопки, поля,
 /// чекбоксы, прогресс наследуют акцент и цвета из `Pal`).
-pub(crate) fn override_palette(cx: &mut App, dark: bool) {
-    let p = palette(dark);
+pub(crate) fn override_palette(cx: &mut App, theme: ThemePreference) {
+    let p = palette(theme);
+    let dark = theme.is_dark();
     let t = Theme::global_mut(cx);
     let c = &mut t.colors;
-    // В светлой теме gpui-component красит поля ввода в colors.background —
+    // В светлых темах gpui-component красит поля ввода в colors.background —
     // поэтому там белый (поле выделяется на сером окне), в тёмной — фон окна.
     c.background = if dark { p.window } else { p.field_bg_light };
     c.foreground = p.text;
@@ -120,12 +212,17 @@ pub(crate) fn override_palette(cx: &mut App, dark: bool) {
     c.primary_foreground = p.accent_fg;
     c.primary_hover = p.accent;
     c.primary_active = p.accent;
-    c.ring = p.accent;
+    // Рамка фокуса: в «мяте» мята слишком светлая — берём глубокий бирюзовый.
+    c.ring = if theme.is_mint() {
+        p.accent_text
+    } else {
+        p.accent
+    };
     c.input = p.field_border;
     c.title_bar = p.panel;
     c.sidebar = p.panel;
     c.sidebar_border = p.border;
-    c.progress_bar = p.accent;
+    c.progress_bar = p.run;
     c.danger = p.err;
     c.button = p.button_bg;
     c.button_hover = p.button_hover;
@@ -143,17 +240,26 @@ pub(crate) fn override_palette(cx: &mut App, dark: bool) {
     c.list_even = p.panel;
 }
 
-pub(crate) fn apply_theme(cx: &mut App, dark: bool) {
+pub(crate) fn apply_theme(cx: &mut App, theme: ThemePreference) {
+    apply_theme_with_window(cx, theme, None);
+}
+
+pub(crate) fn apply_theme_with_window(
+    cx: &mut App,
+    theme: ThemePreference,
+    window: Option<&mut Window>,
+) {
+    set_active_theme(theme);
     Theme::change(
-        if dark {
+        if theme.is_dark() {
             ThemeMode::Dark
         } else {
             ThemeMode::Light
         },
-        None,
+        window,
         cx,
     );
-    override_palette(cx, dark);
+    override_palette(cx, theme);
 }
 
 pub(crate) fn task_status_color(s: TaskStatus, p: Pal) -> Hsla {
@@ -188,5 +294,37 @@ pub(crate) fn file_status_color(s: FileStatus, p: Pal) -> Hsla {
         | FileStatus::Skipped
         | FileStatus::AlreadyExists => p.muted,
         _ => p.run,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hx, palette};
+    use yd_core::ThemePreference;
+
+    #[test]
+    fn mint_palette_uses_teal_colors() {
+        let mint = palette(ThemePreference::Mint);
+        assert_eq!(mint.window, hx(0xF2F4F7));
+        assert_eq!(mint.accent, hx(0x3FD5C0));
+        assert_eq!(mint.accent_text, hx(0x117A87));
+        assert_eq!(mint.run, hx(0x1B9AAA));
+        assert_eq!(mint.text, hx(0x1E2024));
+        assert_eq!(mint.err, hx(0xE63946));
+        assert_eq!(mint.selected_border, hx(0x1B9AAA));
+        assert_eq!(mint.download_badge_bg, hx(0x1B9AAA));
+        assert_eq!(mint.download_badge_fg, hx(0xFFFFFF));
+        assert_eq!(mint.upload_badge_bg, hx(0x3FD5C0));
+        assert_eq!(mint.upload_badge_fg, hx(0x1E2024));
+        assert!(mint.tray_badge_icons);
+
+        let light = palette(ThemePreference::Light);
+        assert_eq!(light.accent, hx(0x5b5ce6));
+        assert_eq!(light.accent_text, light.accent);
+        assert!(!light.tray_badge_icons);
+        let dark = palette(ThemePreference::Dark);
+        assert_eq!(dark.accent, hx(0xffdb4d));
+        assert!(dark.window == hx(0x141518));
+        assert!(!dark.tray_badge_icons);
     }
 }

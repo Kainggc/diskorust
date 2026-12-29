@@ -128,6 +128,9 @@ impl AppPaths {
 pub enum ThemePreference {
     #[default]
     Light,
+    /// Вторая светлая тема — «холодная мята»: холодный белый фон,
+    /// мятный акцент, глубокий бирюзовый и графит, красный для ошибок.
+    Mint,
     Dark,
 }
 
@@ -136,9 +139,14 @@ impl ThemePreference {
         matches!(self, Self::Dark)
     }
 
+    pub fn is_mint(self) -> bool {
+        matches!(self, Self::Mint)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Light => "светлая",
+            Self::Mint => "холодная мята",
             Self::Dark => "тёмная",
         }
     }
@@ -342,6 +350,31 @@ mod tests {
         assert_eq!(Mb.format_size(433 * 1024 * 1024), "433.0 МБ");
         assert_eq!(Mb.format_size(86_527), "84.5 КБ");
         assert_eq!(Mb.format_size(512), "512 Б");
+    }
+
+    #[test]
+    fn theme_preference_serde_and_labels() {
+        use ThemePreference::*;
+        assert_eq!(serde_json::to_string(&Light).unwrap(), "\"light\"");
+        assert_eq!(serde_json::to_string(&Mint).unwrap(), "\"mint\"");
+        assert_eq!(serde_json::to_string(&Dark).unwrap(), "\"dark\"");
+        assert_eq!(
+            serde_json::from_str::<ThemePreference>("\"light\"").unwrap(),
+            Light
+        );
+        assert_eq!(
+            serde_json::from_str::<ThemePreference>("\"mint\"").unwrap(),
+            Mint
+        );
+        assert_eq!(
+            serde_json::from_str::<ThemePreference>("\"dark\"").unwrap(),
+            Dark
+        );
+        assert_eq!(Light.label(), "светлая");
+        assert_eq!(Mint.label(), "холодная мята");
+        assert_eq!(Dark.label(), "тёмная");
+        assert!(!Mint.is_dark() && Mint.is_mint());
+        assert!(Dark.is_dark() && !Dark.is_mint());
     }
 
     #[test]

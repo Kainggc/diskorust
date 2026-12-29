@@ -178,8 +178,9 @@ impl Root {
     /// Окно «Выгрузка на Диск»: что выгрузить (файлы/папки), папка на Диске
     /// (браузер папок), «Перезаписывать существующие файлы», «Отмена / Выгрузить».
     pub(crate) fn render_upload(&self, cx: &mut Context<Self>) -> AnyElement {
-        let dark = Theme::global(cx).mode.is_dark();
-        let pal = palette(dark);
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
 
         let mut panel = div()
@@ -337,7 +338,7 @@ impl Root {
                     .border_1()
                     .border_color(pal.field_border)
                     .bg(pal.card)
-                    .hover(|s| s.border_color(pal.accent))
+                    .hover(|s| s.border_color(pal.accent_text))
                     .child(div().text_color(pal.warn).child("▰"))
                     .child(
                         div()
@@ -374,7 +375,7 @@ impl Root {
                     div()
                         .id("upload-crumb-root")
                         .cursor_pointer()
-                        .text_color(pal.accent)
+                        .text_color(pal.accent_text)
                         .hover(|s| s.underline())
                         .child("/")
                         .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
@@ -395,7 +396,7 @@ impl Root {
                     div()
                         .id(SharedString::from(format!("upload-crumb-{ci}")))
                         .cursor_pointer()
-                        .text_color(pal.accent)
+                        .text_color(pal.accent_text)
                         .hover(|s| s.underline())
                         .child(seg.to_string())
                         .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {

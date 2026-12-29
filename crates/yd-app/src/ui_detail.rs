@@ -130,8 +130,7 @@ impl Root {
         name: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let dark = Theme::global(cx).mode.is_dark();
-        let pal = palette(dark);
+        let pal = palette(active_theme());
         let enabled = t.auto_rescan_enabled;
         let interval = t
             .auto_rescan_interval_minutes
@@ -188,7 +187,7 @@ impl Root {
                         Icon::default()
                             .data(ICON_REFRESH_SVG)
                             .with_size(px(14.))
-                            .text_color(if enabled { pal.accent } else { pal.muted }),
+                            .text_color(if enabled { pal.accent_text } else { pal.muted }),
                     )
                     .child(
                         Checkbox::new("auto-rescan-enabled")
@@ -226,7 +225,7 @@ impl Root {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .whitespace_nowrap()
-                            .text_color(if enabled { pal.accent } else { pal.muted })
+                            .text_color(if enabled { pal.accent_text } else { pal.muted })
                             .child(status),
                     ),
             )
@@ -457,7 +456,7 @@ impl Root {
     }
 
     pub(crate) fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
-        let pal = palette(Theme::global(cx).mode.is_dark());
+        let pal = palette(active_theme());
         let tf = self.total_fmt;
         let ff = self.files_fmt;
         let Some(detail) = &self.detail else {
@@ -553,7 +552,7 @@ impl Root {
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .truncate()
-                                    .hover(|s| s.text_color(pal.accent))
+                                    .hover(|s| s.text_color(pal.accent_text))
                                     .child(source_short(&link_url))
                                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                                         this.open_url(link_url.clone(), cx)
@@ -757,7 +756,7 @@ impl Root {
                                 div()
                                     .id(SharedString::from(format!("publink-{i}")))
                                     .cursor_pointer()
-                                    .text_color(pal.accent)
+                                    .text_color(pal.accent_text)
                                     .hover(|s| s.underline())
                                     .min_w_0()
                                     .truncate()
@@ -938,7 +937,7 @@ impl Root {
                     let (chk_bg, chk_bd, chk_fg, chk_txt) = if all_done {
                         (pal.border, pal.muted, pal.muted, "✓")
                     } else if some_skipped && !all_skipped {
-                        (pal.detail, pal.accent, pal.accent, "−")
+                        (pal.detail, pal.accent_text, pal.accent_text, "−")
                     } else if all_skipped {
                         (pal.detail, pal.muted, pal.accent_fg, "")
                     } else {
@@ -1206,7 +1205,7 @@ impl Root {
                     .h(px(15.))
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(if checked { pal.accent } else { pal.muted })
+                    .border_color(if checked { pal.accent_text } else { pal.muted })
                     .flex()
                     .items_center()
                     .justify_center()
