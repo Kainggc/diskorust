@@ -804,6 +804,22 @@ fn check_partial_content(
     Ok(())
 }
 
+/// Сбросить содержимое готового `.part` на диск до переименования: на Windows
+/// `FlushFileBuffers`, на Unix `fsync` (`sync_all`).
+async fn sync_file_before_rename(part: &Path) -> Result<(), String> {
+    let part = part.to_path_buf();
+    let res = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(fs_path(&part))?;
+        f.sync_all()
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r.map_err(|e| e.to_string()));
+    res.map_err(|e| format!("не удалось сбросить .part на диск: {e}"))
+}
+
 /// Потоково пишем тело ответа в `.part`, попутно обновляя хэш и счётчики.
 #[allow(clippy::too_many_arguments)]
 async fn stream_body(
@@ -1180,7 +1196,12 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
             }
         }
 
-        // Готово: .part → итоговое имя.
+        // Готово: сбрасываем данные `.part` на диск (FlushFileBuffers /
+        // fsync), и только потом переименовываем — иначе при пропаже питания
+        // итоговый файл может оказаться недописанным, а задача «готово».
+        if let Err(e) = sync_file_before_rename(&part).await {
+            return FileOutcome::Failed(e);
+        }
         if let Err(e) = tokio::fs::rename(fs_path(&part), fs_path(&target)).await {
             return FileOutcome::Failed(format!(
                 "не удалось переименовать {}: {e}",
@@ -1195,6 +1216,20 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sync_before_rename_flushes_and_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("a.bin.part");
+        let target = dir.path().join("a.bin");
+        std::fs::write(&part, b"payload").unwrap();
+        sync_file_before_rename(&part).await.expect("sync_all");
+        tokio::fs::rename(fs_path(&part), fs_path(&target))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"payload");
+        assert!(!part.exists());
+    }
 
     #[test]
     fn content_range_parser_rejects_bad_headers() {

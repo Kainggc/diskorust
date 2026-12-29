@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — аудит, п.13 (2/3): sync_all перед переименованием .part (сессия 8, доп. 101)
+- `download.rs`: `sync_file_before_rename(part)` — перед `rename` открывает `.part` на запись и вызывает `sync_all` (Windows `FlushFileBuffers`, Unix `fsync`); ошибка → файл `Failed` с «не удалось сбросить .part на диск», итоговое имя не появляется. Тест `sync_before_rename_flushes_and_renames` (unit, async). Спека `download.md` D-8. Проверено: `cargo test -p yd-engine` (21 download ok).
+
 ## 29.12.2026 — аудит, п.13 (1/3): проверка Content-Range при 206 (сессия 8, доп. 100)
 - `download.rs`: `parse_content_range` + `check_partial_content` — у 206 обязателен `Content-Range: bytes start-end/total`, `start == offset` (смещение `.part`), `total == slot.size` при известном размере (и число обязательно, `*` отвергается); некорректный/чужой диапазон отбрасывается без записи в `.part`, файл-прогресс и `.part` сбрасываются, попытка повторяется с нуля (до `retries`). Тесты: `content_range_parser_rejects_bad_headers`, `wrong_content_range_is_rejected_and_retried_from_zero` (начало 0 вместо 150000 → повтор с нуля, файл целый), `wrong_content_range_total_is_rejected` (start верный, total 999999 вместо 3000 → отказ и повтор). Спека `download.md` D-8. Проверено: `cargo test -p yd-engine --test download content_range` (2 ok).
 
