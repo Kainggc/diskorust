@@ -23,6 +23,8 @@ pub const MAX_CONCURRENCY: usize = 128;
 
 /// Как часто проверять необходимость обновления OAuth-токена (секунды).
 const TOKEN_REFRESH_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
+/// Как часто планировщик проверяет, не пора ли запустить автопроверку ссылки.
+const AUTO_RESCAN_SCHEDULER_TICK: Duration = Duration::from_secs(5);
 /// Обновлять access-токен заранее, если до истечения осталось меньше недели.
 const TOKEN_REFRESH_MARGIN_SECS: u64 = 7 * 24 * 3600;
 /// Яндекс рекомендует обновлять долгоживущие токены раз в три месяца;
@@ -533,6 +535,31 @@ impl AppService {
             added_files: out.added_files,
             total_files: out.total_files,
         })
+    }
+
+    /// Включить/выключить автопроверку новых файлов у задачи скачивания по
+    /// публичной ссылке; интервал в минутах (1..=1440).
+    pub fn set_auto_rescan(
+        &self,
+        id: &str,
+        enabled: bool,
+        interval_minutes: Option<u32>,
+    ) -> CoreResult<Task> {
+        self.ensure_exists(id)?;
+        let task = self.engine.set_auto_rescan(id, enabled, interval_minutes)?;
+        tracing::info!(
+            task = %id,
+            enabled,
+            interval = task.auto_rescan_interval_minutes,
+            "автопроверка новых файлов"
+        );
+        Ok(task)
+    }
+
+    /// Тик фонового планировщика автопроверки.
+    pub fn auto_rescan_tick(self: &Arc<Self>) -> CoreResult<Vec<String>> {
+        self.engine
+            .auto_rescan_tick(yd_engine::engine::now_unix_secs())
     }
 
     /// Отметить файлы задачи скачивания как «не скачивать» (Skipped) или
@@ -1243,6 +1270,19 @@ impl AppService {
 
     /// Поднять loopback HTTP-API и записать `control.json`.
     pub async fn start_control(self: &Arc<Self>) -> CoreResult<ControlServer> {
+        {
+            // Планировщик автопроверки новых файлов: раз в 5 секунд проверяет,
+            // у каких задач наступило время обхода, и запускает его в фоне.
+            let svc = self.clone();
+            tokio::spawn(async move {
+                loop {
+                    if let Err(e) = svc.auto_rescan_tick() {
+                        tracing::warn!(error = %e, "планировщик автопроверки: ошибка");
+                    }
+                    tokio::time::sleep(AUTO_RESCAN_SCHEDULER_TICK).await;
+                }
+            });
+        }
         if self.persist_token {
             let svc = self.clone();
             tokio::spawn(async move {
@@ -1534,6 +1574,9 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             options: yd_core::TaskOptions::default(),
+            auto_rescan_enabled: false,
+            auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
+            auto_rescan_next_at: None,
         };
         svc.store().upsert_task(&task).unwrap();
         let files: Vec<yd_core::FileEntry> = (0..5)

@@ -261,6 +261,18 @@ async fn h_rescan(
     Ok(Json(st.svc.rescan_download(&id).await?))
 }
 
+async fn h_auto_rescan(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+    Json(req): Json<AutoRescanRequest>,
+) -> Result<Json<Task>, ApiErr> {
+    Ok(Json(st.svc.set_auto_rescan(
+        &id,
+        req.enabled,
+        req.interval_minutes,
+    )?))
+}
+
 async fn h_delete_task(
     State(st): State<ApiState>,
     AxPath(id): AxPath<String>,
@@ -420,6 +432,7 @@ fn router(st: ApiState) -> Router {
         .route("/api/v1/tasks/{id}/cancel", post(h_cancel))
         .route("/api/v1/tasks/{id}/verify", post(h_verify))
         .route("/api/v1/tasks/{id}/rescan", post(h_rescan))
+        .route("/api/v1/tasks/{id}/auto-rescan", post(h_auto_rescan))
         .route("/api/v1/tasks/{id}/files/skip", post(h_skip_files))
         .route(
             "/api/v1/tasks/{id}/publish",

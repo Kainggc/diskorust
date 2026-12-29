@@ -423,6 +423,9 @@ mod tests {
             created_at,
             updated_at: created_at,
             options: TaskOptions::default(),
+            auto_rescan_enabled: false,
+            auto_rescan_interval_minutes: crate::AUTO_RESCAN_DEFAULT_MINUTES,
+            auto_rescan_next_at: None,
         }
     }
 

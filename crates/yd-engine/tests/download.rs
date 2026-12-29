@@ -932,6 +932,71 @@ async fn rescan_adds_new_files_without_redownloading_done() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auto_rescan_tick_runs_due_and_schedules_next() {
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", gen_data(120_000, 11))
+        .start()
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, store) = make_engine(&mock, tmp.path(), 2);
+
+    let id = engine
+        .download_now(&mock.link("KEYAUTO"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+
+    let enabled = engine.set_auto_rescan(&id, true, Some(5)).unwrap();
+    assert!(enabled.auto_rescan_enabled);
+    assert_eq!(enabled.auto_rescan_interval_minutes, 5);
+    assert!(enabled.auto_rescan_next_at.is_some());
+
+    // Интервал ещё не истёк — тик ничего не запускает.
+    let now = yd_engine::engine::now_unix_secs();
+    assert!(engine.auto_rescan_tick(now).unwrap().is_empty());
+
+    // Делаем срок наступившим, добавляем новый файл и ждём автопроверку.
+    let mut task = store.get_task(&id).unwrap().unwrap();
+    task.auto_rescan_next_at = Some(now - 1);
+    store.upsert_task(&task).unwrap();
+    mock.add_file("/b.bin", gen_data(40_000, 12));
+
+    let claimed = engine.auto_rescan_tick(now).unwrap();
+    assert_eq!(claimed, vec![id.clone()]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let files = engine.snapshot_files(&id).unwrap();
+        if files.len() == 2 && files.iter().all(|f| f.status == FileStatus::Done) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "автопроверка не докачала новый файл"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        std::fs::read(dest.join("share/b.bin")).unwrap(),
+        gen_data(40_000, 12)
+    );
+    let after = engine.snapshot_task(&id).unwrap().unwrap();
+    assert!(after.auto_rescan_enabled);
+    assert_eq!(after.auto_rescan_interval_minutes, 5);
+    let next = after.auto_rescan_next_at.unwrap();
+    assert!(next >= yd_engine::engine::now_unix_secs() + 290);
+
+    // Выключение сбрасывает расписание, но сохраняет интервал.
+    let off = engine.set_auto_rescan(&id, false, None).unwrap();
+    assert!(!off.auto_rescan_enabled);
+    assert_eq!(off.auto_rescan_interval_minutes, 5);
+    assert!(off.auto_rescan_next_at.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rescan_active_task_pauses_scans_and_resumes() {
     let mock = MockBuilder::new("share")
         .file("/a.bin", gen_data(1_000_000, 4))
@@ -1290,6 +1355,9 @@ async fn recover_on_startup_marks_active_paused_and_resumes_from_part() {
             created_at: now,
             updated_at: now,
             options: TaskOptions::default(),
+            auto_rescan_enabled: false,
+            auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
+            auto_rescan_next_at: None,
         };
         store.upsert_task(&task).unwrap();
         let entry = FileEntry {

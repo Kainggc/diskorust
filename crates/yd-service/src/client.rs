@@ -159,6 +159,28 @@ impl ControlClient {
         Self::parse(resp).await
     }
 
+    /// Включить/выключить автопроверку новых файлов у задачи скачивания по
+    /// публичной ссылке (`interval_minutes`: 1..=1440; `None` — оставить текущий).
+    pub async fn set_auto_rescan(
+        &self,
+        task_id: &str,
+        enabled: bool,
+        interval_minutes: Option<u32>,
+    ) -> Result<yd_core::Task, ControlError> {
+        let resp = self
+            .req(
+                reqwest::Method::POST,
+                &format!("/api/v1/tasks/{task_id}/auto-rescan"),
+            )
+            .json(&AutoRescanRequest {
+                enabled,
+                interval_minutes,
+            })
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
     async fn action(&self, task_id: &str, action: &str) -> Result<(), ControlError> {
         let resp = self
             .req(

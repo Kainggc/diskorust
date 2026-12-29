@@ -122,6 +122,10 @@ struct Root {
     settings_dir_input: Entity<InputState>,
     /// Поле «Одновременных загрузок» в настройках.
     conc_input: Entity<InputState>,
+    /// Поле «каждые N минут» автопроверки в детали задачи.
+    auto_min_input: Entity<InputState>,
+    /// Для какой задачи сейчас в поле введён интервал автопроверки.
+    auto_min_task: Option<String>,
     /// Вкладка MCP: включение, режим записи, разрешённые папки.
     mcp_enabled_setting: bool,
     mcp_allow_write_setting: bool,
@@ -271,6 +275,18 @@ impl Root {
                 .placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
         });
         let conc_input = cx.new(|cx| InputState::new(window, cx).placeholder("от 1 до 128"));
+        let auto_min_input = cx.new(|cx| InputState::new(window, cx).placeholder("1–1440"));
+        auto_min_input.update(cx, |st, cx| st.set_value("15", window, cx));
+        cx.subscribe_in(
+            &auto_min_input,
+            window,
+            |this, _input, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.apply_auto_interval(window, cx);
+                }
+            },
+        )
+        .detach();
         let mcp_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Render")
         });
@@ -347,6 +363,8 @@ impl Root {
             settings_tab: SettingsTab::General,
             settings_dir_input,
             conc_input,
+            auto_min_input,
+            auto_min_task: None,
             mcp_enabled_setting,
             mcp_allow_write_setting,
             mcp_allowed_paths_setting,
@@ -1139,6 +1157,29 @@ impl Root {
         cx.notify();
     }
 
+    /// Поле «каждые N минут» в детали должно показывать интервал выбранной
+    /// задачи; обновляем его только при смене выбранной задачи, чтобы не
+    /// затирать ввод пользователя на каждом тике.
+    pub(crate) fn sync_auto_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sel = self.selected.clone();
+        if sel == self.auto_min_task {
+            return;
+        }
+        self.auto_min_task = sel.clone();
+        let minutes = sel
+            .as_deref()
+            .and_then(|id| self.tasks.iter().find(|t| t.id == id))
+            .map(|t| {
+                t.auto_rescan_interval_minutes.clamp(
+                    yd_core::AUTO_RESCAN_MIN_MINUTES,
+                    yd_core::AUTO_RESCAN_MAX_MINUTES,
+                )
+            })
+            .unwrap_or(yd_core::AUTO_RESCAN_DEFAULT_MINUTES);
+        self.auto_min_input
+            .update(cx, |st, cx| st.set_value(minutes.to_string(), window, cx));
+    }
+
     pub(crate) fn set_theme(
         &mut self,
         mode: ThemeMode,
@@ -1210,7 +1251,8 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_auto_input(window, cx);
         let pal = palette(Theme::global(cx).mode.is_dark());
         let drop_entity = cx.entity();
         let mut root = div()

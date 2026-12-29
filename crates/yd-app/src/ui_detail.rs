@@ -28,6 +28,251 @@ impl Root {
         cx.notify();
     }
 
+    /// Включить/выключить автопроверку новых файлов у задачи (в фоне).
+    pub(crate) fn set_auto_rescan_task(
+        &mut self,
+        id: String,
+        name: String,
+        enabled: bool,
+        interval: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let interval = interval.clamp(
+            yd_core::AUTO_RESCAN_MIN_MINUTES,
+            yd_core::AUTO_RESCAN_MAX_MINUTES,
+        );
+        let ok_msg = if enabled {
+            format!("Автопроверка новых файлов: {name} — каждые {interval} мин.")
+        } else {
+            format!("Автопроверка новых файлов выключена: {name}.")
+        };
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        let tx = self.snap_tx.clone();
+        self.rt.spawn(async move {
+            match svc.set_auto_rescan(&id, enabled, Some(interval)) {
+                Ok(_) => pending.lock().unwrap().push(ok_msg),
+                Err(e) => pending
+                    .lock()
+                    .unwrap()
+                    .push(format!("Ошибка: автопроверка: {e}")),
+            }
+            let _ = tx.send(());
+        });
+        cx.notify();
+    }
+
+    /// Применить введённый интервал автопроверки (Enter или потеря фокуса).
+    pub(crate) fn apply_auto_interval(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sel) = self.selected.clone() else {
+            return;
+        };
+        if self.auto_min_task.as_deref() != Some(sel.as_str()) {
+            return;
+        }
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        if detail.task.id != sel
+            || detail.task.kind != TaskKind::Download
+            || !matches!(detail.task.source, yd_core::TaskSource::PublicLink { .. })
+            || detail.task.status == TaskStatus::Canceled
+        {
+            return;
+        }
+        let t = detail.task.clone();
+        let raw = self.auto_min_input.read(cx).value().trim().to_string();
+        let parsed = raw.parse::<u32>().ok();
+        let interval = match parsed {
+            Some(v)
+                if (yd_core::AUTO_RESCAN_MIN_MINUTES..=yd_core::AUTO_RESCAN_MAX_MINUTES)
+                    .contains(&v) =>
+            {
+                v
+            }
+            _ => {
+                self.push_log(format!(
+                    "Интервал автопроверки: введите число от {} до {} минут.",
+                    yd_core::AUTO_RESCAN_MIN_MINUTES,
+                    yd_core::AUTO_RESCAN_MAX_MINUTES
+                ));
+                let cur = t
+                    .auto_rescan_interval_minutes
+                    .clamp(
+                        yd_core::AUTO_RESCAN_MIN_MINUTES,
+                        yd_core::AUTO_RESCAN_MAX_MINUTES,
+                    )
+                    .to_string();
+                self.auto_min_input
+                    .update(cx, |st, cx| st.set_value(cur, window, cx));
+                return;
+            }
+        };
+        if interval == t.auto_rescan_interval_minutes {
+            return;
+        }
+        self.auto_min_input
+            .update(cx, |st, cx| st.set_value(interval.to_string(), window, cx));
+        self.set_auto_rescan_task(
+            t.id.clone(),
+            crate::util::task_title(&t),
+            t.auto_rescan_enabled,
+            interval,
+            cx,
+        );
+    }
+
+    /// Инлайн-панель «Автопроверка новых файлов» под рядом действий (вариант Б):
+    /// видно, включена ли она, интервал и когда следующая проверка.
+    pub(crate) fn render_auto_rescan(
+        &self,
+        t: &Task,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dark = Theme::global(cx).mode.is_dark();
+        let pal = palette(dark);
+        let enabled = t.auto_rescan_enabled;
+        let interval = t
+            .auto_rescan_interval_minutes
+            .clamp(
+                yd_core::AUTO_RESCAN_MIN_MINUTES,
+                yd_core::AUTO_RESCAN_MAX_MINUTES,
+            )
+            .max(1);
+        let id_toggle = t.id.clone();
+        let name_toggle = name.to_string();
+        let status = if enabled {
+            match t.auto_rescan_next_at {
+                Some(next) => {
+                    let secs = next - now_ms() / 1000;
+                    if secs <= 0 {
+                        "включена · вот-вот проверка".to_string()
+                    } else {
+                        format!("включена · следующая через {} мин", (secs + 59) / 60)
+                    }
+                }
+                None => "включена".to_string(),
+            }
+        } else {
+            "выключена".to_string()
+        };
+        let next_line = if enabled {
+            match t.auto_rescan_next_at {
+                Some(next) => {
+                    let secs = next - now_ms() / 1000;
+                    if secs <= 0 {
+                        "следующая проверка — вот-вот".to_string()
+                    } else {
+                        format!("следующая через {} мин", (secs + 59) / 60)
+                    }
+                }
+                None => String::new(),
+            }
+        } else {
+            "проверка по таймеру не идёт".to_string()
+        };
+        let panel_bg = if enabled {
+            pal.accent.opacity(0.06)
+        } else {
+            pal.card
+        };
+        let panel_border = if enabled {
+            pal.accent.opacity(0.55)
+        } else {
+            pal.card_border
+        };
+        div()
+            .id("auto-rescan-panel")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(panel_border)
+            .bg(panel_bg)
+            .px_3()
+            .py_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Icon::default()
+                            .data(ICON_REFRESH_SVG)
+                            .with_size(px(14.))
+                            .text_color(if enabled { pal.accent } else { pal.muted }),
+                    )
+                    .child(
+                        Checkbox::new("auto-rescan-enabled")
+                            .checked(enabled)
+                            .label("Автопроверка новых файлов")
+                            .on_click(cx.listener(
+                                move |this, checked: &bool, _w, cx| {
+                                    let cur = this
+                                        .auto_min_input
+                                        .read(cx)
+                                        .value()
+                                        .trim()
+                                        .parse::<u32>()
+                                        .ok()
+                                        .map(|v| {
+                                            v.clamp(
+                                                yd_core::AUTO_RESCAN_MIN_MINUTES,
+                                                yd_core::AUTO_RESCAN_MAX_MINUTES,
+                                            )
+                                        })
+                                        .unwrap_or(interval);
+                                    this.set_auto_rescan_task(
+                                        id_toggle.clone(),
+                                        name_toggle.clone(),
+                                        *checked,
+                                        cur,
+                                        cx,
+                                    );
+                                },
+                            )),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_nowrap()
+                            .text_color(if enabled { pal.accent } else { pal.muted })
+                            .child(status),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .child("каждые")
+                    .child(div().w(px(66.)).child(Input::new(&self.auto_min_input)))
+                    .child("мин")
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .child(next_line),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Обходит ссылку в фоне и докачивает только новые файлы; скачанные не трогает. Активная загрузка на время обхода приостанавливается и продолжается сама."),
+            )
+            .into_any_element()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_actions(
         &self,
@@ -457,6 +702,12 @@ impl Root {
                 cx,
             ),
         );
+        if !is_upload
+            && matches!(t.source, yd_core::TaskSource::PublicLink { .. })
+            && status != TaskStatus::Canceled
+        {
+            col = col.child(self.render_auto_rescan(t, &title_text, cx));
+        }
         // Публичная ссылка для завершённой выгрузки: «Получить ссылку» (в буфер) /
         // «Снять с публикации»; ссылки кликабельны, ПКМ — скопировать.
         if is_upload && status == TaskStatus::Completed {

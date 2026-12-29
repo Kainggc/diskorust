@@ -328,6 +328,8 @@ pub(crate) const ICON_PLAY_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/s
 /// Стрелки типа задачи в списке: вниз — скачивание, вверх — выгрузка.
 pub(crate) const ICON_DOWN_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.5 4.2 12.4h4.6V2.5h6.4v9.9h4.6L12 21.5z"/></svg>"#;
 pub(crate) const ICON_UP_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2.5l7.8 9.1h-4.6v9.9H9.2v-9.9H4.6L12 2.5z"/></svg>"#;
+/// Значок автопроверки новых файлов: две стрелки по кругу.
+pub(crate) const ICON_REFRESH_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10"/><path d="M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>"#;
 
 /// Объём для списка задач — всегда в ГБ (от 1 ГБ — один знак, меньше — два).
 pub(crate) fn fmt_gb(n: u64) -> String {

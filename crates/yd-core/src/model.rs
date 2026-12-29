@@ -128,6 +128,25 @@ pub struct Task {
     /// Unix ms.
     pub updated_at: i64,
     pub options: TaskOptions,
+    /// Автопроверка публичной ссылки на новые файлы (только скачивание).
+    #[serde(default)]
+    pub auto_rescan_enabled: bool,
+    /// Интервал автопроверки, минут (1..=1440; по умолчанию 15).
+    #[serde(default = "default_auto_rescan_minutes")]
+    pub auto_rescan_interval_minutes: u32,
+    /// Когда следующая автопроверка (Unix, секунды); `None` — не запланирована.
+    #[serde(default)]
+    pub auto_rescan_next_at: Option<i64>,
+}
+
+/// Интервал автопроверки по умолчанию, минут.
+pub const AUTO_RESCAN_DEFAULT_MINUTES: u32 = 15;
+/// Допустимый диапазон интервала автопроверки, минут.
+pub const AUTO_RESCAN_MIN_MINUTES: u32 = 1;
+pub const AUTO_RESCAN_MAX_MINUTES: u32 = 1440;
+
+pub fn default_auto_rescan_minutes() -> u32 {
+    AUTO_RESCAN_DEFAULT_MINUTES
 }
 
 impl Task {
@@ -243,6 +262,9 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             options: TaskOptions::default(),
+            auto_rescan_enabled: false,
+            auto_rescan_interval_minutes: AUTO_RESCAN_DEFAULT_MINUTES,
+            auto_rescan_next_at: None,
         };
         assert!((t.progress_fraction() - 0.25).abs() < 1e-6);
         t.total_bytes = 0;

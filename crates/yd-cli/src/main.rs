@@ -75,6 +75,16 @@ enum Cmd {
     Verify { task_id: String },
     /// Проверить публичную ссылку задачи на новые файлы и докачать их.
     Rescan { task_id: String },
+    /// Включить/выключить автопроверку новых файлов по таймеру.
+    AutoRescan {
+        task_id: String,
+        /// on или off.
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+        /// Интервал в минутах (1..=1440; по умолчанию оставить текущий).
+        #[arg(long)]
+        interval: Option<u32>,
+    },
     /// Не скачивать файлы с указанными номерами (индексы из `yadirust-cli task`).
     Skip {
         task_id: String,
@@ -412,6 +422,33 @@ async fn main() -> Result<()> {
                 println!(
                     "Проверка новых файлов: добавлено {} (всего в задаче: {}), скачивание запущено.",
                     r.added_files, r.total_files
+                );
+            }
+        }
+        Cmd::AutoRescan {
+            task_id,
+            state,
+            interval,
+        } => {
+            let t = client
+                .set_auto_rescan(&task_id, state == "on", interval)
+                .await?;
+            if t.auto_rescan_enabled {
+                println!(
+                    "Автопроверка новых файлов включена: каждые {} мин (задача {task_id}).",
+                    t.auto_rescan_interval_minutes
+                );
+            } else {
+                println!("Автопроверка новых файлов выключена (задача {task_id}).");
+            }
+            if let Some(next) = t.auto_rescan_next_at {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                println!(
+                    "Следующая проверка: через ~{} мин.",
+                    ((next - now).max(0) + 59) / 60
                 );
             }
         }

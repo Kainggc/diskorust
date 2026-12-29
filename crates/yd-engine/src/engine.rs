@@ -47,6 +47,14 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Текущее время Unix, секунды (для расписания автопроверки).
+pub fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
 /// Настройки движка на запуск.
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -293,6 +301,10 @@ pub struct TaskRuntime {
     pub(crate) error: Mutex<Option<String>>,
     /// Название задачи (переименование без пересоздания рантайма).
     title: Mutex<Option<String>>,
+    /// Автопроверка новых файлов: вкл/выкл, интервал (мин), время следующей.
+    auto_enabled: std::sync::atomic::AtomicBool,
+    auto_interval: std::sync::atomic::AtomicU32,
+    auto_next_at: std::sync::atomic::AtomicI64,
     /// Задачу удаляют из списка: в базу больше не пишем.
     removed: AtomicBool,
     pub cancel: CancellationToken,
@@ -317,6 +329,9 @@ impl TaskRuntime {
             skipped_bytes: AtomicU64::new(task.skipped_bytes),
             error: Mutex::new(task.error.clone()),
             title: Mutex::new(task.title.clone()),
+            auto_enabled: std::sync::atomic::AtomicBool::new(task.auto_rescan_enabled),
+            auto_interval: std::sync::atomic::AtomicU32::new(task.auto_rescan_interval_minutes),
+            auto_next_at: std::sync::atomic::AtomicI64::new(task.auto_rescan_next_at.unwrap_or(0)),
             removed: AtomicBool::new(false),
             cancel: CancellationToken::new(),
             stop_reason: AtomicU8::new(StopReason::None as u8),
@@ -355,6 +370,10 @@ impl TaskRuntime {
         t.skipped_files = self.skipped_files.load(Ordering::Relaxed);
         t.skipped_bytes = self.skipped_bytes.load(Ordering::Relaxed);
         t.error = self.error.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        t.auto_rescan_enabled = self.auto_enabled.load(Ordering::Relaxed);
+        t.auto_rescan_interval_minutes = self.auto_interval.load(Ordering::Relaxed);
+        let next = self.auto_next_at.load(Ordering::Relaxed);
+        t.auto_rescan_next_at = if next > 0 { Some(next) } else { None };
         t.updated_at = now_ms();
         t
     }
@@ -772,6 +791,9 @@ impl Engine {
             created_at: now,
             updated_at: now,
             options,
+            auto_rescan_enabled: false,
+            auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
+            auto_rescan_next_at: None,
         };
         self.store.upsert_task(&task)?;
         Ok(id)
@@ -813,7 +835,172 @@ impl Engine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(task_id);
+        if res.is_ok() {
+            self.reschedule_auto_after_rescan(task_id);
+        }
         res
+    }
+
+    /// Запланировать следующую автопроверку после успешного обхода (ручного
+    /// или автоматического), если для задачи она включена.
+    fn reschedule_auto_after_rescan(&self, task_id: &str) {
+        let Some(task) = self.store.get_task(task_id).ok().flatten() else {
+            return;
+        };
+        if !task.auto_rescan_enabled {
+            return;
+        }
+        let interval = task
+            .auto_rescan_interval_minutes
+            .clamp(
+                yd_core::AUTO_RESCAN_MIN_MINUTES,
+                yd_core::AUTO_RESCAN_MAX_MINUTES,
+            )
+            .max(1);
+        let next = now_unix_secs() + interval as i64 * 60;
+        if let Err(e) = self.persist_task_auto(task_id, true, interval, Some(next)) {
+            tracing::warn!(task = %task_id, error = %e, "не удалось перенести следующую автопроверку");
+        }
+    }
+
+    /// Сохранить параметры автопроверки в Store и обновить рантайм (если он
+    /// есть), чтобы фоновые snapshot-записи не затёрли изменения.
+    fn persist_task_auto(
+        &self,
+        task_id: &str,
+        enabled: bool,
+        interval: u32,
+        next_at: Option<i64>,
+    ) -> CoreResult<Task> {
+        let updated = if let Some(rt) = self.runtime(task_id) {
+            rt.auto_enabled.store(enabled, Ordering::Relaxed);
+            rt.auto_interval.store(interval, Ordering::Relaxed);
+            rt.auto_next_at
+                .store(next_at.unwrap_or(0), Ordering::Relaxed);
+            let snap = rt.snapshot();
+            self.store.upsert_task(&snap)?;
+            snap
+        } else {
+            let mut t = self
+                .store
+                .get_task(task_id)?
+                .ok_or_else(|| CoreError::NotFound(format!("задача {task_id}")))?;
+            t.auto_rescan_enabled = enabled;
+            t.auto_rescan_interval_minutes = interval;
+            t.auto_rescan_next_at = next_at;
+            t.updated_at = now_ms();
+            self.store.upsert_task(&t)?;
+            t
+        };
+        self.emit(EngineEvent::TaskChanged {
+            task_id: task_id.to_string(),
+        });
+        Ok(updated)
+    }
+
+    /// Включить/выключить автопроверку новых файлов для задачи скачивания по
+    /// публичной ссылке. `interval_minutes = None` — оставить текущий интервал.
+    pub fn set_auto_rescan(
+        &self,
+        task_id: &str,
+        enabled: bool,
+        interval_minutes: Option<u32>,
+    ) -> CoreResult<Task> {
+        let task = self
+            .store
+            .get_task(task_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("задача {task_id}")))?;
+        if task.kind != TaskKind::Download || !matches!(task.source, TaskSource::PublicLink { .. })
+        {
+            return Err(CoreError::InvalidInput(
+                "автопроверка доступна только для скачивания по публичной ссылке".into(),
+            ));
+        }
+        if task.status == TaskStatus::Canceled {
+            return Err(CoreError::InvalidInput(
+                "для отменённой задачи автопроверку включить нельзя".into(),
+            ));
+        }
+        let interval = interval_minutes.unwrap_or_else(|| {
+            let cur = task.auto_rescan_interval_minutes;
+            if cur == 0 {
+                yd_core::AUTO_RESCAN_DEFAULT_MINUTES
+            } else {
+                cur
+            }
+        });
+        if !(yd_core::AUTO_RESCAN_MIN_MINUTES..=yd_core::AUTO_RESCAN_MAX_MINUTES)
+            .contains(&interval)
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "интервал автопроверки: от {} до {} минут",
+                yd_core::AUTO_RESCAN_MIN_MINUTES,
+                yd_core::AUTO_RESCAN_MAX_MINUTES
+            )));
+        }
+        let next_at = if enabled {
+            Some(now_unix_secs() + interval as i64 * 60)
+        } else {
+            None
+        };
+        self.persist_task_auto(task_id, enabled, interval, next_at)
+    }
+
+    /// Тик планировщика автопроверки: находит включённые задачи, у которых
+    /// наступило время следующей проверки, переносит `next_at` и запускает
+    /// обход в фоне. Возвращает id задач, для которых проверка запущена.
+    pub fn auto_rescan_tick(self: &Arc<Self>, now_sec: i64) -> CoreResult<Vec<String>> {
+        let tasks = self.store.list_tasks()?;
+        let mut claimed = Vec::new();
+        for t in tasks {
+            if !t.auto_rescan_enabled
+                || t.kind != TaskKind::Download
+                || !matches!(t.source, TaskSource::PublicLink { .. })
+                || t.status == TaskStatus::Canceled
+            {
+                continue;
+            }
+            let due = t.auto_rescan_next_at.map(|n| n <= now_sec).unwrap_or(true);
+            if !due {
+                continue;
+            }
+            {
+                let guard = self.rescanning.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.contains(&t.id) {
+                    continue;
+                }
+            }
+            let interval = t
+                .auto_rescan_interval_minutes
+                .clamp(
+                    yd_core::AUTO_RESCAN_MIN_MINUTES,
+                    yd_core::AUTO_RESCAN_MAX_MINUTES,
+                )
+                .max(1);
+            let next = now_sec + interval as i64 * 60;
+            if self
+                .persist_task_auto(&t.id, true, interval, Some(next))
+                .is_err()
+            {
+                continue;
+            }
+            claimed.push(t.id.clone());
+            let eng = self.clone();
+            let id = t.id.clone();
+            tokio::spawn(async move {
+                match eng.rescan_download(&id).await {
+                    Ok(o) => tracing::info!(
+                        task = %id,
+                        added = o.added_files,
+                        "автопроверка новых файлов завершена"
+                    ),
+                    Err(e) => {
+                        tracing::warn!(task = %id, error = %e, "автопроверка новых файлов: ошибка")
+                    }
+                }
+            });
+        }
+        Ok(claimed)
     }
 
     async fn rescan_download_inner(self: &Arc<Self>, task_id: &str) -> CoreResult<RescanOutcome> {
@@ -1070,6 +1257,9 @@ impl Engine {
             created_at: now,
             updated_at: now,
             options,
+            auto_rescan_enabled: false,
+            auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
+            auto_rescan_next_at: None,
         };
         self.store.upsert_task(&task)?;
         Ok(id)

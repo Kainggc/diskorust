@@ -186,6 +186,16 @@ pub struct OkResponse {
     pub ok: bool,
 }
 
+/// Запрос `POST /api/v1/tasks/{id}/auto-rescan`: включить/выключить
+/// автопроверку новых файлов и задать интервал в минутах.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AutoRescanRequest {
+    pub enabled: bool,
+    /// 1..=1440; если не передано — оставить текущий интервал задачи.
+    #[serde(default)]
+    pub interval_minutes: Option<u32>,
+}
+
 impl OkResponse {
     pub fn new() -> Self {
         Self { ok: true }

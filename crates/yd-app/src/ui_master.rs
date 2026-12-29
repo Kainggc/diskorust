@@ -74,23 +74,51 @@ impl Root {
                         )),
                 );
             }
-            line = line
-                .child(
+            line = line.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text)
+                    .child(title.clone()),
+            );
+            // Автопроверка новых файлов включена: значок обновления + интервал
+            // рядом с названием задачи (видно в левой панели).
+            if t.auto_rescan_enabled {
+                line = line.child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .child(title.clone()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(pal.muted)
-                        .child(format!("{}%", pct as i32)),
+                        .flex_none()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(2.))
+                        .h(px(18.))
+                        .px(px(5.))
+                        .rounded(px(9.))
+                        .bg(pal.accent.opacity(0.14))
+                        .child(
+                            Icon::default()
+                                .data(ICON_REFRESH_SVG)
+                                .with_size(px(12.))
+                                .text_color(pal.accent),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.accent)
+                                .child(format!("{}м", t.auto_rescan_interval_minutes.max(1))),
+                        ),
                 );
+            }
+            line = line.child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .child(format!("{}%", pct as i32)),
+            );
 
             let body = div()
                 .flex()
