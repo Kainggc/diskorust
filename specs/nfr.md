@@ -21,7 +21,7 @@ ID: **N-1…**.
   Проверка: `grep oauth_client_secret state.db` = 0, `cmdkey /list`, `settings_api_does_not_leak_oauth_secret`.
 - **N-7. Локальный API закрыт.** Только `127.0.0.1`, Bearer на всех маршрутах, constant-time сравнение, без CORS/cookie; файлы `control.json`/`state.db` — DACL только владелец/SYSTEM/администраторы (S-6). Локальный API равносилен правам пользователя — доступ к `control.json` не передавать.
   Проверка: `auth_required_and_status_ok`, `token_compare`, `icacls`.
-- **N-8. Токен не утекает в сеть и логи.** Токен передаётся только Яндексу в заголовке `Authorization: OAuth …`; запросы по одноразовым `href` (скачивание/загрузка файлов) идут без токена; OAuth device flow — `client_secret` в теле POST-формы, не в URL; все адреса API https (Mail.ru — `force_https`). Секреты не пишутся в журнал/вывод.
+- **N-8. Токен не утекает в сеть и логи.** Токен передаётся только Яндексу в заголовке `Authorization: OAuth …`; запросы по одноразовым `href` (скачивание/загрузка файлов) идут без токена; OAuth device flow — `client_secret` в теле POST-формы, не в URL; `verification_url` из ответа device flow проверяется (только `https://oauth.yandex.ru/...`); все адреса API https (Mail.ru — `force_https`). Секреты не пишутся в журнал/вывод.
   Проверка: код `client.rs` (`auth`, `download_start`, `upload_put`), `oauth.rs`, `mailru.rs`, `file_url_base_is_upgraded_to_https`.
 - **N-9. Файловая безопасность.** Каждый компонент пути с сервера санитизируется (D-6); симлинки не обходятся; скачанные файлы не запускаются и не распаковываются; `open_url` — только `http/https`; команды ОС только `explorer.exe` с путём/URL без shell.
   Проверка: `sanitize_strips_windows_illegal_chars`, код `open_url`/`open_folder`.

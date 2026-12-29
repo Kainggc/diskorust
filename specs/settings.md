@@ -49,3 +49,7 @@
   Проверка: `control_info_roundtrip`, живая проверка.
 - **S-8. Токен/секрет общие на пользователя Windows.** Хранилище ключей не привязано к папке программы: копии Yadirust на одном ПК видят один аккаунт; задачи, настройки и публичные ссылки у каждой копии свои (в её `state.db`). Отключение аккаунта (`logout`) удаляет токен для всех копий.
   Проверка: вручную (следствие S-5).
+
+
+- **S-9. Вход по коду: проверка адреса и `slow_down`.** `POST /device/code` → `verification_url` принимается только `https://oauth.yandex.ru/...` (без логина/порта/переводов строк; иначе — стандартный `https://oauth.yandex.ru/device`). Опрос `/token` (`grant_type=device_code`): `authorization_pending` — ждать, `slow_down` (RFC 8628) — увеличить интервал на 5 с (до 120 с), ошибки — в состояние ошибки.
+  Проверка: `oauth::tests::{device_flow_request_and_poll, poll_token_returns_slow_down, verify_url_accepts_only_yandex_https}`.

@@ -636,7 +636,7 @@ impl AppService {
 
         let svc = self.clone();
         let device_code = dc.device_code.clone();
-        let interval = dc.interval.max(1);
+        let mut interval = dc.interval.max(1);
         let expires = dc.expires_in.unwrap_or(300).max(30);
         tokio::spawn(async move {
             let started = std::time::Instant::now();
@@ -656,6 +656,11 @@ impl AppService {
                 let oc = yd_api::OAuthClient::new(svc.api.http_client().clone());
                 match oc.poll_token(&app, &device_code).await {
                     Ok(yd_api::TokenPoll::Pending) => continue,
+                    Ok(yd_api::TokenPoll::SlowDown) => {
+                        // RFC 8628: увеличиваем интервал на 5 с и далее опрашиваем реже.
+                        interval = interval.saturating_add(5).min(120);
+                        continue;
+                    }
                     Ok(yd_api::TokenPoll::Token(tok)) => {
                         let res = svc.set_token_with_method(&tok.access_token, "code").await;
                         *svc.device.write().unwrap_or_else(|e| e.into_inner()) = match res {

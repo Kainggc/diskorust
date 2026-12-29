@@ -27,7 +27,7 @@
 | `GET /updates` | `UpdateStatus {current, latest, has_update, url, notes?, assets}` |
 | `GET/DELETE /account` | `AccountResponse {connected, token_present, account?, auth_error, error?}`: 401/403 от Яндекса → `connected=false, auth_error=true`; сеть/429/5xx → `connected=token_present=true, error=Some(...), account=null` (не «не подключён») / отключить аккаунт (удалить токен) |
 | `POST /account/token` | `{token}` — проверить и сохранить токен; ошибки 400 `bad_token` |
-| `POST/GET /account/device` | запустить вход по коду / состояние `DeviceState` |
+| `POST/GET /account/device` | запустить вход по коду / состояние `DeviceState`; `verification_url` только `https://oauth.yandex.ru/...`, `slow_down` увеличивает интервал опроса |
 | `GET/PUT /remote` | содержимое папки на Диске (`?path=&limit=&offset=`) / создать папку `{path}` (U-8) |
 
   Проверка: `control_api::*`, `client::tests` в `yd-service`.

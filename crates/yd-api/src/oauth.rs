@@ -76,12 +76,26 @@ fn default_interval() -> u64 {
 }
 
 impl DeviceCode {
-    /// Адрес страницы, где пользователь вводит код.
+    /// Адрес страницы, где пользователь вводит код. Принимается только
+    /// https на `oauth.yandex.ru` (без логина/пароля и нестандартного порта):
+    /// чужой или подменённый `verification_url` из ответа игнорируется.
     pub fn verify_url(&self) -> String {
-        self.verification_url
-            .clone()
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| DEVICE_VERIFICATION_URL.to_string())
+        if let Some(raw) = self.verification_url.as_deref() {
+            let raw = raw.trim();
+            if let Ok(u) = reqwest::Url::parse(raw)
+                && u.scheme() == "https"
+                && u.host_str() == Some("oauth.yandex.ru")
+                && u.port().is_none()
+                && u.username().is_empty()
+                && u.password().is_none()
+                && !raw.contains('\n')
+                && !raw.contains('\r')
+                && u.path().starts_with('/')
+            {
+                return raw.to_string();
+            }
+        }
+        DEVICE_VERIFICATION_URL.to_string()
     }
 }
 
@@ -90,6 +104,9 @@ impl DeviceCode {
 pub enum TokenPoll {
     /// Пользователь ещё не ввёл код/не подтвердил (`authorization_pending`).
     Pending,
+    /// Сервер просит опрашивать реже (RFC 8628 `slow_down`): интервал
+    /// увеличивается на 5 секунд и далее используется увеличенный.
+    SlowDown,
     Token(OAuthToken),
 }
 
@@ -191,11 +208,17 @@ impl OAuthClient {
                 serde_json::from_str(&body).map_err(|e| format!("разбор токена: {e}; {body}"))?;
             return Ok(TokenPoll::Token(tok));
         }
-        let err = Self::err_from(status.as_u16(), &body);
-        if err.contains("authorization_pending") {
-            Ok(TokenPoll::Pending)
-        } else {
-            Err(err)
+        #[derive(Deserialize)]
+        struct ErrCode {
+            error: Option<String>,
+        }
+        let code = serde_json::from_str::<ErrCode>(&body)
+            .ok()
+            .and_then(|e| e.error);
+        match code.as_deref() {
+            Some("authorization_pending") => Ok(TokenPoll::Pending),
+            Some("slow_down") => Ok(TokenPoll::SlowDown),
+            _ => Err(Self::err_from(status.as_u16(), &body)),
         }
     }
 }
@@ -271,7 +294,61 @@ mod tests {
         let second = oc.poll_token(&app, "dev123").await.unwrap();
         match second {
             TokenPoll::Token(t) => assert_eq!(t.access_token, "AQAAA_token"),
-            TokenPoll::Pending => panic!("ожидали токен"),
+            TokenPoll::Pending | TokenPoll::SlowDown => panic!("ожидали токен"),
+        }
+    }
+
+    #[tokio::test]
+    async fn poll_token_returns_slow_down() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": "slow_down",
+                "error_description": "слишком частые запросы"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let oc = OAuthClient::with_base(reqwest::Client::new(), server.uri());
+        let app = OAuthApp {
+            client_id: "cid".into(),
+            client_secret: None,
+        };
+        let r = oc.poll_token(&app, "dev123").await.unwrap();
+        assert!(matches!(r, TokenPoll::SlowDown));
+    }
+
+    #[test]
+    fn verify_url_accepts_only_yandex_https() {
+        let mk = |u: Option<&str>| DeviceCode {
+            device_code: "d".into(),
+            user_code: "u".into(),
+            verification_url: u.map(|s| s.to_string()),
+            interval: 5,
+            expires_in: None,
+        };
+        assert_eq!(
+            mk(Some("https://oauth.yandex.ru/device")).verify_url(),
+            "https://oauth.yandex.ru/device"
+        );
+        assert_eq!(
+            mk(Some("https://oauth.yandex.ru/device?x=1")).verify_url(),
+            "https://oauth.yandex.ru/device?x=1"
+        );
+        for bad in [
+            Some("http://oauth.yandex.ru/device"),
+            Some("https://evil.example/device"),
+            Some("https://oauth.yandex.ru.evil.example/device"),
+            Some("https://user@oauth.yandex.ru/device"),
+            Some("https://oauth.yandex.ru:8443/device"),
+            Some("javascript:alert(1)"),
+            None,
+        ] {
+            assert_eq!(mk(bad).verify_url(), DEVICE_VERIFICATION_URL, "bad={bad:?}");
         }
     }
 
