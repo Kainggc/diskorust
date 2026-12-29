@@ -157,9 +157,9 @@ enum Cmd {
         /// Звук при ошибке задачи: on или off.
         #[arg(long, value_parser = ["on", "off"])]
         notify_sound_error: Option<String>,
-        /// Общий лимит скорости, КБ/с (0 — без ограничения).
+        /// Общий лимит скорости, Мбит/с (0 — без ограничения).
         #[arg(long)]
-        speed_limit_kbps: Option<u32>,
+        speed_limit_mbps: Option<f64>,
         /// Свой WAV-файл для звука уведомлений (абсолютный путь).
         #[arg(long, value_name = "WAV")]
         notify_sound_file: Option<PathBuf>,
@@ -500,7 +500,7 @@ async fn main() -> Result<()> {
             notify_sound_file,
             clear_notify_sound_file,
             privacy_mode,
-            speed_limit_kbps,
+            speed_limit_mbps,
         } => {
             if default_dest.is_none()
                 && concurrency.is_none()
@@ -520,7 +520,7 @@ async fn main() -> Result<()> {
                 && notify_sound.is_none()
                 && notify_sound_complete.is_none()
                 && notify_sound_error.is_none()
-                && speed_limit_kbps.is_none()
+                && speed_limit_mbps.is_none()
                 && notify_sound_file.is_none()
                 && !clear_notify_sound_file
                 && privacy_mode.is_none()
@@ -636,17 +636,20 @@ async fn main() -> Result<()> {
                 );
                 println!(
                     "лимит скорости: {}",
-                    if s.settings.speed_limit_kbps == 0 {
-                        "без ограничения".to_string()
-                    } else {
-                        format!("{} КБ/с", s.settings.speed_limit_kbps)
-                    }
+                    yd_core::settings::speed_limit_label(s.settings.speed_limit_kbps)
                 );
                 match &s.settings.notify_sound_file {
                     Some(p) => println!("свой звук уведомлений: {}", p.display()),
                     None => println!("свой звук уведомлений: системный"),
                 }
             } else {
+                let speed_limit_kbps = match speed_limit_mbps {
+                    None => None,
+                    Some(v) if !v.is_finite() || v < 0.0 || v > 10_000.0 => {
+                        anyhow::bail!("лимит скорости: нужно число Мбит/с от 0 до 10 000")
+                    }
+                    Some(v) => Some((v * 1000.0).round() as u32),
+                };
                 let parse_fmt = |v: &Option<String>| -> Result<Option<ByteFormat>, String> {
                     match v.as_deref() {
                         None => Ok(None),

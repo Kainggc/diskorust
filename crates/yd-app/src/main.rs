@@ -316,11 +316,7 @@ impl Root {
         let conc_input = cx.new(|cx| InputState::new(window, cx).placeholder("от 1 до 128"));
         let speed_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("0 — без ограничения"));
-        let speed_initial = if speed_limit_setting == 0 {
-            "0".to_string()
-        } else {
-            speed_limit_setting.to_string()
-        };
+        let speed_initial = yd_core::settings::speed_limit_mbps(speed_limit_setting);
         speed_input.update(cx, |st, cx| st.set_value(speed_initial, window, cx));
         cx.subscribe_in(
             &speed_input,

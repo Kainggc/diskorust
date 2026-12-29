@@ -323,6 +323,24 @@ fn default_true() -> bool {
 
 pub const DEFAULT_CONCURRENCY: usize = 16;
 
+/// Показ лимита скорости в Мбит/с по значению в Кбит/с (0 — без ограничения).
+pub fn speed_limit_mbps(kbps: u32) -> String {
+    if kbps == 0 {
+        return "0".to_string();
+    }
+    let s = format!("{:.3}", kbps as f64 / 1000.0);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Подпись лимита скорости: «без ограничения» или «12.5 Мбит/с».
+pub fn speed_limit_label(kbps: u32) -> String {
+    if kbps == 0 {
+        "без ограничения".to_string()
+    } else {
+        format!("{} Мбит/с", speed_limit_mbps(kbps))
+    }
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {

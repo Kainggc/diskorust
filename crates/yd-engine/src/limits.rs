@@ -121,7 +121,7 @@ impl SpeedLimiter {
     pub(crate) fn new(kbps: u32) -> Self {
         Self {
             state: Mutex::new(SpeedState {
-                rate_bps: kbps as u64 * 1024,
+                rate_bps: kbps as u64 * 1000 / 8,
                 tokens: 0.0,
                 last: std::time::Instant::now(),
             }),
@@ -130,7 +130,7 @@ impl SpeedLimiter {
 
     pub(crate) fn set_kbps(&self, kbps: u32) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.rate_bps = kbps as u64 * 1024;
+        st.rate_bps = kbps as u64 * 1000 / 8;
         st.tokens = 0.0;
         st.last = std::time::Instant::now();
     }
@@ -228,17 +228,17 @@ mod tests {
     #[tokio::test]
     async fn speed_limiter_throttles_and_cancels() {
         let cancel = CancellationToken::new();
-        let limiter = SpeedLimiter::new(64); // 64 КБ/с
+        let limiter = SpeedLimiter::new(512); // 512 Кбит/с = 64 КБ/с
         let started = Instant::now();
         assert!(limiter.throttle(16 * 1024, &cancel).await);
         let elapsed = started.elapsed();
         assert!(
             elapsed >= std::time::Duration::from_millis(150),
-            "16 КБ при 64 КБ/с должны ждать ~250 мс, прошло {elapsed:?}"
+            "16 КБ при 512 Кбит/с должны ждать ~250 мс, прошло {elapsed:?}"
         );
         cancel.cancel();
         assert!(!limiter.throttle(1024, &cancel).await);
-        // 0 — без ограничения (даже отменённая проверка не важна: пропускает сразу)
+        // 0 — без ограничения (проверка не ждёт токенов)
         let limiter = SpeedLimiter::new(0);
         assert!(
             limiter

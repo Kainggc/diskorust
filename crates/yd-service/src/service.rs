@@ -372,9 +372,9 @@ impl AppService {
             cur.show_ip = v;
         }
         if let Some(v) = patch.speed_limit_kbps {
-            if v > 1_000_000 {
+            if v > 10_000_000 {
                 return Err(CoreError::InvalidInput(
-                    "лимит скорости должен быть не больше 1 000 000 КБ/с".into(),
+                    "лимит скорости должен быть не больше 10 000 Мбит/с".into(),
                 ));
             }
             cur.speed_limit_kbps = v;
@@ -1456,17 +1456,17 @@ mod tests {
         assert_eq!(svc.settings().speed_limit_kbps, 0);
         let resp = svc
             .update_settings(&SettingsPatch {
-                speed_limit_kbps: Some(2048),
+                speed_limit_kbps: Some(5500),
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(resp.settings.speed_limit_kbps, 2048);
+        assert_eq!(resp.settings.speed_limit_kbps, 5500);
         drop(svc);
         let svc2 = AppService::new(paths).unwrap();
-        assert_eq!(svc2.settings().speed_limit_kbps, 2048);
+        assert_eq!(svc2.settings().speed_limit_kbps, 5500);
         let err = svc2
             .update_settings(&SettingsPatch {
-                speed_limit_kbps: Some(2_000_000),
+                speed_limit_kbps: Some(20_000_000),
                 ..Default::default()
             })
             .unwrap_err();

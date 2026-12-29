@@ -535,20 +535,18 @@ impl Root {
 
     /// Применить общий лимит скорости из поля настроек (кнопка и Enter).
     pub(crate) fn apply_speed_limit(&mut self, cx: &mut Context<Self>) {
-        let raw = self.speed_input.read(cx).value().trim().to_string();
-        let n = match raw.parse::<u32>() {
-            Ok(n) => n,
-            Err(_) => {
-                self.push_log("Лимит скорости: впишите целое число КБ/с (0 — без ограничения).");
+        let raw = self.speed_input.read(cx).value().trim().replace(',', ".");
+        let mbps = match raw.parse::<f64>() {
+            Ok(v) if v.is_finite() && (0.0..=10_000.0).contains(&v) => v,
+            _ => {
+                self.push_log(
+                    "Лимит скорости: впишите число Мбит/с от 0 до 10 000 (0 — без ограничения).",
+                );
                 cx.notify();
                 return;
             }
         };
-        if n > 1_000_000 {
-            self.push_log("Лимит скорости: не больше 1 000 000 КБ/с.");
-            cx.notify();
-            return;
-        }
+        let n = (mbps * 1000.0).round() as u32;
         self.speed_limit_setting = n;
         let svc = self.svc.clone();
         let pending = self.pending_msg.clone();
@@ -558,8 +556,10 @@ impl Root {
                 ..Default::default()
             });
             let m = match res {
-                Ok(_) if n == 0 => "Лимит скорости: без ограничения.".to_string(),
-                Ok(_) => format!("Лимит скорости: {n} КБ/с (общий для всех передач)."),
+                Ok(_) => format!(
+                    "Лимит скорости: {} (общий для всех передач).",
+                    yd_core::settings::speed_limit_label(n)
+                ),
                 Err(e) => format!("Ошибка: {e}"),
             };
             pending.lock().unwrap().push(m);
@@ -877,7 +877,7 @@ impl Root {
                                 div()
                                     .text_xs()
                                     .text_color(pal.muted)
-                                    .child("Ограничение скорости"),
+                                    .child("Ограничение скорости, Мбит/с"),
                             )
                             .child(
                                 div()
@@ -909,14 +909,12 @@ impl Root {
                                         div()
                                             .text_xs()
                                             .text_color(pal.muted)
-                                            .child(if self.speed_limit_setting == 0 {
-                                                "сейчас: без ограничения".to_string()
-                                            } else {
-                                                format!(
-                                                    "сейчас: {} КБ/с",
+                                            .child(format!(
+                                                "сейчас: {}",
+                                                yd_core::settings::speed_limit_label(
                                                     self.speed_limit_setting
                                                 )
-                                            }),
+                                            )),
                                     ),
                             )
                             .child(
@@ -924,7 +922,7 @@ impl Root {
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .whitespace_normal()
-                                    .child("Общий лимит на скачивание и выгрузку, КБ/с (0 — без ограничения). Действует сразу на все передачи."),
+                                    .child("Общий лимит на скачивание и выгрузку, Мбит/с (0 — без ограничения, можно дробное: 2.5). Действует сразу на все передачи."),
                             ),
                     )
                     .child(
