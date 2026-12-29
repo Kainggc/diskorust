@@ -10,6 +10,7 @@
 |---|---|---|
 | `schema_version` | 1 | версия схемы настроек |
 | `concurrency` | 16 | одновременных передач файлов (общий лимит по всем задачам), 1..=128 |
+| `theme` | `light` | тема оформления (`light`/`dark`); выбор в «Настройках» → «Оформление» сохраняется в `state.db` и применяется при следующем запуске |
 | `verify_after_download` | true | проверять хэши при скачивании |
 | `keep_part_on_cancel` | true | оставлять `.part` после отмены |
 | `preserve_root_folder` | true | сохранять корневую папку ссылки |
@@ -28,7 +29,7 @@
 | `notify_sound_file` | None | свой WAV-файл уведомления (None — системный звук) |
 
   Проверка: `settings::tests::byte_format_gb_and_mb`, `explicit_default_dir_wins_over_user_downloads`, `service::tests::settings_persist_and_default_dir_applies`, `notify_sound_settings_validate_and_persist`.
-- **S-2. Изменение настроек.** `PATCH /api/v1/settings` → `AppService::update_settings`: валидирует и сохраняет в Store; при ошибке валидации ничего не меняется. Валидации: `concurrency` 1..=128; `default_dest_dir` не пустой; пустая строка в `oauth_client_id`/`oauth_client_secret` очищает поле. `concurrency` применяется движком сразу как общий лимит одновременных передач файлов для всех задач (активные передачи не прерываются; новые берут новый лимит). `overwrite_uploads` — значение по умолчанию для галочки «Перезаписывать существующие файлы» в окне выгрузки (разовая галочка в окне настройку не меняет). `notify_sound_file` — абсолютный путь без `..` к существующему файлу `.wav`; пустой путь очищает поле (системный звук); ошибка в файле звука не меняет остальные настройки из патча. Остальные настройки читаются при создании задачи/в GUI.
+- **S-2. Изменение настроек.** `PATCH /api/v1/settings` → `AppService::update_settings`: валидирует и сохраняет в Store; при ошибке валидации ничего не меняется. Валидации: `concurrency` 1..=128; `default_dest_dir` не пустой; пустая строка в `oauth_client_id`/`oauth_client_secret` очищает поле. `concurrency` применяется движком сразу как общий лимит одновременных передач файлов для всех задач (активные передачи не прерываются; новые берут новый лимит). `overwrite_uploads` — значение по умолчанию для галочки «Перезаписывать существующие файлы» в окне выгрузки (разовая галочка в окне настройку не меняет). `theme` — тема оформления (`light`/`dark`), сохраняется в `state.db`; GUI пишет её при переключении темы и применяет при старте, CLI — `settings --theme light|dark`. `notify_sound_file` — абсолютный путь без `..` к существующему файлу `.wav`; пустой путь очищает поле (системный звук); ошибка в файле звука не меняет остальные настройки из патча. Остальные настройки читаются при создании задачи/в GUI.
   Проверка: `settings_persist_and_default_dir_applies` (в т.ч. `engine().concurrency() == 4`), `notify_sound_settings_validate_and_persist`, `settings_api_does_not_leak_oauth_secret`.
 
 ## Версии схемы и база

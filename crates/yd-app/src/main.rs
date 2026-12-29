@@ -40,7 +40,9 @@ mod prelude {
     pub(crate) use std::sync::{Arc, Mutex};
     pub(crate) use std::time::{Duration, Instant};
     pub(crate) use yd_api::{ConnectionInfo, DiskInfo};
-    pub(crate) use yd_core::{AppPaths, ByteFormat, FileStatus, Task, TaskKind, TaskStatus};
+    pub(crate) use yd_core::{
+        AppPaths, ByteFormat, FileStatus, Task, TaskKind, TaskStatus, ThemePreference,
+    };
     pub(crate) use yd_service::{
         AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, DeviceState,
         PublicLink, SettingsPatch, TaskDetail, UpdateStatus,
@@ -1146,6 +1148,26 @@ impl Root {
         Theme::change(mode, Some(window), cx);
         // Theme::change сбрасывает цвета к встроенной теме — возвращаем палитру макета.
         override_palette(cx, mode.is_dark());
+        // Выбранная тема сохраняется в базе (state.db), чтобы пережить
+        // перезапуск и обновление программы.
+        let theme = if mode.is_dark() {
+            ThemePreference::Dark
+        } else {
+            ThemePreference::Light
+        };
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = svc.update_settings(&SettingsPatch {
+                theme: Some(theme),
+                ..Default::default()
+            }) {
+                pending
+                    .lock()
+                    .unwrap()
+                    .push(format!("Ошибка: не удалось сохранить тему: {e}"));
+            }
+        });
         cx.notify();
     }
 
@@ -1365,11 +1387,12 @@ fn main() {
         }
     });
 
+    let initial_theme = svc.settings().theme;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            apply_theme(cx, false);
+            apply_theme(cx, initial_theme.is_dark());
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Yadirust".into()),

@@ -327,6 +327,9 @@ impl AppService {
         if let Some(v) = patch.files_format {
             cur.files_format = v;
         }
+        if let Some(v) = patch.theme {
+            cur.theme = v;
+        }
         if let Some(v) = patch.log_open {
             cur.log_open = v;
         }
@@ -1326,18 +1329,21 @@ mod tests {
                 concurrency: Some(4),
                 default_dest_dir: Some(custom.clone()),
                 overwrite_uploads: Some(true),
+                theme: Some(yd_core::ThemePreference::Dark),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(resp.settings.concurrency, 4);
         assert_eq!(resp.default_dest_dir, custom);
         assert!(resp.settings.overwrite_uploads);
+        assert_eq!(resp.settings.theme, yd_core::ThemePreference::Dark);
         assert_eq!(svc.engine().concurrency(), 4);
 
         drop(svc);
         let svc2 = AppService::new(paths).unwrap();
         assert_eq!(svc2.settings().concurrency, 4);
         assert!(svc2.settings().overwrite_uploads);
+        assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Dark);
         assert_eq!(svc2.settings().default_download_dir(), custom);
         assert_eq!(svc2.settings_response().default_dest_dir, custom);
 

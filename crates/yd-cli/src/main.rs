@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use yd_core::ByteFormat;
-use yd_core::{AppPaths, TaskStatus};
+use yd_core::{AppPaths, TaskStatus, ThemePreference};
 use yd_service::{
     ControlClient, CreateDownloadRequest, CreateUploadRequest, DEFAULT_TASK_FILES_LIMIT,
     SettingsPatch,
@@ -103,6 +103,9 @@ enum Cmd {
         /// Единицы размеров файлов: gb или mb.
         #[arg(long, value_parser = ["gb", "mb"])]
         files_format: Option<String>,
+        /// Тема оформления: light или dark.
+        #[arg(long, value_parser = ["light", "dark"])]
+        theme: Option<String>,
         /// Перезаписывать существующие файлы при выгрузке по умолчанию: on или off.
         #[arg(long, value_parser = ["on", "off"])]
         overwrite_uploads: Option<String>,
@@ -431,6 +434,7 @@ async fn main() -> Result<()> {
             concurrency,
             total_format,
             files_format,
+            theme,
             overwrite_uploads,
             oauth_client_id,
             oauth_client_secret_stdin,
@@ -449,6 +453,7 @@ async fn main() -> Result<()> {
                 && concurrency.is_none()
                 && total_format.is_none()
                 && files_format.is_none()
+                && theme.is_none()
                 && overwrite_uploads.is_none()
                 && oauth_client_id.is_none()
                 && !oauth_client_secret_stdin
@@ -506,6 +511,7 @@ async fn main() -> Result<()> {
                     "единицы размеров файлов: {}",
                     s.settings.files_format.label()
                 );
+                println!("тема оформления: {}", s.settings.theme.label());
                 println!(
                     "OAuth ClientID для входа по коду: {}",
                     if s.settings.oauth_client_id.is_some() {
@@ -581,6 +587,12 @@ async fn main() -> Result<()> {
                 };
                 let total_format = parse_fmt(&total_format).map_err(|e| anyhow::anyhow!(e))?;
                 let files_format = parse_fmt(&files_format).map_err(|e| anyhow::anyhow!(e))?;
+                let theme = match theme.as_deref() {
+                    None => None,
+                    Some("light") => Some(ThemePreference::Light),
+                    Some("dark") => Some(ThemePreference::Dark),
+                    Some(other) => anyhow::bail!("тема {other}: нужно light или dark"),
+                };
                 if oauth_client_secret_stdin && clear_oauth_client_secret {
                     anyhow::bail!(
                         "--oauth-client-secret-stdin и --clear-oauth-client-secret нельзя вместе"
@@ -623,6 +635,7 @@ async fn main() -> Result<()> {
                         concurrency,
                         total_format,
                         files_format,
+                        theme,
                         overwrite_uploads: overwrite_uploads.as_deref().map(|v| v == "on"),
                         oauth_client_id,
                         oauth_client_secret,

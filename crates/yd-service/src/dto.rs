@@ -6,7 +6,7 @@ pub const DEFAULT_TASK_FILES_LIMIT: u32 = 100;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use yd_api::netcheck::ConnectionInfo;
-use yd_core::{AppSettings, ByteFormat, Task, TaskId};
+use yd_core::{AppSettings, ByteFormat, Task, TaskId, ThemePreference};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CreateDownloadRequest {
@@ -98,6 +98,9 @@ pub struct SettingsPatch {
     pub total_format: Option<ByteFormat>,
     #[serde(default)]
     pub files_format: Option<ByteFormat>,
+    /// Тема оформления: `light` или `dark`.
+    #[serde(default)]
+    pub theme: Option<ThemePreference>,
     #[serde(default)]
     pub log_open: Option<bool>,
     /// ClientID приложения Яндекс OAuth (device flow); пустая строка — очистить.

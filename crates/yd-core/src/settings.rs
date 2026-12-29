@@ -121,6 +121,29 @@ impl AppPaths {
     }
 }
 
+/// Тема оформления интерфейса. Хранится в настройках (`state.db`), чтобы
+/// выбранная тема переживала перезапуск и обновление программы.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    #[default]
+    Light,
+    Dark,
+}
+
+impl ThemePreference {
+    pub fn is_dark(self) -> bool {
+        matches!(self, Self::Dark)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Light => "светлая",
+            Self::Dark => "тёмная",
+        }
+    }
+}
+
 /// Формат показа размеров: гигабайты или мегабайты (выбор в «Настройках»).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -187,6 +210,9 @@ pub struct AppSettings {
     pub schema_version: u32,
     /// Одновременных загрузок файлов по умолчанию.
     pub concurrency: usize,
+    /// Тема оформления (по умолчанию светлая; выбор сохраняется в базе).
+    #[serde(default)]
+    pub theme: ThemePreference,
     /// Проверять хэши после скачивания.
     pub verify_after_download: bool,
     /// Оставлять `.part` после отмены задачи.
@@ -262,6 +288,7 @@ impl Default for AppSettings {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
             concurrency: DEFAULT_CONCURRENCY,
+            theme: ThemePreference::Light,
             verify_after_download: true,
             keep_part_on_cancel: true,
             preserve_root_folder: true,

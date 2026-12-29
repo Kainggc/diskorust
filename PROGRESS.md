@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 29.12.2026 — Тема оформления сохраняется в базе (сессия 8, доп. 119)
+- `yd-core`: `ThemePreference { Light (по умолчанию), Dark }`, `AppSettings.theme` (`serde(default)` — старые `state.db` читаются как светлая тема; схема не менялась); `yd-service`: `SettingsPatch.theme`, `update_settings` сохраняет в Store; `yd-cli`: `settings --theme light|dark`, строка «тема оформления» в выводе без флагов. GUI: `Root::set_theme` после `Theme::change` пишет `theme` в `update_settings` (ошибка → `pending_msg`), при старте `initial_theme = svc.settings().theme` → `apply_theme(cx, initial_theme.is_dark())` (раньше всегда light). Тест `settings_persist_and_default_dir_applies` дополнен перезапуском с тёмной темой. Спеки: S-1, S-2, UI-7. Версия не поднималась.
+
 ## 29.12.2026 — «Настройки» разбиты на вкладки: Основные, Оформление, Аккаунт, MCP (сессия 8, доп. 118)
 - `SettingsTab` расширен: `General`, `Appearance`, `Account`, `Mcp`; общий ряд вкладок `render_settings_tabs` (активная — `.primary()`). «Оформление» — `render_settings_appearance` (тема, единицы общего счётчика и размеров файлов); «Аккаунт» — `render_settings_account` (карточка аккаунта: вход по коду, токен вручную, выход/удаление токена, инструкции); «Основные» — одновременные загрузки, целостность, приватность, папка загрузок, выгрузка, обновления, уведомления; «MCP» — без изменений. Спека `ui.md` UI-7. Версия не поднималась.
 
