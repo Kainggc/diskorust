@@ -459,6 +459,18 @@ impl Root {
         cx.notify();
     }
 
+    /// Начать перетаскивание окна «Настройки» за заголовок.
+    pub(crate) fn start_settings_drag(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.settings_drag = Some((
+            f32::from(ev.position.x),
+            f32::from(ev.position.y),
+            self.settings_offset_x,
+            self.settings_offset_y,
+        ));
+        self.settings_dragged = false;
+        cx.notify();
+    }
+
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = false;
         cx.notify();
@@ -606,12 +618,41 @@ impl Root {
             .h_full()
             .bg(hsla(0., 0., 0., 0.45))
             .flex()
-            .items_center()
+            .items_start()
             .justify_center()
-            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.close_settings(cx)))
+            .on_mouse_move(cx.listener(
+                |this, ev: &MouseMoveEvent, window, cx| {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        if let Some((sx, sy, bx, by)) = this.settings_drag {
+                            let dx = f32::from(ev.position.x) - sx;
+                            let dy = f32::from(ev.position.y) - sy;
+                            if dx.abs() + dy.abs() > 2.0 {
+                                this.settings_dragged = true;
+                            }
+                            let vp = window.viewport_size();
+                            let max_x = ((f32::from(vp.width) - 560.0) / 2.0 - 8.0).max(0.0);
+                            let max_y = (f32::from(vp.height) - 160.0).max(48.0);
+                            this.settings_offset_x = (bx + dx).clamp(-max_x, max_x);
+                            this.settings_offset_y = (by + dy).clamp(8.0, max_y);
+                            cx.notify();
+                        }
+                    } else if this.settings_drag.is_some() {
+                        this.settings_drag = None;
+                    }
+                },
+            ))
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                if this.settings_dragged {
+                    this.settings_dragged = false;
+                } else {
+                    this.close_settings(cx);
+                }
+            }))
             .child(
                 div()
                     .id("settings-panel")
+                    .mt(px(self.settings_offset_y))
+                    .ml(px(self.settings_offset_x))
                     .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
                     .w(px(560.))
                     .max_w(relative(0.9))
@@ -629,8 +670,25 @@ impl Root {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .child(div().text_lg().font_weight(FontWeight::BOLD).child("Настройки"))
-                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, ev: &MouseDownEvent, _w, cx| {
+                                            this.start_settings_drag(ev, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("Настройки"),
+                                    ),
+                            )
                             .child(
                                 Button::new("settings-close")
                                     .ghost()
@@ -1099,12 +1157,41 @@ impl Root {
             .h_full()
             .bg(hsla(0., 0., 0., 0.45))
             .flex()
-            .items_center()
+            .items_start()
             .justify_center()
-            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.close_settings(cx)))
+            .on_mouse_move(cx.listener(
+                |this, ev: &MouseMoveEvent, window, cx| {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        if let Some((sx, sy, bx, by)) = this.settings_drag {
+                            let dx = f32::from(ev.position.x) - sx;
+                            let dy = f32::from(ev.position.y) - sy;
+                            if dx.abs() + dy.abs() > 2.0 {
+                                this.settings_dragged = true;
+                            }
+                            let vp = window.viewport_size();
+                            let max_x = ((f32::from(vp.width) - 560.0) / 2.0 - 8.0).max(0.0);
+                            let max_y = (f32::from(vp.height) - 160.0).max(48.0);
+                            this.settings_offset_x = (bx + dx).clamp(-max_x, max_x);
+                            this.settings_offset_y = (by + dy).clamp(8.0, max_y);
+                            cx.notify();
+                        }
+                    } else if this.settings_drag.is_some() {
+                        this.settings_drag = None;
+                    }
+                },
+            ))
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                if this.settings_dragged {
+                    this.settings_dragged = false;
+                } else {
+                    this.close_settings(cx);
+                }
+            }))
             .child(
                 div()
                     .id("settings-panel")
+                    .mt(px(self.settings_offset_y))
+                    .ml(px(self.settings_offset_x))
                     .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
                     .w(px(560.))
                     .max_w(relative(0.9))
@@ -1122,8 +1209,25 @@ impl Root {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .child(div().text_lg().font_weight(FontWeight::BOLD).child("Настройки"))
-                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, ev: &MouseDownEvent, _w, cx| {
+                                            this.start_settings_drag(ev, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("Настройки"),
+                                    ),
+                            )
                             .child(
                                 Button::new("settings-close")
                                     .ghost()
@@ -1350,12 +1454,39 @@ impl Root {
             .h_full()
             .bg(hsla(0., 0., 0., 0.45))
             .flex()
-            .items_center()
+            .items_start()
             .justify_center()
-            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.close_settings(cx)))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    if let Some((sx, sy, bx, by)) = this.settings_drag {
+                        let dx = f32::from(ev.position.x) - sx;
+                        let dy = f32::from(ev.position.y) - sy;
+                        if dx.abs() + dy.abs() > 2.0 {
+                            this.settings_dragged = true;
+                        }
+                        let vp = window.viewport_size();
+                        let max_x = ((f32::from(vp.width) - 560.0) / 2.0 - 8.0).max(0.0);
+                        let max_y = (f32::from(vp.height) - 160.0).max(48.0);
+                        this.settings_offset_x = (bx + dx).clamp(-max_x, max_x);
+                        this.settings_offset_y = (by + dy).clamp(8.0, max_y);
+                        cx.notify();
+                    }
+                } else if this.settings_drag.is_some() {
+                    this.settings_drag = None;
+                }
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                if this.settings_dragged {
+                    this.settings_dragged = false;
+                } else {
+                    this.close_settings(cx);
+                }
+            }))
             .child(
                 div()
                     .id("settings-panel")
+                    .mt(px(self.settings_offset_y))
+                    .ml(px(self.settings_offset_x))
                     .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
                     .w(px(560.))
                     .max_w(relative(0.9))
@@ -1375,11 +1506,23 @@ impl Root {
                             .items_center()
                             .child(
                                 div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Настройки"),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, ev: &MouseDownEvent, _w, cx| {
+                                            this.start_settings_drag(ev, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("Настройки"),
+                                    ),
                             )
-                            .child(div().flex_1())
                             .child(
                                 Button::new("settings-close")
                                     .ghost()
@@ -1392,133 +1535,144 @@ impl Root {
                     .child(self.render_settings_tabs(SettingsTab::Appearance, cx))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(pal.muted)
-                            .child("Тема оформления"),
-                    )
-                    .child(
-                        div()
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(Button::new("theme-light").label("Светлая").on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
-                                    this.set_theme(ThemeMode::Light, window, cx)
-                                }),
-                            ))
+                            .flex_col()
+                            .gap_1()
                             .child(
-                                Button::new("theme-dark")
-                                    .label("Тёмная")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                        this.set_theme(ThemeMode::Dark, window, cx)
-                                    })),
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Тема оформления"),
                             )
-                            .child(div().text_xs().text_color(pal.muted).child(format!(
-                                "сейчас: {}",
-                                if dark {
-                                    "тёмная"
-                                } else {
-                                    "светлая"
-                                }
-                            ))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(pal.muted)
-                            .child("Единицы общего счётчика (скачано / осталось / объём)"),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child({
+                                        let b = Button::new("theme-light").label("Светлая");
+                                        let b = if !dark { b.primary() } else { b };
+                                        b.on_click(cx.listener(
+                                            |this, _: &ClickEvent, window, cx| {
+                                                this.set_theme(ThemeMode::Light, window, cx)
+                                            },
+                                        ))
+                                    })
+                                    .child({
+                                        let b = Button::new("theme-dark").label("Тёмная");
+                                        let b = if dark { b.primary() } else { b };
+                                        b.on_click(cx.listener(
+                                            |this, _: &ClickEvent, window, cx| {
+                                                this.set_theme(ThemeMode::Dark, window, cx)
+                                            },
+                                        ))
+                                    })
+                                    .child(div().text_xs().text_color(pal.muted).child(format!(
+                                        "сейчас: {}",
+                                        if dark {
+                                            "тёмная"
+                                        } else {
+                                            "светлая"
+                                        }
+                                    ))),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child({
-                                let b = Button::new("total-gb").label("ГБ");
-                                let b = if self.total_fmt == ByteFormat::Gb {
-                                    b.primary()
-                                } else {
-                                    b
-                                };
-                                b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                    this.on_set_total_format(ByteFormat::Gb, cx)
-                                }))
-                            })
-                            .child({
-                                let b = Button::new("total-mb").label("МБ");
-                                let b = if self.total_fmt == ByteFormat::Mb {
-                                    b.primary()
-                                } else {
-                                    b
-                                };
-                                b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                    this.on_set_total_format(ByteFormat::Mb, cx)
-                                }))
-                            })
+                            .flex_col()
+                            .gap_1()
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(pal.muted)
-                                    .child(format!("сейчас: {}", self.total_fmt.label())),
+                                    .child("Единицы общего счётчика (скачано / осталось / объём)"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child({
+                                        let b = Button::new("total-gb").label("ГБ");
+                                        let b = if self.total_fmt == ByteFormat::Gb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_total_format(ByteFormat::Gb, cx)
+                                        }))
+                                    })
+                                    .child({
+                                        let b = Button::new("total-mb").label("МБ");
+                                        let b = if self.total_fmt == ByteFormat::Mb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_total_format(ByteFormat::Mb, cx)
+                                        }))
+                                    })
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(format!("сейчас: {}", self.total_fmt.label())),
+                                    ),
                             ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(pal.muted)
-                            .child("Единицы размеров файлов в списке"),
                     )
                     .child(
                         div()
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child({
-                                let b = Button::new("files-gb").label("ГБ");
-                                let b = if self.files_fmt == ByteFormat::Gb {
-                                    b.primary()
-                                } else {
-                                    b
-                                };
-                                b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                    this.on_set_files_format(ByteFormat::Gb, cx)
-                                }))
-                            })
-                            .child({
-                                let b = Button::new("files-mb").label("МБ");
-                                let b = if self.files_fmt == ByteFormat::Mb {
-                                    b.primary()
-                                } else {
-                                    b
-                                };
-                                b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                    this.on_set_files_format(ByteFormat::Mb, cx)
-                                }))
-                            })
+                            .flex_col()
+                            .gap_1()
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(pal.muted)
-                                    .child(format!("сейчас: {}", self.files_fmt.label())),
+                                    .child("Единицы размеров файлов в списке"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child({
+                                        let b = Button::new("files-gb").label("ГБ");
+                                        let b = if self.files_fmt == ByteFormat::Gb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_files_format(ByteFormat::Gb, cx)
+                                        }))
+                                    })
+                                    .child({
+                                        let b = Button::new("files-mb").label("МБ");
+                                        let b = if self.files_fmt == ByteFormat::Mb {
+                                            b.primary()
+                                        } else {
+                                            b
+                                        };
+                                        b.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                            this.on_set_files_format(ByteFormat::Mb, cx)
+                                        }))
+                                    })
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(format!("сейчас: {}", self.files_fmt.label())),
+                                    ),
                             ),
                     ),
             )
-            .child(div().flex().flex_col().gap_1())
             .into_any_element()
     }
 
@@ -1886,12 +2040,39 @@ impl Root {
             .h_full()
             .bg(hsla(0., 0., 0., 0.45))
             .flex()
-            .items_center()
+            .items_start()
             .justify_center()
-            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.close_settings(cx)))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    if let Some((sx, sy, bx, by)) = this.settings_drag {
+                        let dx = f32::from(ev.position.x) - sx;
+                        let dy = f32::from(ev.position.y) - sy;
+                        if dx.abs() + dy.abs() > 2.0 {
+                            this.settings_dragged = true;
+                        }
+                        let vp = window.viewport_size();
+                        let max_x = ((f32::from(vp.width) - 560.0) / 2.0 - 8.0).max(0.0);
+                        let max_y = (f32::from(vp.height) - 160.0).max(48.0);
+                        this.settings_offset_x = (bx + dx).clamp(-max_x, max_x);
+                        this.settings_offset_y = (by + dy).clamp(8.0, max_y);
+                        cx.notify();
+                    }
+                } else if this.settings_drag.is_some() {
+                    this.settings_drag = None;
+                }
+            }))
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                if this.settings_dragged {
+                    this.settings_dragged = false;
+                } else {
+                    this.close_settings(cx);
+                }
+            }))
             .child(
                 div()
                     .id("settings-panel")
+                    .mt(px(self.settings_offset_y))
+                    .ml(px(self.settings_offset_x))
                     .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
                     .w(px(560.))
                     .max_w(relative(0.9))
@@ -1911,11 +2092,23 @@ impl Root {
                             .items_center()
                             .child(
                                 div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Настройки"),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, ev: &MouseDownEvent, _w, cx| {
+                                            this.start_settings_drag(ev, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_lg()
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("Настройки"),
+                                    ),
                             )
-                            .child(div().flex_1())
                             .child(
                                 Button::new("settings-close")
                                     .ghost()

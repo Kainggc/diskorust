@@ -118,6 +118,14 @@ struct Root {
     settings_open: bool,
     /// Активная вкладка «Настроек».
     settings_tab: SettingsTab,
+    /// Окно «Настройки»: смещение от центра по X и отступ сверху по Y.
+    /// Сохраняется между вкладками/открытиями — верх не прыгает.
+    settings_offset_x: f32,
+    settings_offset_y: f32,
+    /// Начало перетаскивания окна «Настройки»: (мышь X, мышь Y, offset X, offset Y).
+    settings_drag: Option<(f32, f32, f32, f32)>,
+    /// Было ли движение при перетаскивании (чтобы клик после drag не закрыл окно).
+    settings_dragged: bool,
     /// Поле «Папка по умолчанию» в «Настройках».
     settings_dir_input: Entity<InputState>,
     /// Поле «Одновременных загрузок» в настройках.
@@ -361,6 +369,10 @@ impl Root {
             show_ip: Rc::new(Cell::new(false)),
             settings_open: false,
             settings_tab: SettingsTab::General,
+            settings_offset_x: 0.0,
+            settings_offset_y: 48.0,
+            settings_drag: None,
+            settings_dragged: false,
             settings_dir_input,
             conc_input,
             auto_min_input,
