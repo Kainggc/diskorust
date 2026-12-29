@@ -185,7 +185,6 @@ impl Root {
 
             let mut row = div()
                 .id(SharedString::from(format!("task-row-{i}")))
-                .relative()
                 .cursor_pointer()
                 .p_2()
                 .rounded(px(9.))
@@ -279,24 +278,9 @@ impl Root {
             }
 
             row = if selected {
-                let styled = row
-                    .bg(pal.selected_bg)
+                row.bg(pal.selected_bg)
                     .border_1()
-                    .border_color(pal.selected_border);
-                if let Some(stripe) = pal.selected_stripe {
-                    styled.child(
-                        div()
-                            .absolute()
-                            .left(px(0.))
-                            .top(px(0.))
-                            .bottom(px(0.))
-                            .w(px(3.))
-                            .rounded(px(1.5))
-                            .bg(stripe),
-                    )
-                } else {
-                    styled
-                }
+                    .border_color(pal.selected_border)
             } else {
                 row.bg(pal.panel)
             };

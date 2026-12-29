@@ -79,8 +79,6 @@ pub(crate) struct Pal {
     /// Выбранная карточка задачи в левой панели.
     pub(crate) selected_bg: Hsla,
     pub(crate) selected_border: Hsla,
-    /// Левая полоса выбранной карточки (в «неоне» — розовая); `None` — без полосы.
-    pub(crate) selected_stripe: Option<Hsla>,
     /// Плашка автопроверки в списке задач (рядом с названием).
     pub(crate) mark_bg: Hsla,
     pub(crate) mark_fg: Hsla,
@@ -128,7 +126,6 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             danger_fg: hx(0xff8a80),
             selected_bg: hx(0x141518),
             selected_border: hx(0x26282e),
-            selected_stripe: None,
             mark_bg: hx(0xffdb4d).opacity(0.14),
             mark_fg: hx(0xffdb4d),
             download_badge_bg: hx(0x37b26c).opacity(0.16),
@@ -166,7 +163,6 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             danger_fg: hx(0xFF8A93),
             selected_bg: hx(0x123038),
             selected_border: hx(0x18C1CD),
-            selected_stripe: Some(hx(0xFF47A9)),
             mark_bg: hx(0xFF47A9).opacity(0.16),
             mark_fg: hx(0xFF7FC1),
             download_badge_bg: hx(0x18C1CD),
@@ -204,7 +200,6 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             danger_fg: hx(0xC92B39),
             selected_bg: hx(0xE8F8F6),
             selected_border: hx(0x1B9AAA),
-            selected_stripe: None,
             mark_bg: hx(0x117A87).opacity(0.14),
             mark_fg: hx(0x117A87),
             download_badge_bg: hx(0x1B9AAA),
@@ -242,7 +237,6 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             danger_fg: hx(0xb93a30),
             selected_bg: hx(0xffffff),
             selected_border: hx(0xe1e5ec),
-            selected_stripe: None,
             mark_bg: hx(0x5b5ce6).opacity(0.14),
             mark_fg: hx(0x5b5ce6),
             download_badge_bg: hx(0x1a9b54).opacity(0.16),
@@ -399,7 +393,6 @@ mod tests {
         assert_eq!(dark.accent, hx(0xffdb4d));
         assert!(dark.window == hx(0x141518));
         assert!(!dark.tray_badge_icons);
-        assert!(dark.selected_stripe.is_none());
     }
 
     #[test]
@@ -416,7 +409,6 @@ mod tests {
         assert_eq!(neon.err, hx(0xFF5D6C));
         assert_eq!(neon.selected_bg, hx(0x123038));
         assert_eq!(neon.selected_border, hx(0x18C1CD));
-        assert_eq!(neon.selected_stripe, Some(hx(0xFF47A9)));
         assert_eq!(neon.download_badge_bg, hx(0x18C1CD));
         assert_eq!(neon.download_badge_fg, hx(0x04191C));
         assert_eq!(neon.upload_badge_bg, hx(0xFF47A9));

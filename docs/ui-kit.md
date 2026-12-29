@@ -39,7 +39,6 @@ gpui-component 1.1): палитра, токены темы, готовые пр�
 | `button_bg/hover/active` | `#ffffff` / `#f1f3f8` / `#e8ebf2` | `#FFFFFF` / `#EEF4F7` / `#E2ECF2` | `#262b34` / `#2f3542` / `#3a4150` | `#232832` / `#2B323F` / `#323B49` | обычная кнопка |
 | `danger_bg/hover/active`, `danger_fg` | `#fdeceb` / `#fbe0de` / `#f8d3d0`, `#b93a30` | `#FDEBEC` / `#FBDDE0` / `#F7CDD1`, `#C92B39` | `#3a2224` / `#472a2d` / `#543135`, `#ff8a80` | `#3A2328` / `#482A31` / `#563239`, `#FF8A93` | кнопка `.danger()` |
 | `selected_bg` / `selected_border` | `detail` / `border` | `#E8F8F6` / `#1B9AAA` | `detail` / `border` | `#123038` / `#18C1CD` | выбранная карточка задачи |
-| `selected_stripe` | `None` | `None` | `None` | `Some(#FF47A9)` | левая полоса выбранной карточки (в «неоне» розовая, 3 px) |
 | `mark_bg` / `mark_fg` | `accent_text` 14% / `accent_text` | `#117A87` 14% / `#117A87` | `accent_text` 14% / `accent_text` | `#FF47A9` 16% / `#FF7FC1` | плашка автопроверки у названия задачи (`Nм`) |
 | `download_badge_bg/fg` | `ok` 16% / `ok` | `#1B9AAA` / `#FFFFFF` | `ok` 16% / `ok` | `#18C1CD` / `#04191C` | бейдж скачивания (22×22) |
 | `upload_badge_bg/fg` | `accent` 14% / `accent` | `#3FD5C0` / `#1E2024` | `accent` 14% / `accent` | `#FF47A9` / `#230817` | бейдж выгрузки (22×22) |
