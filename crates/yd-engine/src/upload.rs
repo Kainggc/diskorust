@@ -695,7 +695,7 @@ async fn upload_one(
                     offset = 0;
                     empty_sent = false;
                     chunk_failures = 0;
-                    if sleep_cancel(rt, backoff(cfg, link_restarts)).await {
+                    if sleep_cancel(rt, failure_delay(&e, cfg, link_restarts)).await {
                         return UploadOutcome::Stopped;
                     }
                     continue 'upload;

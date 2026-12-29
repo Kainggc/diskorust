@@ -648,6 +648,12 @@ pub(crate) fn backoff(cfg: &EngineConfig, attempt: u32) -> Duration {
         .min(cfg.retry_max_delay)
 }
 
+/// `Retry-After` ответа с ограничением сверху: даже если сервер просит
+/// «жди сутки», ждём не дольше `MAX_RETRY_AFTER_SECS`.
+fn capped_retry_after(secs: u64) -> Duration {
+    Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS))
+}
+
 fn retry_after(resp: &reqwest::Response) -> Option<Duration> {
     resp.headers()
         .get(reqwest::header::RETRY_AFTER)?
@@ -656,7 +662,7 @@ fn retry_after(resp: &reqwest::Response) -> Option<Duration> {
         .trim()
         .parse::<u64>()
         .ok()
-        .map(Duration::from_secs)
+        .map(capped_retry_after)
 }
 
 /// Сон с отменой: `true` — отменили (пауза/отмена задачи).
@@ -1110,6 +1116,19 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_is_capped_for_huge_server_values() {
+        assert_eq!(capped_retry_after(15), Duration::from_secs(15));
+        assert_eq!(
+            capped_retry_after(86_400),
+            Duration::from_secs(MAX_RETRY_AFTER_SECS)
+        );
+        assert_eq!(
+            capped_retry_after(u64::MAX),
+            Duration::from_secs(MAX_RETRY_AFTER_SECS)
+        );
+    }
 
     #[test]
     fn sanitize_strips_windows_illegal_chars() {
