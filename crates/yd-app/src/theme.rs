@@ -186,8 +186,10 @@ pub(crate) fn palette(theme: ThemePreference) -> Pal {
             accent_text: hx(0x117A87),
             ok: hx(0x137985),
             err: hx(0xE63946),
-            warn: hx(0xB7791F),
-            paused: None,
+            // Вариант A макета: вместо грязно-жёлтого #B7791F — сигнальный
+            // красный из палитры «Холодной мяты» (пауза задачи и файла).
+            warn: hx(0xE63946),
+            paused: Some(hx(0xE63946)),
             run: hx(0x1B9AAA),
             field_bg_light: hx(0xFFFFFF),
             field_border: hx(0xBCCBD5),
@@ -422,20 +424,32 @@ mod tests {
 
         for old in [
             palette(ThemePreference::Light),
-            palette(ThemePreference::Mint),
             palette(ThemePreference::Dark),
         ] {
             assert!(old.paused.is_none());
             assert_eq!(
                 task_status_color(TaskStatus::Paused, old),
                 old.warn,
-                "старые темы не меняют цвет паузы задачи"
+                "светлая/тёмная не меняют цвет паузы задачи"
             );
             assert_eq!(
                 file_status_color(FileStatus::Paused, old),
                 old.muted,
-                "старые темы не меняют цвет паузы файла"
+                "светлая/тёмная не меняют цвет паузы файла"
             );
         }
+    }
+
+    #[test]
+    fn mint_paused_uses_signal_red_instead_of_yellow() {
+        let mint = palette(ThemePreference::Mint);
+        assert_eq!(mint.warn, hx(0xE63946));
+        assert_eq!(mint.paused, Some(hx(0xE63946)));
+        assert_eq!(task_status_color(TaskStatus::Paused, mint), hx(0xE63946));
+        assert_eq!(file_status_color(FileStatus::Paused, mint), hx(0xE63946));
+        // Завершённые и активные остаются бирюзовыми.
+        assert_eq!(task_status_color(TaskStatus::Completed, mint), mint.ok);
+        assert_eq!(task_status_color(TaskStatus::Running, mint), mint.run);
+        assert_eq!(file_status_color(FileStatus::Done, mint), mint.ok);
     }
 }

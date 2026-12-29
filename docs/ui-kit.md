@@ -31,9 +31,9 @@ gpui-component 1.1): палитра, токены темы, готовые пр�
 | `accent_text` | `= accent` | `#117A87` | `= accent` | `#5CDDE7` | ссылки, статусы/иконки на тёмном/светлом фоне (в «мяте» глубже, в «неоне» светлее для контраста) |
 | `ok` | `#1a9b54` | `#137985` | `#37b26c` | `#18C1CD` | «готово», проверка хэша |
 | `err` | `#d6453a` | `#E63946` | `#e5484d` | `#FF5D6C` | ошибки, журнал |
-| `warn` | `#c79a2b` | `#B7791F` | `#e0b23c` | `#E0B23C` | пауза, предупреждения |
+| `warn` | `#c79a2b` | `#E63946` | `#e0b23c` | `#E0B23C` | пауза, предупреждения; в «мяте» — сигнальный красный (вариант A, жёлтый `#B7791F` убран) |
 | `run` | `#5b5ce6` | `#1B9AAA` | `#ffdb4d` | `#18C1CD` | активные статусы, прогресс, «качается» |
-| `paused` | `None` (→ `warn`/`muted`) | `None` | `None` | `Some(#FF47A9)` | цвет паузы незавершённых задач/файлов: полоска и статус; в «неоне» — яркий розовый, в остальных темах историческое поведение |
+| `paused` | `None` (→ `warn`/`muted`) | `Some(#E63946)` | `None` | `Some(#FF47A9)` | цвет паузы незавершённых задач/файлов: полоска и статус; в «мяте» — сигнальный красный, в «неоне» — яркий розовый, в светлой/тёмной — историческое поведение |
 | `field_bg_light` | `#ffffff` | `#FFFFFF` | `#141518` | `#101216` | `colors.background` gpui-component (в светлых = фон полей) |
 | `field_border` | `#c3c9d6` | `#BCCBD5` | `#3a4150` | `#323946` | `colors.input` — рамка полей и Default-кнопок |
 | `button_bg/hover/active` | `#ffffff` / `#f1f3f8` / `#e8ebf2` | `#FFFFFF` / `#EEF4F7` / `#E2ECF2` | `#262b34` / `#2f3542` / `#3a4150` | `#232832` / `#2B323F` / `#323B49` | обычная кнопка |
@@ -169,7 +169,7 @@ Button::new("id").label("ГБ").primary()                 // активный п
 
 ### Полоса прогресса
 - Задача/файл в списке: `Progress::new(id).value(pct).color(task_status_color(status, pal))`
-  (`task_status_color`: Completed→ok, Failed→err, Paused/Canceled→warn, иначе run).
+  (`task_status_color`: Completed→ok, Failed→err, Paused/Canceled→`paused`/warn, иначе run).
 - Инлайн-полоса в строке таблицы файлов (без компонента):
   `div().w(px(100.)).h(px(4.)).rounded(px(2.)).bg(pal.border).overflow_hidden()` + ребёнок
   `div().h_full().w(relative(frac.clamp(0.0,1.0))).bg(file_status_color(status, pal)).rounded(px(2.))`
