@@ -17,11 +17,11 @@ pub fn restrict_to_owner(path: &std::path::Path) {
     }
 }
 
-/// Ограничить права на папку данных (и всё, что в ней создаётся, — state.db,
-/// control.json, журналы) только владельцу: на Windows — наследуемая DACL
+/// Ограничить права на выделенную папку приложения (например, `logs`) и всё,
+/// что в ней создаётся, только владельцу: на Windows — наследуемая DACL
 /// `D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`, на Unix — 0700.
-/// Это защищает данные, даже если портативная сборка лежит в общей папке.
-/// Best-effort: ошибки не возвращаются.
+/// Не применять к общей папке программы/данных: снятие наследования затронет
+/// посторонние файлы пользователя. Best-effort: ошибки не возвращаются.
 pub fn restrict_dir_to_owner(path: &std::path::Path) {
     #[cfg(windows)]
     {
@@ -239,6 +239,72 @@ mod imp {
         }
         res
     }
+}
+
+/// DACL объекта в строковом SDDL-виде (для тестов, что запуск не меняет права
+/// папки данных). Только Windows и тестовая сборка.
+#[cfg(all(windows, test))]
+pub(crate) fn dacl_sddl(path: &std::path::Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+    let w: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: w — валидная UTF-16 строка с нулём; указатели локальны и
+    // освобождаются LocalFree ниже.
+    let err = unsafe {
+        GetNamedSecurityInfoW(
+            w.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if err != 0 || sd.is_null() {
+        return None;
+    }
+    let mut s: *mut u16 = std::ptr::null_mut();
+    // SAFETY: sd — валидный дескриптор безопасности.
+    let ok = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            1,
+            DACL_SECURITY_INFORMATION,
+            &mut s,
+            std::ptr::null_mut(),
+        )
+    };
+    let out = if ok != 0 && !s.is_null() {
+        let mut n = 0usize;
+        while unsafe { *s.add(n) } != 0 {
+            n += 1;
+        }
+        // SAFETY: s указывает на строку из n UTF-16 единиц.
+        Some(String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(s, n)
+        }))
+    } else {
+        None
+    };
+    // SAFETY: s и sd получены от системных функций и больше не нужны.
+    unsafe {
+        if !s.is_null() {
+            LocalFree(s as *mut _);
+        }
+        LocalFree(sd);
+    }
+    out
 }
 
 #[cfg(not(windows))]

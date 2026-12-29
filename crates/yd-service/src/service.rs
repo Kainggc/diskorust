@@ -87,10 +87,10 @@ impl AppService {
         persist_token: bool,
     ) -> CoreResult<Arc<Self>> {
         paths.ensure_dirs()?;
-        // Папка данных (state.db, control.json, журналы) — только владельцу,
-        // наследуемо: даже в общей папке другой пользователь Windows не прочитает
-        // задачи, имена файлов и публичные ключи (сам state.db не шифруется).
-        crate::file_acl::restrict_dir_to_owner(&paths.data_dir);
+        // Папка данных по умолчанию — папка с программой (портативно), и в ней
+        // могут лежать посторонние файлы пользователя (Downloads, рабочий стол,
+        // общая папка). Её DACL не меняем: защищаем только выделенные объекты
+        // приложения — logs, state.db и control.json.
         let logs = paths.logs_dir();
         if logs.is_dir() {
             crate::file_acl::restrict_dir_to_owner(&logs);
@@ -1151,6 +1151,26 @@ impl AppService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn startup_does_not_change_data_dir_dacl() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let before = crate::file_acl::dacl_sddl(&data).expect("DACL папки данных до запуска");
+        let _svc = AppService::with_options(AppPaths::with_data_dir(&data), None, false).unwrap();
+        let after = crate::file_acl::dacl_sddl(&data).expect("DACL папки данных после запуска");
+        assert_eq!(
+            before, after,
+            "запуск не должен менять DACL общей папки данных (портативный режим)"
+        );
+        let logs = crate::file_acl::dacl_sddl(&data.join("logs")).expect("DACL папки logs");
+        assert!(
+            logs.contains("OW") && logs.contains("OICI"),
+            "выделенная папка logs должна получать приватную наследуемую DACL: {logs}"
+        );
+    }
 
     #[test]
     fn settings_persist_and_default_dir_applies() {
