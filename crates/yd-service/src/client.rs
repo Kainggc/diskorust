@@ -5,6 +5,7 @@ use crate::dto::*;
 use crate::error::ControlError;
 use serde::de::DeserializeOwned;
 use std::path::Path;
+use std::time::Duration;
 use yd_api::netcheck::ConnectionInfo;
 
 /// Клиент loopback-API, который держит GUI-процесс.
@@ -142,6 +143,20 @@ impl ControlClient {
 
     pub async fn verify_task(&self, task_id: &str) -> Result<(), ControlError> {
         self.action(task_id, "verify").await
+    }
+
+    /// Проверить публичную ссылку задачи на новые файлы (обход может идти
+    /// долго на больших папках — таймаут запроса увеличен до часа).
+    pub async fn rescan_task(&self, task_id: &str) -> Result<RescanResponse, ControlError> {
+        let resp = self
+            .req(
+                reqwest::Method::POST,
+                &format!("/api/v1/tasks/{task_id}/rescan"),
+            )
+            .timeout(Duration::from_secs(3600))
+            .send()
+            .await?;
+        Self::parse(resp).await
     }
 
     async fn action(&self, task_id: &str, action: &str) -> Result<(), ControlError> {

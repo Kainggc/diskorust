@@ -15,7 +15,7 @@ use crate::events::EngineEvent;
 use crate::limits::{PathLocks, TransferLimiter, TransferPermit};
 use crate::upload;
 use crate::verify;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 use yd_api::{DiskClient, MailRuClient, PublicSource, detect_public_link};
 use yd_core::{
     CoreError, CoreResult, FileEntry, FileStatus, HashAlgo, Store, Task, TaskId, TaskKind,
-    TaskOptions, TaskSource, TaskStatus, fs_path,
+    TaskOptions, TaskSource, TaskStatus, fs_path, path_key,
 };
 
 /// Размер канала событий (при переполнении подписчик получает `Lagged`).
@@ -107,6 +107,15 @@ pub enum Command {
     Remove(TaskId),
     /// Выгрузка на Диск (этап 10).
     StartUpload { task_id: TaskId },
+}
+
+/// Итог проверки публичной ссылки на новые файлы.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RescanOutcome {
+    /// Сколько новых файлов добавлено в задачу.
+    pub added_files: u32,
+    /// Всего файлов в задаче после проверки (включая пропущенные).
+    pub total_files: u32,
 }
 
 // ---------- Коды статусов для атомиков ----------
@@ -464,6 +473,9 @@ pub struct Engine {
     pub(crate) api: DiskClient,
     pub(crate) mailru: MailRuClient,
     tasks: RwLock<HashMap<TaskId, Arc<TaskRuntime>>>,
+    /// Задачи, для которых сейчас идёт проверка новых файлов (защита от
+    /// одновременных перепроверок одной задачи).
+    rescanning: Mutex<HashSet<String>>,
     events: broadcast::Sender<EngineEvent>,
 }
 
@@ -493,6 +505,7 @@ impl Engine {
             api,
             mailru,
             tasks: RwLock::new(HashMap::new()),
+            rescanning: Mutex::new(HashSet::new()),
             events,
         }
     }
@@ -779,6 +792,226 @@ impl Engine {
         Ok(id)
     }
 
+    /// Проверить публичную ссылку задачи на новые файлы и докачать их.
+    ///
+    /// Старые записи файлов (в т.ч. `Done`/`Skipped`) не трогаются и заново
+    /// не качаются: новые файлы добавляются в конец списка с `Pending` и
+    /// уникальными локальными именами; после этого задача запускается/докачивается.
+    /// Для активной задачи и не-скачивания — ошибка; ошибка сети оставляет
+    /// задачу как была. Возвращает число добавленных и всего файлов.
+    pub async fn rescan_download(self: &Arc<Self>, task_id: &str) -> CoreResult<RescanOutcome> {
+        {
+            let mut guard = self.rescanning.lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.insert(task_id.to_string()) {
+                return Err(CoreError::InvalidInput(
+                    "проверка новых файлов для этой задачи уже идёт".into(),
+                ));
+            }
+        }
+        let res = self.rescan_download_inner(task_id).await;
+        self.rescanning
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
+        res
+    }
+
+    async fn rescan_download_inner(self: &Arc<Self>, task_id: &str) -> CoreResult<RescanOutcome> {
+        let task = self
+            .store
+            .get_task(task_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("задача {task_id}")))?;
+        if task.kind != TaskKind::Download {
+            return Err(CoreError::InvalidInput(
+                "проверять новые файлы можно только у задачи скачивания".into(),
+            ));
+        }
+        if !matches!(task.source, TaskSource::PublicLink { .. }) {
+            return Err(CoreError::InvalidInput(
+                "проверять новые файлы можно только у публичной ссылки".into(),
+            ));
+        }
+        if task.status == TaskStatus::Canceled {
+            return Err(CoreError::InvalidInput(
+                "отменённую задачу нельзя перепроверить".into(),
+            ));
+        }
+        // Активную задачу на время обхода приостанавливаем (`.part` и
+        // прогресс сохраняются), а после проверки продолжаем — вместе с
+        // новыми файлами. Если задача просто стоит в очереди/допаузивается,
+        // ждём, пока рантайм завершится.
+        let mut resume_after = false;
+        if let Some(rt) = self.runtime(task_id) {
+            let st = rt.status();
+            resume_after = matches!(
+                st,
+                TaskStatus::Queued
+                    | TaskStatus::Scanning
+                    | TaskStatus::Running
+                    | TaskStatus::Verifying
+            );
+            if resume_after {
+                let _ = self.pause(task_id);
+            }
+            for _ in 0..600 {
+                if self.runtime(task_id).is_none() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if self.runtime(task_id).is_some() {
+                if resume_after {
+                    let id = task_id.to_string();
+                    let _ = self.start_download(&id).await;
+                }
+                return Err(CoreError::InvalidInput(
+                    "не удалось приостановить задачу для проверки — попробуйте ещё раз".into(),
+                ));
+            }
+        } else if task.status.is_active() || task.status == TaskStatus::Queued {
+            return Err(CoreError::InvalidInput(
+                "задача ещё выполняется — поставьте на паузу или дождитесь завершения".into(),
+            ));
+        }
+        let TaskSource::PublicLink { url, public_key } = &task.source else {
+            unreachable!();
+        };
+        let source = match detect_public_link(url) {
+            Ok(s) => s,
+            Err(_) => PublicSource::Yandex {
+                key: public_key.clone(),
+            },
+        };
+        let preserve_root = task.options.preserve_root_folder;
+        let cancel = CancellationToken::new();
+        let _ = self.store.delete_scan_checkpoint(task_id);
+        let scan = match &source {
+            PublicSource::Yandex { key } => {
+                download::scan_public(self, key, preserve_root, task_id, None, &cancel, |_, _| {})
+                    .await
+            }
+            PublicSource::MailRu { weblink } => {
+                download::scan_mailru(
+                    self,
+                    weblink,
+                    preserve_root,
+                    task_id,
+                    None,
+                    &cancel,
+                    |_, _| {},
+                )
+                .await
+            }
+        };
+        let _ = self.store.delete_scan_checkpoint(task_id);
+        let remote = match scan {
+            Ok(download::ScanResult::Done { files, .. }) => files,
+            Ok(download::ScanResult::Canceled) => {
+                if resume_after {
+                    let id = task_id.to_string();
+                    let _ = self.start_download(&id).await;
+                }
+                let total = self.store.list_files(task_id)?.len() as u32;
+                return Ok(RescanOutcome {
+                    added_files: 0,
+                    total_files: total,
+                });
+            }
+            Err(e) => {
+                if resume_after {
+                    let id = task_id.to_string();
+                    let _ = self.start_download(&id).await;
+                }
+                return Err(CoreError::Api(format!("обход ссылки: {e}")));
+            }
+        };
+        // Пока шёл обход, задачу могли запустить или удалить — не смешиваем.
+        if self.runtime(task_id).is_some() {
+            return Err(CoreError::InvalidInput(
+                "задача уже выполняется — проверка новых файлов отменена".into(),
+            ));
+        }
+        let existing = self.store.list_files(task_id)?;
+        if self.store.get_task(task_id)?.is_none() {
+            return Err(CoreError::NotFound(format!("задача {task_id}")));
+        }
+
+        let mut seen_remote: HashSet<String> =
+            existing.iter().map(|e| e.remote_path.clone()).collect();
+        let mut seen_local: HashSet<String> =
+            existing.iter().map(|e| path_key(&e.local_rel)).collect();
+        let mut next_idx = existing
+            .iter()
+            .map(|e| e.idx)
+            .max()
+            .map(|m| m.saturating_add(1))
+            .unwrap_or(0);
+        let mut new_entries: Vec<FileEntry> = Vec::new();
+        for f in remote {
+            if !seen_remote.insert(f.remote_path.clone()) {
+                continue; // этот файл уже есть в задаче
+            }
+            let mut local_rel = f.local_rel.clone();
+            let key = path_key(&local_rel);
+            if seen_local.contains(&key) {
+                let parent = local_rel
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_default();
+                let name = local_rel
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                local_rel = download::unique_local(&parent, &name, &mut seen_local);
+            } else {
+                seen_local.insert(key);
+            }
+            new_entries.push(FileEntry {
+                task_id: task_id.to_string(),
+                idx: next_idx,
+                remote_path: f.remote_path,
+                local_rel,
+                size: f.size,
+                md5: f.md5,
+                sha256: f.sha256,
+                mrcloud_hash: f.mrcloud_hash,
+                local_mtime_ms: None,
+                status: FileStatus::Pending,
+                bytes_done: 0,
+                error: None,
+            });
+            next_idx = next_idx.saturating_add(1);
+        }
+        let total_files = (existing.len() + new_entries.len()) as u32;
+        if new_entries.is_empty() {
+            if resume_after {
+                let id = task_id.to_string();
+                let _ = self.start_download(&id).await;
+            }
+            return Ok(RescanOutcome {
+                added_files: 0,
+                total_files,
+            });
+        }
+        for batch in new_entries.chunks(2000) {
+            self.store.upsert_files(batch)?;
+        }
+        tracing::info!(
+            task = %task_id,
+            added = new_entries.len(),
+            "проверка новых файлов: добавлены файлы"
+        );
+        // Запускаем/докачиваем задачу: старые Done/Skipped сохранятся,
+        // новые Pending (и прежние незавершённые) пойдут в работу.
+        let task_id_owned = task_id.to_string();
+        self.start_download(&task_id_owned).await?;
+        Ok(RescanOutcome {
+            added_files: new_entries.len() as u32,
+            total_files,
+        })
+    }
+
     /// Создать задачу выгрузки локальных файлов/папок на свой Диск (без запуска).
     /// `dest_dir` — папка на Диске (`/` или `/backups`).
     pub fn create_upload_task(
@@ -949,8 +1182,14 @@ impl Engine {
             );
             rt.done_bytes.store(
                 s.iter()
-                    .filter(|f| f.status() != FileStatus::Done)
-                    .map(|f| f.bytes_done.load(Ordering::Relaxed))
+                    .filter(|f| f.status() != FileStatus::Skipped)
+                    .map(|f| {
+                        if f.status() == FileStatus::Done {
+                            f.size
+                        } else {
+                            f.bytes_done.load(Ordering::Relaxed)
+                        }
+                    })
                     .sum(),
                 Ordering::Relaxed,
             );

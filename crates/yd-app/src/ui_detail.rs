@@ -8,6 +8,26 @@ use crate::theme::*;
 use crate::util::*;
 
 impl Root {
+    /// Перепроверить публичную ссылку задачи на новые файлы (в фоне).
+    /// Активная задача на время обхода приостанавливается, затем продолжается.
+    pub(crate) fn rescan_task(&mut self, id: String, name: String, cx: &mut Context<Self>) {
+        self.push_log(format!("Проверяю новые файлы: {name}…"));
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let m = match svc.rescan_download(&id).await {
+                Ok(r) if r.added_files > 0 => format!(
+                    "Новые файлы: {name} — добавлено {}, скачивание запущено.",
+                    r.added_files
+                ),
+                Ok(_) => format!("Проверка новых файлов: {name} — новых файлов нет."),
+                Err(e) => format!("Ошибка: проверка новых файлов: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_actions(
         &self,
@@ -65,6 +85,27 @@ impl Root {
                             svc.resume(&id).await.map_err(|e| e.to_string())
                         });
                         cx.notify();
+                    })),
+            );
+        }
+        // Перепроверка ссылки на новые файлы: у задачи скачивания, когда она
+        // не в очереди/обходе; активная на время проверки приостанавливается.
+        if !is_upload
+            && matches!(
+                status,
+                TaskStatus::Completed
+                    | TaskStatus::Paused
+                    | TaskStatus::Failed
+                    | TaskStatus::Running
+            )
+        {
+            let id = id.to_string();
+            let name = name.clone();
+            row = row.child(
+                Button::new("act-rescan")
+                    .label("Проверить новые файлы")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.rescan_task(id.clone(), name.clone(), cx)
                     })),
             );
         }

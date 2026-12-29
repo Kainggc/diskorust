@@ -18,6 +18,7 @@
 | `DELETE /tasks/{id}` | удалить задачу (E-7) → `OkResponse` |
 | `PATCH /tasks/{id}/title` | `{title}` (пусто/null — вернуть имя по умолчанию) → `TaskDetail` |
 | `POST /tasks/{id}/pause` · `/resume` · `/cancel` · `/verify` | управление задачей (правила — E-4…E-8) |
+| `POST /tasks/{id}/rescan` | проверить публичную ссылку на новые файлы и докачать их (D-16) → 200 `RescanResponse {added_files, total_files}`; 400 — не задача скачивания/отменена/повторный обход; 502 — ошибка API обхода |
 | `POST /tasks/{id}/files/skip` | `{indices, skipped}` — «не скачивать» / вернуть (D-11…D-13) |
 | `GET/POST/DELETE /tasks/{id}/publish` | сохранённые ссылки; опубликовать (`PublishResponse {links}`); снять с публикации (U-6, U-7) |
 | `POST /downloads` | `CreateDownloadRequest {url, dest_dir?, concurrency?, verify?, …}` → `202 TaskAccepted {task_id}` |

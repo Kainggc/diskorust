@@ -295,6 +295,25 @@ impl Root {
                             },
                         ));
                     }
+                    if !m_upload
+                        && matches!(
+                            m_status,
+                            TaskStatus::Completed
+                                | TaskStatus::Paused
+                                | TaskStatus::Failed
+                                | TaskStatus::Running
+                        )
+                    {
+                        let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
+                        menu = menu.item(PopupMenuItem::new("Проверить новые файлы").on_click(
+                            move |_, _w, cx: &mut App| {
+                                let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
+                                e1.update(cx, |this, cx| {
+                                    this.rescan_task(id1, name1, cx);
+                                });
+                            },
+                        ));
+                    }
                     if !m_status.is_active()
                         && !m_upload
                         && !matches!(m_status, TaskStatus::Queued | TaskStatus::Scanning)

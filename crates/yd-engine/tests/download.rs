@@ -53,12 +53,17 @@ struct Node {
     md5: Option<String>,
 }
 
+type ExtraFiles = StdMutex<HashMap<String, (Node, Arc<Vec<u8>>)>>;
+
 struct MockInner {
     root_name: String,
     root_is_file: Option<Node>,
     /// Папки: "" — корень, далее пути вида "/sub".
     folders: HashMap<String, Vec<Node>>,
     files: HashMap<String, Arc<Vec<u8>>>,
+    /// Файлы, добавленные уже после старта сервера (для проверки
+    /// «Проверить новые файлы»): путь → узел с данными.
+    extra: ExtraFiles,
     page_cap: usize,
     ctl: StdMutex<Control>,
     served: AtomicU64,
@@ -170,6 +175,27 @@ impl MockServer {
     }
     fn list_calls(&self) -> Vec<(String, usize, usize)> {
         self.inner.ctl.lock().unwrap().list_calls.clone()
+    }
+    /// Добавить файл в публичную папку после старта сервера (например,
+    /// «в папку залили ещё один файл»).
+    fn add_file(&self, path: &str, data: Vec<u8>) {
+        let mut h = Md5::new();
+        h.update(&data);
+        let md5 = hex::encode(h.finalize());
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        let arc = Arc::new(data);
+        let node = Node {
+            name,
+            is_dir: false,
+            path: path.to_string(),
+            data: Some(arc.clone()),
+            md5: Some(md5),
+        };
+        self.inner
+            .extra
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), (node, arc));
     }
 }
 
@@ -298,6 +324,7 @@ impl MockBuilder {
             root_is_file,
             folders,
             files,
+            extra: StdMutex::new(HashMap::new()),
             page_cap: self.page_cap.max(1),
             ctl: StdMutex::new(Control::default()),
             served: AtomicU64::new(0),
@@ -356,13 +383,31 @@ async fn resources_handler(
         .get("path")
         .map(|s| s.trim_end_matches('/').to_string())
         .unwrap_or_default();
-    let Some(items) = inner.folders.get(&folder) else {
+    let Some(static_items) = inner.folders.get(&folder) else {
         return (
             StatusCode::NOT_FOUND,
             axum::Json(serde_json::json!({"error": "DiskNotFoundError", "description": "Ресурс не найден"})),
         )
             .into_response();
     };
+    let mut items: Vec<Node> = static_items.clone();
+    {
+        let extra = inner.extra.lock().unwrap();
+        let mut added: Vec<Node> = extra
+            .iter()
+            .filter(|(p, _)| {
+                let parent = match p.rfind('/') {
+                    Some(pos) => &p[..pos],
+                    None => "",
+                };
+                parent == folder
+            })
+            .map(|(_, (node, _))| node.clone())
+            .collect();
+        added.sort_by(|a, b| a.name.cmp(&b.name));
+        items.extend(added);
+    }
+    let items = &items;
     let offset: usize = q.get("offset").and_then(|s| s.parse().ok()).unwrap_or(0);
     let limit_req: usize = q.get("limit").and_then(|s| s.parse().ok()).unwrap_or(20);
     {
@@ -502,7 +547,12 @@ async fn file_handler(
 }
 
 fn serve_file(inner: &Arc<MockInner>, p: &str, range_header: Option<&str>) -> Response {
-    let Some(data) = inner.files.get(p).cloned() else {
+    let Some(data) = inner
+        .files
+        .get(p)
+        .cloned()
+        .or_else(|| inner.extra.lock().unwrap().get(p).map(|(_, d)| d.clone()))
+    else {
         return (StatusCode::NOT_FOUND, "no file").into_response();
     };
     let (corrupt, slow, bad_range) = {
@@ -809,6 +859,113 @@ async fn folder_tree_downloads_recursively_with_pagination_and_hash() {
     let ranges = mock.ranges();
     assert!(ranges.iter().any(|(p, _)| p == "/a.bin"));
     assert!(ranges.iter().any(|(p, _)| p == "/sub/b.bin"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rescan_adds_new_files_without_redownloading_done() {
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", gen_data(200_000, 1))
+        .start()
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+
+    let id = engine
+        .download_now(&mock.link("KEYR"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    assert_eq!(mock.ranges().len(), 1);
+    assert_eq!(mock.ranges()[0].0, "/a.bin");
+
+    // В папку «долили» ещё два файла: один обычный, второй совпадает с
+    // уже скачанным по имени без учёта регистра — должен получить суффикс.
+    mock.add_file("/b.bin", gen_data(80_000, 2));
+    mock.add_file("/A.BIN", gen_data(30_000, 3));
+
+    let out = engine.rescan_download(&id).await.unwrap();
+    assert_eq!(out.added_files, 2);
+    assert_eq!(out.total_files, 3);
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+
+    let ranges = mock.ranges();
+    assert_eq!(
+        ranges.iter().filter(|(p, _)| p == "/a.bin").count(),
+        1,
+        "уже скачанный файл не должен перекачиваться"
+    );
+    assert!(ranges.iter().any(|(p, _)| p == "/b.bin"));
+    assert!(ranges.iter().any(|(p, _)| p == "/A.BIN"));
+    assert_eq!(
+        std::fs::read(dest.join("share/b.bin")).unwrap(),
+        gen_data(80_000, 2)
+    );
+    let collided = dest.join("share").join("A (1).BIN");
+    assert_eq!(std::fs::read(&collided).unwrap(), gen_data(30_000, 3));
+
+    let files = engine.snapshot_files(&id).unwrap();
+    assert_eq!(files.len(), 3);
+    assert!(files.iter().all(|f| f.status == FileStatus::Done));
+    let task = engine.snapshot_task(&id).unwrap().unwrap();
+    assert_eq!(task.total_files, 3);
+    assert_eq!(task.done_files, 3);
+    assert_eq!(task.total_bytes, 200_000 + 80_000 + 30_000);
+    assert_eq!(task.done_bytes, task.total_bytes);
+
+    // Повторная проверка без изменений: ничего не скачивается.
+    let before = mock.ranges().len();
+    let out2 = engine.rescan_download(&id).await.unwrap();
+    assert_eq!(out2.added_files, 0);
+    assert_eq!(out2.total_files, 3);
+    assert_eq!(mock.ranges().len(), before);
+    assert_eq!(
+        engine.snapshot_task(&id).unwrap().unwrap().status,
+        TaskStatus::Completed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rescan_active_task_pauses_scans_and_resumes() {
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", gen_data(1_000_000, 4))
+        .start()
+        .await;
+    mock.set_slow("/a.bin", true);
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, _store) = make_engine(&mock, tmp.path(), 1);
+
+    let id = engine
+        .download_now(&mock.link("KEYA"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    wait_status(&engine, &id, TaskStatus::Running, Duration::from_secs(10)).await;
+    mock.add_file("/b.bin", gen_data(20_000, 5));
+
+    // Активная задача на время обхода приостанавливается и затем сама
+    // продолжается; новый файл добавляется, старый докачивается с .part.
+    let out = engine.rescan_download(&id).await.unwrap();
+    assert_eq!(out.added_files, 1);
+    assert_eq!(out.total_files, 2);
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    assert_eq!(
+        std::fs::read(dest.join("share/a.bin")).unwrap(),
+        gen_data(1_000_000, 4)
+    );
+    assert_eq!(
+        std::fs::read(dest.join("share/b.bin")).unwrap(),
+        gen_data(20_000, 5)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

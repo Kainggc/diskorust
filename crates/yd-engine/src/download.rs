@@ -358,7 +358,7 @@ pub async fn scan_public(
 
 /// Уникальный локальный путь: если имя уже занято (после санитизации или
 /// совпадения), добавляет « (1)», « (2)»…
-fn unique_local(prefix: &Path, name: &str, seen: &mut HashSet<String>) -> PathBuf {
+pub(crate) fn unique_local(prefix: &Path, name: &str, seen: &mut HashSet<String>) -> PathBuf {
     let mut local_rel = prefix.join(name);
     let mut n = 1u32;
     while !seen.insert(path_key(&local_rel)) {

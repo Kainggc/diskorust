@@ -138,6 +138,15 @@ pub struct RenameTaskRequest {
     pub title: Option<String>,
 }
 
+/// Ответ на проверку публичной ссылки задачи на новые файлы.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RescanResponse {
+    /// Сколько новых файлов добавлено в задачу.
+    pub added_files: u32,
+    /// Всего файлов в задаче после проверки (включая пропущенные).
+    pub total_files: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskAccepted {
     pub task_id: TaskId,

@@ -15,6 +15,6 @@ pub mod upload;
 pub mod verify;
 
 pub use download::{DownloadRequest, RemoteFile, sanitize_name};
-pub use engine::{Command, Engine, EngineConfig, FileSlot, TaskRuntime};
+pub use engine::{Command, Engine, EngineConfig, FileSlot, RescanOutcome, TaskRuntime};
 pub use events::EngineEvent;
 pub use verify::{Hasher, hash_file, part_path, verify_entry};

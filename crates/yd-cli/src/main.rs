@@ -73,6 +73,8 @@ enum Cmd {
     Resume { task_id: String },
     /// Пересчитать хэши файлов задачи (verify-only, без сети).
     Verify { task_id: String },
+    /// Проверить публичную ссылку задачи на новые файлы и докачать их.
+    Rescan { task_id: String },
     /// Не скачивать файлы с указанными номерами (индексы из `yadirust-cli task`).
     Skip {
         task_id: String,
@@ -395,6 +397,20 @@ async fn main() -> Result<()> {
         Cmd::Verify { task_id } => {
             client.verify_task(&task_id).await?;
             println!("Проверка запущена: {task_id}");
+        }
+        Cmd::Rescan { task_id } => {
+            let r = client.rescan_task(&task_id).await?;
+            if r.added_files == 0 {
+                println!(
+                    "Проверка новых файлов: новых файлов нет (всего в задаче: {}).",
+                    r.total_files
+                );
+            } else {
+                println!(
+                    "Проверка новых файлов: добавлено {} (всего в задаче: {}), скачивание запущено.",
+                    r.added_files, r.total_files
+                );
+            }
         }
         Cmd::Skip { task_id, indices } => {
             client.set_files_skipped(&task_id, &indices, true).await?;

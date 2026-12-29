@@ -5,10 +5,10 @@
 //! yd_pause_task, yd_resume_task, yd_cancel_task, yd_verify_task,
 //! yd_remove_task, yd_get_account, yd_list_remote, yd_get_status
 //! (+ yd_get_settings, yd_get_connection, yd_check_updates, yd_publish_task,
-//! yd_unpublish_task).
+//! yd_unpublish_task, yd_rescan_task).
 //! Включение и режим задаются в настройках приложения («Настройки» → «MCP»):
 //! по умолчанию MCP выключен; когда включён — только чтение (8 инструментов),
-//! режим записи (19 инструментов) включается отдельным переключателем.
+//! режим записи (20 инструментов) включается отдельным переключателем.
 //! Локальные пути для `yd_add_download`/`yd_add_upload` — только внутри папки
 //! загрузок по умолчанию или разрешённых папок из настроек.
 //! `yd_add_download` помечен destructiveHint=true (пишет файлы в локальную папку).
@@ -58,6 +58,7 @@ const WRITE_TOOLS: &[&str] = &[
     "yd_remove_task",
     "yd_publish_task",
     "yd_unpublish_task",
+    "yd_rescan_task",
 ];
 
 #[derive(Parser, Debug)]
@@ -584,6 +585,27 @@ impl YadiskMcp {
         )))
     }
 
+    /// Проверить публичную ссылку задачи на новые файлы и докачать их. Уже скачанные файлы не перекачиваются; новые добавляются в задачу и запускаются. Только неактивная задача скачивания по публичной ссылке (для активной — сначала пауза/дождаться). Возвращает {added_files, total_files}.
+    #[tool(
+        name = "yd_rescan_task",
+        title = "Проверить новые файлы",
+        annotations(
+            title = "Проверить новые файлы",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
+    )]
+    async fn yd_rescan_task(
+        &self,
+        Parameters(TaskIdParams { task_id }): Parameters<TaskIdParams>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let c = self.client()?;
+        let r = c.rescan_task(&task_id).await.map_err(mcp_err)?;
+        to_json(&r)
+    }
+
     /// Отметить файлы задачи скачивания «не скачивать» (skipped=true) или вернуть их
     /// в очередь (skipped=false; для паузной/завершённой — потом resume). Скачанные не трогаются.
     #[tool(
@@ -928,7 +950,7 @@ mod tests {
     fn tools_have_annotations_and_paging_params() {
         let s = YadiskMcp::new(PathBuf::from("control.json"));
         let tools = s.tool_router.list_all();
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 20);
         for t in &tools {
             assert!(t.annotations.is_some(), "нет аннотаций у {}", t.name);
             assert!(t.title.is_some(), "нет title у {}", t.name);
@@ -952,7 +974,7 @@ mod tests {
         assert_eq!(a.read_only_hint, Some(false));
         assert_eq!(a.destructive_hint, Some(true));
         assert_eq!(a.open_world_hint, Some(true));
-        for name in ["yd_publish_task", "yd_unpublish_task"] {
+        for name in ["yd_publish_task", "yd_unpublish_task", "yd_rescan_task"] {
             let t = find(name);
             let a = t.annotations.as_ref().unwrap();
             assert_eq!(a.read_only_hint, Some(false), "{name}");
@@ -998,7 +1020,7 @@ mod tests {
     fn mcp_policy_hides_write_tools_and_can_disable_everything() {
         let s = YadiskMcp::new(PathBuf::from("control.json"));
         let all = s.tool_router.list_all();
-        assert_eq!(all.len(), 19);
+        assert_eq!(all.len(), 20);
         let read: Vec<_> = all
             .iter()
             .filter(|t| tool_visible(&t.name, true, false))
@@ -1009,7 +1031,7 @@ mod tests {
             .iter()
             .filter(|t| tool_visible(&t.name, true, true))
             .collect();
-        assert_eq!(write.len(), 19);
+        assert_eq!(write.len(), 20);
         assert_eq!(
             all.iter()
                 .filter(|t| tool_visible(&t.name, false, true))

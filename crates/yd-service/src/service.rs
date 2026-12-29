@@ -516,6 +516,22 @@ impl AppService {
         r
     }
 
+    /// Перепроверить публичную ссылку задачи на новые файлы и докачать их
+    /// (уже скачанные файлы не трогаются).
+    pub async fn rescan_download(&self, id: &str) -> CoreResult<RescanResponse> {
+        self.ensure_exists(id)?;
+        let out = self.engine.rescan_download(id).await?;
+        tracing::info!(
+            task = %id,
+            added = out.added_files,
+            "проверка новых файлов задачи"
+        );
+        Ok(RescanResponse {
+            added_files: out.added_files,
+            total_files: out.total_files,
+        })
+    }
+
     /// Отметить файлы задачи скачивания как «не скачивать» (Skipped) или
     /// вернуть их в очередь (Pending).
     pub fn set_files_skipped(&self, id: &str, indices: &[u32], skipped: bool) -> CoreResult<()> {
