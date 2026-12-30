@@ -2,3 +2,6 @@
 *.rs text eol=lf
 *.md text eol=lf
 *.toml text eol=lf
+# Не учитывать макеты и служебные скрипты в статистике языков GitHub
+sketches/** linguist-documentation
+scripts/** linguist-vendored
