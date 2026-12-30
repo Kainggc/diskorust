@@ -318,8 +318,11 @@ impl Root {
             }
         }
         let settings_dir_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
+            InputState::new(window, cx).placeholder(if cfg!(windows) {
+                "Полный путь к папке, например D:\\Диск\\Загрузки"
+            } else {
+                "Полный путь к папке, например /Users/you/Downloads/Diskorust"
+            })
         });
         let conc_input = cx.new(|cx| InputState::new(window, cx).placeholder("от 1 до 128"));
         let speed_input =
@@ -349,7 +352,11 @@ impl Root {
         )
         .detach();
         let mcp_path_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Полный путь к папке, например D:\\Render")
+            InputState::new(window, cx).placeholder(if cfg!(windows) {
+                "Полный путь к папке, например D:\\Render"
+            } else {
+                "Полный путь к папке, например /Users/you/Render"
+            })
         });
         conc_input.update(cx, |st, cx| {
             st.set_value(settings.concurrency.to_string(), window, cx)

@@ -487,14 +487,23 @@ impl Root {
     /// Добавить разрешённую папку MCP из поля ввода.
     pub(crate) fn on_add_mcp_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.mcp_path_input.read(cx).value().trim().to_string();
+        let example_dir = if cfg!(windows) {
+            "D:\\Render"
+        } else {
+            "/Users/you/Render"
+        };
         if raw.is_empty() {
-            self.push_log("Папка MCP: впишите полный путь, например D:\\Render.");
+            self.push_log(format!(
+                "Папка MCP: впишите полный путь, например {example_dir}."
+            ));
             cx.notify();
             return;
         }
         let p = PathBuf::from(&raw);
         if !p.is_absolute() {
-            self.push_log("Папка MCP: нужен абсолютный путь (например D:\\Render).");
+            self.push_log(format!(
+                "Папка MCP: нужен абсолютный путь (например {example_dir})."
+            ));
             cx.notify();
             return;
         }
@@ -1242,7 +1251,11 @@ impl Root {
                                     )
                                     .child(
                                         Button::new("settings-notify-complete-pick")
-                                            .label("Выбрать WAV…")
+                                            .label(if cfg!(target_os = "macos") {
+                                                "Выбрать звук…"
+                                            } else {
+                                                "Выбрать WAV…"
+                                            })
                                             .on_click(cx.listener(
                                                 |this, _: &ClickEvent, _w, cx| {
                                                     this.pick_sound_file(false);
@@ -1305,7 +1318,11 @@ impl Root {
                                     )
                                     .child(
                                         Button::new("settings-notify-error-pick")
-                                            .label("Выбрать WAV…")
+                                            .label(if cfg!(target_os = "macos") {
+                                                "Выбрать звук…"
+                                            } else {
+                                                "Выбрать WAV…"
+                                            })
                                             .on_click(cx.listener(
                                                 |this, _: &ClickEvent, _w, cx| {
                                                     this.pick_sound_file(true);
@@ -1723,7 +1740,11 @@ impl Root {
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .whitespace_normal()
-                                    .child("Локальные файлы для скачивания и выгрузки должны лежать только в этих папках или в папке загрузок по умолчанию. Путь — абсолютный, например D:\\Render; «..» не допускается. Список хранится в базе рядом с программой."),
+                                    .child(if cfg!(windows) {
+                                        "Локальные файлы для скачивания и выгрузки должны лежать только в этих папках или в папке загрузок по умолчанию. Путь — абсолютный, например D:\\Render; «..» не допускается. Список хранится в базе рядом с программой."
+                                    } else {
+                                        "Локальные файлы для скачивания и выгрузки должны лежать только в этих папках или в папке загрузок по умолчанию. Путь — абсолютный, например /Users/you/Render; «..» не допускается. Список хранится в базе данных приложения."
+                                    }),
                             ),
                     ),
             )
