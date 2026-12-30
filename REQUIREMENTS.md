@@ -7,7 +7,7 @@
 - **REQ-1. Назначение.** Небольшой портативный клиент Яндекс.Диска и Облака Mail.ru для Windows 10/11 x64: скачивание по публичным ссылкам пофайлово и выгрузка своих файлов на Яндекс.Диск; без установки десктопного клиента Яндекса.
 - **REQ-2. Стек.** Только Rust (GPUI + gpui-kit 1.1, без Tauri/Electron/Python; хранилище redb вместо SQLite). C/ASM — только транзитивно в TLS/криптографии.
 - **REQ-3. Автор и лицензия.** Redgitor Petrov, GPL-3.0.
-- **REQ-4. Имя и бинари.** Приложение — **Diskorust**: `diskorust.exe` (GUI, в release без консоли), `diskorust-cli.exe` (CLI), `diskorust-mcp.exe` (MCP). Иконка и логотип — из `logo-drafts/LOGO ICON.png`.
+- **REQ-4. Имя и бинари.** Приложение — **Diskorust**: `diskorust.exe` (GUI, в release без консоли), `diskorust-cli.exe` (CLI), `diskorust-mcp.exe` (MCP). Иконка и логотип — из `assets/` (`icon.png`, `logo-black.png`, `logo-white.png`).
 - **REQ-5. Портативность.** `state.db`, `control.json`, `logs\` рядом с программой; переопределение `DISKORUST_DATA_DIR`; `%APPDATA%` не используется (старые данные переносятся). Токен и Client secret — в диспетчере учётных данных Windows (ключи общие на пользователя для всех копий).
 
 ## Скачивание по публичным ссылкам (без логина)
