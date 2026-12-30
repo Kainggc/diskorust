@@ -34,6 +34,10 @@ struct Mock {
     fail_412: HashMap<String, u32>,
     /// 403 Forbidden (устаревшая upload-ссылка): путь → сколько раз.
     stale_hrefs: HashMap<String, u32>,
+    /// 400 Bad Request (сессия загрузчика недействительна): путь → сколько раз.
+    fail_400_puts: HashMap<String, u32>,
+    /// Один раз выдать заведомо недоступную upload-ссылку (обрыв соединения).
+    dead_href: Option<String>,
     /// Финальный PUT отвечает 202 Accepted вместо 201.
     accepted_202: HashSet<String>,
     /// Первые N запросов метаданных — 404 (файл ещё не перенесён на Диск).
@@ -92,6 +96,14 @@ async fn h_href(State(st): State<St>, Query(q): Query<HashMap<String, String>>) 
             })),
         )
             .into_response();
+    }
+    if m.dead_href.is_some() {
+        m.href_calls += 1;
+        let href = m.dead_href.take().unwrap();
+        return axum::Json(serde_json::json!({
+            "href": href, "method": "PUT", "templated": false
+        }))
+        .into_response();
     }
     m.href_calls += 1;
     let href = format!("{}/target?path={path}", st.base);
@@ -177,6 +189,18 @@ async fn h_put(
 
     let mut m = st.mock.lock().unwrap();
     m.put_log.push((path.clone(), range.clone(), bytes.len()));
+    if let Some(n) = m.fail_400_puts.get_mut(&path)
+        && *n > 0
+    {
+        *n -= 1;
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(serde_json::json!({
+                "error": "BadRequest", "description": "сессия загрузки недействительна"
+            })),
+        )
+            .into_response();
+    }
     if let Some(n) = m.stale_hrefs.get_mut(&path)
         && *n > 0
     {
@@ -561,6 +585,79 @@ async fn retries_on_503_and_expired_href() {
     assert_eq!(
         m.meta_calls, 1,
         "после загрузки должна быть сверка метаданных"
+    );
+}
+
+#[tokio::test]
+async fn upload_400_requests_fresh_href() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("bad.bin");
+    let data = vec![5u8; 512];
+    std::fs::write(&f, &data).unwrap();
+
+    let (mock, base) = mock_server();
+    mock.lock()
+        .unwrap()
+        .fail_400_puts
+        .insert("/bad.bin".into(), 1);
+    let engine = engine_for(dir.path(), &base, Some("tok"));
+    let id = engine
+        .create_upload_task(vec![f], "/", TaskOptions::default())
+        .unwrap();
+    engine
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(10)).await,
+        TaskStatus::Completed
+    );
+    let m = mock.lock().unwrap();
+    assert_eq!(
+        m.files.get("/bad.bin").map(|v| v.as_slice()),
+        Some(&data[..])
+    );
+    assert_eq!(m.href_calls, 2, "после 400 нужна новая upload-ссылка");
+}
+
+#[tokio::test]
+async fn upload_network_error_of_single_put_requests_fresh_href() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("net.bin");
+    let data = vec![9u8; 512];
+    std::fs::write(&f, &data).unwrap();
+
+    // Заведомо закрытый порт: PUT к нему падает сетевой ошибкой (без HTTP-статуса).
+    let dead_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_href = format!("http://{}/dead", dead_listener.local_addr().unwrap());
+    drop(dead_listener);
+
+    let (mock, base) = mock_server();
+    mock.lock().unwrap().dead_href = Some(dead_href);
+    let engine = engine_for(dir.path(), &base, Some("tok"));
+    let id = engine
+        .create_upload_task(vec![f], "/", TaskOptions::default())
+        .unwrap();
+    engine
+        .handle(Command::StartUpload {
+            task_id: id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(10)).await,
+        TaskStatus::Completed
+    );
+    let m = mock.lock().unwrap();
+    assert_eq!(
+        m.files.get("/net.bin").map(|v| v.as_slice()),
+        Some(&data[..])
+    );
+    assert_eq!(
+        m.href_calls, 2,
+        "после сетевой ошибки одиночного PUT нужна новая upload-ссылка"
     );
 }
 

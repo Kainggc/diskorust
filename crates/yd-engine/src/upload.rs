@@ -843,10 +843,11 @@ async fn upload_one(
             }
             ChunkSend::Stopped => return UploadOutcome::Stopped,
             ChunkSend::Error(e) => {
-                let stale = matches!(e.status(), Some(403 | 404 | 410 | 412));
+                let stale = matches!(e.status(), Some(400 | 403 | 404 | 410 | 412));
                 if stale {
                     // 412 Precondition Failed — неверный Content-Range при
-                    // дозагрузке; 403/404/410 — ссылка устарела/недействительна.
+                    // дозагрузке; 403/404/410 — ссылка устарела/недействительна;
+                    // 400 — загрузчик отклонил сессию после оборванного PUT.
                     // Берём новую ссылку и начинаем файл с нуля.
                     link_restarts += 1;
                     set_file_progress(slot, rt, 0);
@@ -872,6 +873,12 @@ async fn upload_one(
                             "загрузка: {}",
                             explain_upload_error(&e)
                         ));
+                    }
+                    // После сетевой ошибки/таймаута одиночного PUT сессия
+                    // загрузчика может остаться в невалидном состоянии и
+                    // ответить 400 на повтор по старой ссылке — берём свежую.
+                    if !ranged && e.status().is_none() {
+                        href = None;
                     }
                     if sleep_cancel(rt, failure_delay(&e, cfg, chunk_failures)).await {
                         return UploadOutcome::Stopped;
