@@ -1,0 +1,28 @@
+name: Update release notes
+
+on:
+  push:
+    paths:
+      - .github/workflows/update-release-notes.yml
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Update release notes from README
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $readme = Get-Content README.md -Raw -Encoding UTF8
+          $body = $readme -replace '(?s)^# Diskorust\s*\r?\n\r?\n', ''
+          $body = $body -replace '\]\(docs/(screenshot-[^)]+)\)', '](https://raw.githubusercontent.com/redgitor/diskorust/master/docs/$1)'
+          $body = $body -replace '\]\(docs/([^)]+)\)', '](https://github.com/redgitor/diskorust/blob/master/docs/$1)'
+          $body = $body -replace '\]\(LICENSE\)', '](https://github.com/redgitor/diskorust/blob/master/LICENSE)'
+          Set-Content -LiteralPath release-notes.md -Value $body -Encoding UTF8
+          gh release edit v1.0.0 --title "Diskorust 1.0.0 — первый публичный релиз" --notes-file release-notes.md
