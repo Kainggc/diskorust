@@ -1,6 +1,6 @@
 # История версий Diskorust
 
-## 1.0.0-macos — 30.12.2026 · Порт на macOS
+## 1.0.1 — 30.12.2026 · Поддержка macOS, Keychain и улучшенная выгрузка
 
 - **Полная поддержка macOS (Apple Silicon / Intel) во всех 7 крейтах** с сохранением совместимости с Windows (`#[cfg(windows)]` / `#[cfg(target_os = "macos")]`):
   - `winresource` переведён в `[target.'cfg(windows)'.build-dependencies]` (`yd-app`, `yd-cli`, `yd-mcp`).
