@@ -6,9 +6,13 @@
 
 ## Скриншоты
 
-| Светлая тема | Тёмная тема |
+| Светлая тема | Светлая мята |
 |:---:|:---:|
-| ![Главное окно Diskorust — светлая тема](docs/screenshot-main.png) | ![Главное окно Diskorust — тёмная тема](docs/screenshot-main-dark.png) |
+| ![Главное окно Diskorust — светлая тема](docs/screenshot-main.png) | ![Главное окно Diskorust — светлая мята](docs/screenshot-main-mint.png) |
+
+| Тёмная тема | Тёмная неон |
+|:---:|:---:|
+| ![Главное окно Diskorust — тёмная тема](docs/screenshot-main-dark.png) | ![Главное окно Diskorust — тёмная неон](docs/screenshot-main-neon.png) |
 
 ## Ключевые отличия от официального клиента
 
