@@ -60,7 +60,7 @@
 ## 12. Финал
 - [x] (опц.) тонкий `yd-cli` — готово: `diskorust-cli` (clap) через `ControlClient`: status/list/task/download/upload/pause/resume/verify/skip/unskip/remove/rename/settings/connection/account/remote/login/logout/publish/unpublish/update-check; `diskorust-cli --help` и понятная ошибка при закрытом приложении проверены.
 - [x] Release-сборка `diskorust.exe` + `diskorust-mcp.exe` + `diskorust-cli.exe`, иконка, пользовательский README — готово: `dist/diskorust-0.9.9-win64.zip` (release GUI без консоли, проверено запуском вне каталога сборки).
-- [ ] Публикация релиза на GitHub (тег `vX.Y.Z`, архив, описание) — готово когда релиз виден в `releases` репозитория `redgitor/yadirust`.
+- [ ] Публикация релиза на GitHub (тег `vX.Y.Z`, архив, описание) — готово когда релиз виден в `releases` репозитория `redgitor/diskorust`.
 
 ## Облако Mail.ru — только скачивание (решение автора, 28.12.2026)
 - [x] Клиент публичного API v2 (`yd-api::mailru`): мета (`/api/v2/file?weblink=`), листинг папки (`/api/v2/folder?weblink=&offset=&limit=`), диспетчер хранилища (`/api/v2/dispatcher?api=2`), ссылка на файл `<weblink_get>/<weblink>` (UTF-8 percent-encoding); ошибки (`not_exists`/`invalid`) → `ApiError::Api` — готово (wiremock-тесты; формат проверен на живом сервисе 28.12.2026: листинг, скачивание, 301→206 Range, хэш).

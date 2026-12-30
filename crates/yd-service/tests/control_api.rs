@@ -595,11 +595,11 @@ async fn account_token_flow_and_remote_listing() {
 async fn update_check_via_control_api() {
     // Мини-мок GitHub Releases.
     let app = Router::new().route(
-        "/repos/redgitor/yadirust/releases/latest",
+        "/repos/redgitor/diskorust/releases/latest",
         get(|| async {
             axum::Json(serde_json::json!({
                 "tag_name": "v9.9.9",
-                "html_url": "https://github.com/redgitor/yadirust/releases/tag/v9.9.9",
+                "html_url": "https://github.com/redgitor/diskorust/releases/tag/v9.9.9",
                 "body": "## Что нового\n- проверка обновлений",
                 "published_at": "2027-01-01T00:00:00Z",
                 "assets": [{"name": "yadirust.zip"}]
@@ -625,7 +625,7 @@ async fn update_check_via_control_api() {
     assert!(u.has_update);
     assert_eq!(
         u.url,
-        "https://github.com/redgitor/yadirust/releases/tag/v9.9.9"
+        "https://github.com/redgitor/diskorust/releases/tag/v9.9.9"
     );
     assert_eq!(u.assets, vec!["yadirust.zip".to_string()]);
     assert!(u.notes.contains("проверка обновлений"));

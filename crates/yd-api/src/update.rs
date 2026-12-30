@@ -7,7 +7,7 @@ use crate::error::{ApiError, ApiResult};
 use serde::{Deserialize, Serialize};
 
 /// Репозиторий проекта на GitHub.
-pub const GITHUB_REPO: &str = "redgitor/yadirust";
+pub const GITHUB_REPO: &str = "redgitor/diskorust";
 /// Базовый адрес GitHub API (подменяется в тестах через `with_base`).
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 
@@ -202,14 +202,14 @@ mod tests {
     async fn fetches_latest_release() {
         let srv = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/repos/redgitor/yadirust/releases/latest"))
+            .and(path("/repos/redgitor/diskorust/releases/latest"))
             .and(header(
                 "user-agent",
                 format!("Diskorust/{}", env!("CARGO_PKG_VERSION")).as_str(),
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "tag_name": "v0.2.0",
-                "html_url": "https://github.com/redgitor/yadirust/releases/tag/v0.2.0",
+                "html_url": "https://github.com/redgitor/diskorust/releases/tag/v0.2.0",
                 "body": "## Что нового\n- проверка обновлений\n- фиксы",
                 "published_at": "2027-01-10T12:00:00Z",
                 "assets": [{"name": "yadirust-0.2.0.zip"}]
@@ -217,13 +217,13 @@ mod tests {
             .mount(&srv)
             .await;
         let c = UpdateClient::with_base(reqwest::Client::new(), srv.uri());
-        let r = c.latest("redgitor/yadirust").await.unwrap();
+        let r = c.latest("redgitor/diskorust").await.unwrap();
         assert_eq!(r.tag, "v0.2.0");
         assert_eq!(r.version, "0.2.0");
         assert!(is_newer(&r.version, "0.1.0"));
         assert_eq!(
             r.url,
-            "https://github.com/redgitor/yadirust/releases/tag/v0.2.0"
+            "https://github.com/redgitor/diskorust/releases/tag/v0.2.0"
         );
         assert_eq!(r.short_notes().as_deref(), Some("Что нового"));
         assert_eq!(r.assets, vec!["yadirust-0.2.0.zip"]);
@@ -237,7 +237,7 @@ mod tests {
             .mount(&srv)
             .await;
         let c = UpdateClient::with_base(reqwest::Client::new(), srv.uri());
-        let e = c.latest("redgitor/yadirust").await.unwrap_err();
+        let e = c.latest("redgitor/diskorust").await.unwrap_err();
         assert_eq!(e.status(), Some(404));
         assert!(e.is_not_found());
     }
@@ -250,7 +250,7 @@ mod tests {
             .mount(&srv)
             .await;
         let c = UpdateClient::with_base(reqwest::Client::new(), srv.uri());
-        let e = c.latest("redgitor/yadirust").await.unwrap_err();
+        let e = c.latest("redgitor/diskorust").await.unwrap_err();
         assert_eq!(e.status(), Some(403));
     }
 }
