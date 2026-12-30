@@ -17,3 +17,7 @@ state.db-*
 dist/
 
 /logo-drafts/
+
+# Черновые макеты и личные заметки — не публикуются
+/sketches/
+/IDEA.md
