@@ -83,18 +83,18 @@ jobs:
       - name: Sign binaries (optional)
         shell: pwsh
         env:
-          YADIRUST_SIGN_PFX_BASE64: ${{ secrets.YADIRUST_SIGN_PFX_BASE64 }}
-          YADIRUST_SIGN_PFX_PASSWORD: ${{ secrets.YADIRUST_SIGN_PFX_PASSWORD }}
+          DISKORUST_SIGN_PFX_BASE64: ${{ secrets.DISKORUST_SIGN_PFX_BASE64 }}
+          DISKORUST_SIGN_PFX_PASSWORD: ${{ secrets.DISKORUST_SIGN_PFX_PASSWORD }}
         run: |
-          if ([string]::IsNullOrWhiteSpace($env:YADIRUST_SIGN_PFX_BASE64)) {
-            Write-Host "Секрет YADIRUST_SIGN_PFX_BASE64 не задан — релиз собирается неподписанным."
+          if ([string]::IsNullOrWhiteSpace($env:DISKORUST_SIGN_PFX_BASE64)) {
+            Write-Host "Секрет DISKORUST_SIGN_PFX_BASE64 не задан — релиз собирается неподписанным."
             Write-Host "Для публичного OSS подключите Azure Trusted Signing или SignPath (см. DEVELOPMENT.md)."
             exit 0
           }
           $pfx = Join-Path $env:RUNNER_TEMP "diskorust-sign.pfx"
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:YADIRUST_SIGN_PFX_BASE64))
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:DISKORUST_SIGN_PFX_BASE64))
           try {
-            $env:YADIRUST_SIGN_PFX = $pfx
+            $env:DISKORUST_SIGN_PFX = $pfx
             & ./scripts/sign-release.ps1
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {

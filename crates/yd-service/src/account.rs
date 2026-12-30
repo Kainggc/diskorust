@@ -1,10 +1,40 @@
 //! Хранение OAuth-токена Яндекс.Диска в диспетчере учётных данных Windows
 //! (через `keyring`). Токен не пишется в файлы и базу приложения.
 
-const SERVICE: &str = "yadirust";
+const SERVICE: &str = "diskorust";
+/// Прежнее имя службы в диспетчере учётных данных — для однократного переноса.
+const LEGACY_SERVICE: &str = "yadirust";
 const USER: &str = "yandex-disk-oauth-token";
 
 const SECRET_USER: &str = "yandex-oauth-client-secret";
+
+/// Прочитать запись из нового хранилища, а если её нет — из старого и перенести.
+fn read_and_migrate(user: &str) -> Option<String> {
+    if let Ok(e) = keyring::Entry::new(SERVICE, user)
+        && let Ok(v) = e.get_password()
+        && !v.trim().is_empty()
+    {
+        return Some(v);
+    }
+    let old = keyring::Entry::new(LEGACY_SERVICE, user).ok()?;
+    let v = old.get_password().ok()?;
+    if v.trim().is_empty() {
+        return None;
+    }
+    if let Ok(new) = keyring::Entry::new(SERVICE, user) {
+        let _ = new.set_password(&v);
+        let _ = old.delete_credential();
+    }
+    Some(v)
+}
+
+fn delete_both(user: &str) {
+    for service in [SERVICE, LEGACY_SERVICE] {
+        if let Ok(e) = keyring::Entry::new(service, user) {
+            let _ = e.delete_credential();
+        }
+    }
+}
 
 fn secret_entry() -> Result<keyring::Entry, keyring::Error> {
     keyring::Entry::new(SERVICE, SECRET_USER)
@@ -13,14 +43,9 @@ fn secret_entry() -> Result<keyring::Entry, keyring::Error> {
 /// Прочитать сохранённый Client secret OAuth-приложения (None — не задан
 /// или хранилище недоступно).
 pub fn load_secret() -> Option<String> {
-    let e = secret_entry().ok()?;
-    match e.get_password() {
-        Ok(s) => {
-            let s = s.trim().to_string();
-            if s.is_empty() { None } else { Some(s) }
-        }
-        Err(_) => None,
-    }
+    let s = read_and_migrate(SECRET_USER)?;
+    let s = s.trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
 }
 
 /// Сохранить Client secret OAuth-приложения в диспетчер учётных данных.
@@ -33,9 +58,7 @@ pub fn save_secret(secret: &str) -> Result<(), String> {
 
 /// Удалить Client secret OAuth-приложения (нет записи — не ошибка).
 pub fn delete_secret() {
-    if let Ok(e) = secret_entry() {
-        let _ = e.delete_credential();
-    }
+    delete_both(SECRET_USER);
 }
 
 fn entry() -> Result<keyring::Entry, keyring::Error> {
@@ -44,14 +67,9 @@ fn entry() -> Result<keyring::Entry, keyring::Error> {
 
 /// Прочитать сохранённый токен (None — не сохранён или недоступен).
 pub fn load_token() -> Option<String> {
-    let e = entry().ok()?;
-    match e.get_password() {
-        Ok(t) => {
-            let t = t.trim().to_string();
-            if t.is_empty() { None } else { Some(t) }
-        }
-        Err(_) => None,
-    }
+    let t = read_and_migrate(USER)?;
+    let t = t.trim().to_string();
+    if t.is_empty() { None } else { Some(t) }
 }
 
 /// Сохранить токен в диспетчер учётных данных.
@@ -64,9 +82,7 @@ pub fn save_token(token: &str) -> Result<(), String> {
 
 /// Удалить сохранённый токен (нет записи — не ошибка).
 pub fn delete_token() {
-    if let Ok(e) = entry() {
-        let _ = e.delete_credential();
-    }
+    delete_both(USER);
 }
 
 /// Метаданные OAuth-токена (кроме самого токена): refresh-токен, время
@@ -91,8 +107,7 @@ fn meta_entry() -> Result<keyring::Entry, keyring::Error> {
 
 /// Прочитать метаданные токена (None — нет записи/пусто/ошибка хранилища).
 pub fn load_token_meta() -> Option<TokenMeta> {
-    let e = meta_entry().ok()?;
-    let raw = e.get_password().ok()?;
+    let raw = read_and_migrate(META_USER)?;
     let meta: TokenMeta = serde_json::from_str(&raw).ok()?;
     if meta.refresh_token.is_none() && meta.expires_at.is_none() && meta.refreshed_at.is_none() {
         None
@@ -112,7 +127,5 @@ pub fn save_token_meta(meta: &TokenMeta) -> Result<(), String> {
 
 /// Удалить метаданные токена (нет записи — не ошибка).
 pub fn delete_token_meta() {
-    if let Ok(e) = meta_entry() {
-        let _ = e.delete_credential();
-    }
+    delete_both(META_USER);
 }

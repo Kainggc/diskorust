@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn long_path_create_write_rename_roundtrip() {
-        let root = std::env::temp_dir().join(format!("yadirust-longpath-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("diskorust-longpath-{}", std::process::id()));
         let mut deep = root.clone();
         for i in 0..10 {
             deep.push(format!("segment-{i:02}-{}", "д".repeat(24)));

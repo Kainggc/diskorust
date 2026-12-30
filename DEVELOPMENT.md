@@ -55,7 +55,7 @@ cargo deny check         # ворота: уязвимости, лицензии,
 Workflow запускается на тег `v*` (или вручную через `workflow_dispatch` с полем `tag`) и:
 
 1. проходит те же ворота (fmt, clippy, tests, `cargo deny check`);
-2. собирает `target/release/{yadirust,diskorust-cli,diskorust-mcp}.exe`;
+2. собирает `target/release/{diskorust,diskorust-cli,diskorust-mcp}.exe`;
 3. генерирует CycloneDX SBOM (`cargo cyclonedx`): `sbom-app.cdx.json`, `sbom-cli.cdx.json`,
    `sbom-mcp.cdx.json`;
 4. опционально подписывает exe (см. ниже, если заданы секреты подписи);
@@ -73,20 +73,20 @@ Workflow запускается на тег `v*` (или вручную чере
 Сертификат не хранится в репозитории. Для публичного OSS-проекта рекомендуются
 Azure Trusted Signing или SignPath for OSS (секреты и подпись на стороне сервиса);
 в этом workflow предусмотрена также подпись через PFX-секрет GitHub:
-`YADIRUST_SIGN_PFX_BASE64` (base64 от .pfx) и `YADIRUST_SIGN_PFX_PASSWORD`.
+`DISKORUST_SIGN_PFX_BASE64` (base64 от .pfx) и `DISKORUST_SIGN_PFX_PASSWORD`.
 Если секрет не задан — шаг подписи пропускается с сообщением, релиз собирается неподписанным.
 
 Локальная подпись — `scripts/sign-release.ps1` (SHA-256 + timestamp, затем проверка
 через `Get-AuthenticodeSignature`):
 
 ```powershell
-$env:YADIRUST_SIGN_PFX = "C:\\certs\\yadirust.pfx"
-$env:YADIRUST_SIGN_PFX_PASSWORD = "..."   # не хранить в git/истории
+$env:DISKORUST_SIGN_PFX = "C:\\certs\\diskorust.pfx"
+$env:DISKORUST_SIGN_PFX_PASSWORD = "..."   # не хранить в git/истории
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\sign-release.ps1
 ```
 
 Вместо PFX можно указать отпечаток сертификата из `CurrentUser\\My`:
-`$env:YADIRUST_SIGN_THUMBPRINT = "..."`. Проверить наличие signtool и среды без
+`$env:DISKORUST_SIGN_THUMBPRINT = "..."`. Проверить наличие signtool и среды без
 подписи: `... scripts\\sign-release.ps1 -CheckOnly`.
 
 ## Крейты

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 ///
 /// **Портативно по умолчанию:** `state.db`, `control.json`, `logs\` лежат в
 /// папке с программой (рядом с `diskorust.exe`). Переопределяется переменной
-/// окружения `YADIRUST_DATA_DIR`.
+/// окружения `DISKORUST_DATA_DIR`.
 #[derive(Clone, Debug)]
 pub struct AppPaths {
     pub data_dir: PathBuf,
@@ -28,9 +28,12 @@ impl AppPaths {
     }
 
     /// Пути по умолчанию: портативно — папка с программой
-    /// (либо `YADIRUST_DATA_DIR`, если задана).
+    /// (либо `DISKORUST_DATA_DIR`, если задана).
     pub fn resolve() -> Self {
-        if let Ok(dir) = std::env::var("YADIRUST_DATA_DIR") {
+        // Старый алиас оставлен для совместимости с прежними сборками.
+        if let Ok(dir) =
+            std::env::var("DISKORUST_DATA_DIR").or_else(|_| std::env::var("YADIRUST_DATA_DIR"))
+        {
             let dir = dir.trim();
             if !dir.is_empty() {
                 return Self {
@@ -235,7 +238,7 @@ pub struct AppSettings {
     pub preserve_root_folder: bool,
     /// Перезаписывать файлы на Диске при выгрузке.
     pub overwrite_uploads: bool,
-    /// Папка скачивания по умолчанию; `None` — «Загрузки\yadirust».
+    /// Папка скачивания по умолчанию; `None` — «Загрузки\Diskorust».
     #[serde(default)]
     pub default_dest_dir: Option<PathBuf>,
     /// Единицы общего счётчика прогресса (по умолчанию МБ — цифры заметнее).
@@ -389,14 +392,18 @@ impl Default for AppSettings {
 
 impl AppSettings {
     /// Действующая папка скачивания по умолчанию: явно заданная или
-    /// «Загрузки\yadirust» в профиле пользователя.
+    /// «Загрузки\Diskorust» в профиле пользователя.
     pub fn default_download_dir(&self) -> PathBuf {
         if let Some(d) = &self.default_dest_dir {
             return d.clone();
         }
         directories::UserDirs::new()
-            .and_then(|u| u.download_dir().map(|d| d.join("yadirust")))
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join("yadirust"))
+            .and_then(|u| u.download_dir().map(|d| d.join("Diskorust")))
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .unwrap_or_default()
+                    .join("Diskorust")
+            })
     }
 }
 
@@ -458,6 +465,6 @@ mod tests {
         };
         assert_eq!(s.default_download_dir(), PathBuf::from("D:/Загрузки"));
         s.default_dest_dir = None;
-        assert!(s.default_download_dir().ends_with("yadirust"));
+        assert!(s.default_download_dir().ends_with("Diskorust"));
     }
 }

@@ -21,7 +21,7 @@ use yd_service::{
 )]
 struct Args {
     /// Путь к control.json (по умолчанию — рядом с diskorust.exe, портативно;
-    /// переопределяется YADIRUST_DATA_DIR).
+    /// переопределяется DISKORUST_DATA_DIR).
     #[arg(long, global = true)]
     control_file: Option<PathBuf>,
     #[command(subcommand)]

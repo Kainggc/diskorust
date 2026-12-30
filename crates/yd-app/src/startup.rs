@@ -14,7 +14,8 @@ const LOG_ARCHIVE_PREFIX: &str = "diskorust-";
 const MAX_LOG_ARCHIVES: usize = 7;
 /// Фильтр по умолчанию: свои крейты — `info`, остальные — `warn`; `RUST_LOG`
 /// переопределяет (например, `RUST_LOG=debug`).
-const DEFAULT_LOG_FILTER: &str = "warn,diskorust=info,yadirust=info,yd_app=info,yd_engine=info,yd_service=info,yd_api=info,yd_core=info";
+const DEFAULT_LOG_FILTER: &str =
+    "warn,diskorust=info,yd_app=info,yd_engine=info,yd_service=info,yd_api=info,yd_core=info";
 
 /// Ошибка проверки единственного экземпляра.
 #[derive(Debug)]
@@ -32,7 +33,7 @@ pub(crate) struct InstanceGuard {
 #[cfg(windows)]
 unsafe impl Send for InstanceGuard {}
 
-/// Имя мьютекса для папки данных: `Local\YadirustData_<hash>` (в Windows
+/// Имя мьютекса для папки данных: `Local\DiskorustData_<hash>` (в Windows
 /// путь приводится к нижнему регистру — одна папка = один экземпляр).
 fn mutex_name(paths: &AppPaths) -> String {
     let abs = std::path::absolute(&paths.data_dir).unwrap_or_else(|_| paths.data_dir.clone());
@@ -47,7 +48,7 @@ fn mutex_name(paths: &AppPaths) -> String {
         h ^= *b as u64;
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("Local\\YadirustData_{h:016x}")
+    format!("Local\\DiskorustData_{h:016x}")
 }
 
 /// Захватить мьютекс единственного экземпляра для папки данных.
@@ -142,10 +143,10 @@ pub(crate) fn log_startup(logs_dir: &Path, msg: &str) {
     log_line(logs_dir, "startup.log", &format!("[{}] {msg}", timestamp()));
 }
 
-/// Окно с сообщением (MessageBoxW). `YADIRUST_NO_DIALOG=1` подавляет окна
+/// Окно с сообщением (MessageBoxW). `DISKORUST_NO_DIALOG=1` подавляет окна
 /// (автотесты/скрипты), чтобы процесс не ждал нажатия кнопки.
 fn dialog(title: &str, text: &str, error: bool) {
-    if std::env::var_os("YADIRUST_NO_DIALOG").is_some() {
+    if std::env::var_os("DISKORUST_NO_DIALOG").is_some() {
         return;
     }
     #[cfg(windows)]
@@ -399,7 +400,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("yadirust-{tag}-{}-{nanos}", std::process::id()))
+        std::env::temp_dir().join(format!("diskorust-{tag}-{}-{nanos}", std::process::id()))
     }
 
     #[test]
@@ -421,8 +422,8 @@ mod tests {
 
     #[test]
     fn mutex_name_ignores_windows_case() {
-        let a = AppPaths::with_data_dir("C:\\Temp\\YadirustCaseTest");
-        let b = AppPaths::with_data_dir("c:\\temp\\yadirustcasetest");
+        let a = AppPaths::with_data_dir("C:\\Temp\\DiskorustCaseTest");
+        let b = AppPaths::with_data_dir("c:\\temp\\diskorustcasetest");
         if cfg!(windows) {
             assert_eq!(mutex_name(&a), mutex_name(&b));
         } else {

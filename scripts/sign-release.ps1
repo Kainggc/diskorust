@@ -8,15 +8,15 @@
 
 Сертификат не хранится в репозитории. Варианты:
 
-  * PFX-файл:       $env:YADIRUST_SIGN_PFX = "C:\certs\diskorust.pfx"
+  * PFX-файл:       $env:DISKORUST_SIGN_PFX = "C:\certs\diskorust.pfx"
 
-                    $env:YADIRUST_SIGN_PFX_PASSWORD = "..."   (или пусто, если без пароля)
+                    $env:DISKORUST_SIGN_PFX_PASSWORD = "..."   (или пусто, если без пароля)
 
   * сертификат в хранилище CurrentUser\My:
 
-                    $env:YADIRUST_SIGN_THUMBPRINT = "0123456789ABCDEF..."
+                    $env:DISKORUST_SIGN_THUMBPRINT = "0123456789ABCDEF..."
 
-  * путь к signtool: $env:YADIRUST_SIGNTOOL (иначе ищется в Windows Kits).
+  * путь к signtool: $env:DISKORUST_SIGNTOOL (иначе ищется в Windows Kits).
 
 
 
@@ -32,11 +32,11 @@ param(
 
     [string[]]$Files = @(),
 
-    [string]$PfxPath = $env:YADIRUST_SIGN_PFX,
+    [string]$PfxPath = $env:DISKORUST_SIGN_PFX,
 
-    [string]$PfxPassword = $env:YADIRUST_SIGN_PFX_PASSWORD,
+    [string]$PfxPassword = $env:DISKORUST_SIGN_PFX_PASSWORD,
 
-    [string]$Thumbprint = $env:YADIRUST_SIGN_THUMBPRINT,
+    [string]$Thumbprint = $env:DISKORUST_SIGN_THUMBPRINT,
 
     [string]$TimestampUrl = "http://timestamp.digicert.com",
 
@@ -54,9 +54,9 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 
 function Find-SignTool {
 
-    if ($env:YADIRUST_SIGNTOOL -and (Test-Path -LiteralPath $env:YADIRUST_SIGNTOOL)) {
+    if ($env:DISKORUST_SIGNTOOL -and (Test-Path -LiteralPath $env:DISKORUST_SIGNTOOL)) {
 
-        return $env:YADIRUST_SIGNTOOL
+        return $env:DISKORUST_SIGNTOOL
 
     }
 
@@ -124,13 +124,13 @@ if ($CheckOnly) {
 
     Write-Host "signtool: $signTool"
 
-    if ($hasPfx) { Write-Host "PFX: YADIRUST_SIGN_PFX задан" }
+    if ($hasPfx) { Write-Host "PFX: DISKORUST_SIGN_PFX задан" }
 
-    else { Write-Host "PFX: не задан (YADIRUST_SIGN_PFX)" }
+    else { Write-Host "PFX: не задан (DISKORUST_SIGN_PFX)" }
 
     if ($hasThumb) { Write-Host "Thumbprint: задан" }
 
-    else { Write-Host "Thumbprint: не задан (YADIRUST_SIGN_THUMBPRINT)" }
+    else { Write-Host "Thumbprint: не задан (DISKORUST_SIGN_THUMBPRINT)" }
 
     exit 0
 
@@ -140,7 +140,7 @@ if ($CheckOnly) {
 
 if (-not $hasPfx -and -not $hasThumb) {
 
-    Write-Error "Не задан сертификат: установите YADIRUST_SIGN_PFX (и YADIRUST_SIGN_PFX_PASSWORD) или YADIRUST_SIGN_THUMBPRINT"
+    Write-Error "Не задан сертификат: установите DISKORUST_SIGN_PFX (и DISKORUST_SIGN_PFX_PASSWORD) или DISKORUST_SIGN_THUMBPRINT"
 
     exit 2
 

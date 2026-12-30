@@ -212,7 +212,7 @@ mod tests {
                 "html_url": "https://github.com/redgitor/diskorust/releases/tag/v0.2.0",
                 "body": "## Что нового\n- проверка обновлений\n- фиксы",
                 "published_at": "2027-01-10T12:00:00Z",
-                "assets": [{"name": "yadirust-0.2.0.zip"}]
+                "assets": [{"name": "diskorust-0.2.0.zip"}]
             })))
             .mount(&srv)
             .await;
@@ -226,7 +226,7 @@ mod tests {
             "https://github.com/redgitor/diskorust/releases/tag/v0.2.0"
         );
         assert_eq!(r.short_notes().as_deref(), Some("Что нового"));
-        assert_eq!(r.assets, vec!["yadirust-0.2.0.zip"]);
+        assert_eq!(r.assets, vec!["diskorust-0.2.0.zip"]);
     }
 
     #[tokio::test]

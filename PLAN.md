@@ -148,7 +148,7 @@ Yadisk-rust/
 
 ### 3.7 Данные и настройки
 
-Рядом с программой (папка с `diskorust.exe`, портативно по умолчанию; переопределяется `YADIRUST_DATA_DIR`):
+Рядом с программой (папка с `diskorust.exe`, портативно по умолчанию; переопределяется `DISKORUST_DATA_DIR`):
 - `state.db` — база redb: таблицы `tasks`, `task_files`, `settings`;
 - `control.json` — порт и токен контрольного API (только пока приложение запущено);
 - `token.bin`/`token` — OAuth-токен (хранить в Windows Credential Manager через `keyring` — предпочтительно; уточнить у автора: keyring или файл в APPDATA);
@@ -223,7 +223,7 @@ write-транзакции. Реализация — `yd-core::store`, покр�
 
 Идеи и вопросы автора (28.12.2026):
 8. **Статус подключения — только Яндекс (решение автора: общий интернет не показывать).** IP клиента берётся с эндпоинта Яндекса `ipv4-internet.yandex.net/api/v0/ip` (обязательны Origin/Referer, иначе `"127.0.0.1"`), гео по этому IP — `ipwho.is/<ip>`. В шапке/CLI: «Яндекс видит: Russian Federation (RU) — Moscow · 203.0.113.10 · PJSC Rostelecom». Так видно, пущен ли трафик к Яндексу через VPN или напрямую (проверено на живом VPN автора: Яндекс шёл напрямую через Ростелеком при включённом VPN). `ConnectionInfo::summary_ru()`; `GET /api/v1/connection`.
-9. **Папка скачивания.** `AppSettings.default_dest_dir` (по умолчанию `Загрузки\yadirust`), `PATCH /api/v1/settings`; у задачи `dest_dir: null` → папка по умолчанию; выбор другой папки — поле + «Обзор…». `GET /api/v1/settings` возвращает и `default_dest_dir` (действующую).
+9. **Папка скачивания.** `AppSettings.default_dest_dir` (по умолчанию `Загрузки\Diskorust`), `PATCH /api/v1/settings`; у задачи `dest_dir: null` → папка по умолчанию; выбор другой папки — поле + «Обзор…». `GET /api/v1/settings` возвращает и `default_dest_dir` (действующую).
 10. **Публичная ссылка при выгрузке — да.** `PUT /v1/disk/resources/publish?path=` → `Link` → `GET href` → `public_url`/`public_key`; отмена — `PUT /v1/disk/resources/unpublish?path=`. Добавить в этап 10 (кнопка «Опубликовать» и копирование ссылки).
 11. **Облако Mail.ru — только анализ:** `docs/analysis-mailru-cloud.md`; в v1 не входит (решение за автором).
 

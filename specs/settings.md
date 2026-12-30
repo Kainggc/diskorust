@@ -15,7 +15,7 @@
 | `keep_part_on_cancel` | true | оставлять `.part` после отмены |
 | `preserve_root_folder` | true | сохранять корневую папку ссылки |
 | `overwrite_uploads` | false | перезаписывать при выгрузке |
-| `default_dest_dir` | None → `Загрузки\yadirust` | папка скачивания по умолчанию |
+| `default_dest_dir` | None → `Загрузки\Diskorust` | папка скачивания по умолчанию |
 | `total_format` | МБ | единицы общего счётчика |
 | `files_format` | ГБ | единицы размеров файлов |
 | `log_open` | false | журнал развёрнут |
@@ -47,14 +47,14 @@
 
 ## Секреты
 
-- **S-5. OAuth-токен и Client secret — в диспетчере учётных данных Windows** (`keyring`, служба `yadirust`): access-токен `yandex-disk-oauth-token`, метаданные токена (refresh-токен, `expires_at`, `refreshed_at` — JSON) `yandex-disk-oauth-meta`, секрет `yandex-oauth-client-secret`. В файлы и `state.db` не пишутся. `AppSettings.oauth_client_secret` помечен `skip_serializing`; при запуске старый секрет из `state.db` переносится в хранилище, стирается из настроек и база сжимается (`Store::compact`, `CompactionMode::Maximum`) — остатков секрета в файле нет. Ошибка хранилища при сохранении секрета → 400, остальные настройки не меняются; ошибка сохранения access-токена в `set_token` → 500 `token_save_failed` с откатом токена (аккаунт не считается подключённым). Секрет наружу не отдаётся: в ответах API/MCP поле всегда `null`, признак — `oauth_client_secret_set`.
+- **S-5. OAuth-токен и Client secret — в диспетчере учётных данных Windows** (`keyring`, служба `diskorust`): access-токен `yandex-disk-oauth-token`, метаданные токена (refresh-токен, `expires_at`, `refreshed_at` — JSON) `yandex-disk-oauth-meta`, секрет `yandex-oauth-client-secret`. В файлы и `state.db` не пишутся. `AppSettings.oauth_client_secret` помечен `skip_serializing`; при запуске старый секрет из `state.db` переносится в хранилище, стирается из настроек и база сжимается (`Store::compact`, `CompactionMode::Maximum`) — остатков секрета в файле нет. Ошибка хранилища при сохранении секрета → 400, остальные настройки не меняются; ошибка сохранения access-токена в `set_token` → 500 `token_save_failed` с откатом токена (аккаунт не считается подключённым). Секрет наружу не отдаётся: в ответах API/MCP поле всегда `null`, признак — `oauth_client_secret_set`.
   Проверка: `settings_api_does_not_leak_oauth_secret`, живая проверка (`cmdkey /list`, `grep oauth_client_secret state.db` = 0).
 - **S-6. Права на файлы.** `control.json` пишется атомарно (temp-файл в той же папке + `MoveFileExW` с заменой; `file_acl::write_atomic_file`) и наследует обычные права папки данных — owner-only DACL не ставится, чтобы после переустановки Windows новый пользователь мог открыть базу и заменить устаревший `control.json` (N-26). `state.db` и `logs` также наследуют права папки; старые owner-only DACL от 0.9.x возвращаются к наследованию при запуске (`file_acl::restore_inherited_acl`).
   Проверка: `file_acl::tests::{write_atomic_file_inherits_folder_dacl, restore_inherited_acl_removes_private_dacl}`, `service::tests::old_private_state_db_acl_is_restored_to_inherited`.
 
 ## Портативность и расположение данных
 
-- **S-7. Портативные данные.** По умолчанию всё рядом с `diskorust.exe`: `state.db`, `control.json`, `logs\`. Переопределение — переменная окружения `YADIRUST_DATA_DIR`. `%APPDATA%` не используется; старые данные из `%APPDATA%\YaDiskRust` при первом запуске переносятся.
+- **S-7. Портативные данные.** По умолчанию всё рядом с `diskorust.exe`: `state.db`, `control.json`, `logs\`. Переопределение — переменная окружения `DISKORUST_DATA_DIR`. `%APPDATA%` не используется; старые данные из `%APPDATA%\YaDiskRust` при первом запуске переносятся.
   Проверка: `control_info_roundtrip`, живая проверка.
 - **S-8. Токен/секрет общие на пользователя Windows.** Хранилище ключей не привязано к папке программы: копии Diskorust на одном ПК видят один аккаунт; задачи, настройки и публичные ссылки у каждой копии свои (в её `state.db`). Отключение аккаунта (`logout`) удаляет токен для всех копий.
   Проверка: вручную (следствие S-5).

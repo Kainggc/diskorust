@@ -69,7 +69,7 @@ const WRITE_TOOLS: &[&str] = &[
 )]
 struct Args {
     /// Путь к control.json запущенного приложения (по умолчанию — рядом с
-    /// diskorust.exe, портативно; переопределяется YADIRUST_DATA_DIR).
+    /// diskorust.exe, портативно; переопределяется DISKORUST_DATA_DIR).
     #[arg(long)]
     control_file: Option<PathBuf>,
 

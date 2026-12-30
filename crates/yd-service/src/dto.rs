@@ -244,7 +244,7 @@ pub struct SettingsResponse {
     /// Настройки; секрет OAuth-приложения (`oauth_client_secret`) через API
     /// НЕ отдаётся — всегда `None`, признак заданности в `oauth_client_secret_set`.
     pub settings: AppSettings,
-    /// Действующая папка скачивания по умолчанию (с учётом «Загрузки\\yadirust»).
+    /// Действующая папка скачивания по умолчанию (с учётом «Загрузки\\Diskorust»).
     pub default_dest_dir: PathBuf,
     /// Задан ли секрет OAuth-приложения (само значение наружу не уходит —
     /// ни в loopback API, ни в MCP-инструмент `yd_get_settings`).

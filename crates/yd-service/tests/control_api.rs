@@ -602,7 +602,7 @@ async fn update_check_via_control_api() {
                 "html_url": "https://github.com/redgitor/diskorust/releases/tag/v9.9.9",
                 "body": "## Что нового\n- проверка обновлений",
                 "published_at": "2027-01-01T00:00:00Z",
-                "assets": [{"name": "yadirust.zip"}]
+                "assets": [{"name": "diskorust.zip"}]
             }))
         }),
     );
@@ -627,7 +627,7 @@ async fn update_check_via_control_api() {
         u.url,
         "https://github.com/redgitor/diskorust/releases/tag/v9.9.9"
     );
-    assert_eq!(u.assets, vec!["yadirust.zip".to_string()]);
+    assert_eq!(u.assets, vec!["diskorust.zip".to_string()]);
     assert!(u.notes.contains("проверка обновлений"));
     // Время проверки сохранилось (для автопроверки раз в сутки).
     let s = client.get_settings().await.unwrap();
