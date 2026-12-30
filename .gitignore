@@ -15,3 +15,5 @@ logs/
 state.db
 state.db-*
 dist/
+
+/logo-drafts/

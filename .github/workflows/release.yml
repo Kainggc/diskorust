@@ -35,7 +35,35 @@ jobs:
           cargo test --workspace
           cargo deny check
       - name: Build release
-        run: cargo build --release -p yd-app -p yd-cli -p yd-mcp
+        shell: pwsh
+        run: |
+          # Не встраивать в бинарник путь сборки и имя пользователя в файлах зависимостей.
+          $env:RUSTFLAGS = "--remap-path-prefix=$env:GITHUB_WORKSPACE=. --remap-path-prefix=$env:USERPROFILE=~"
+          cargo build --release -p yd-app -p yd-cli -p yd-mcp
+          # C-зависимости (aws-lc-sys) встраивают путь пользователя через __FILE__;
+          # заменяем его на нейтральный той же длины, чтобы exe не выдавал имя.
+          $userDir = $env:USERPROFILE
+          $leaf = Split-Path $userDir -Leaf
+          if ($leaf.Length -ge 4) {
+            $neutral = (Split-Path $userDir -Parent) + "\user" + ("0" * ($leaf.Length - 4))
+            foreach ($exe in @("target\release\diskorust.exe","target\release\diskorust-mcp.exe","target\release\diskorust-cli.exe")) {
+              $bytes = [IO.File]::ReadAllBytes($exe)
+              $oldB = [Text.Encoding]::UTF8.GetBytes($userDir)
+              $newB = [Text.Encoding]::UTF8.GetBytes($neutral)
+              $list = New-Object System.Collections.Generic.List[byte]
+              $i = 0
+              while ($i -lt $bytes.Length) {
+                $hit = $false
+                if ($i + $oldB.Length -le $bytes.Length) {
+                  $hit = $true
+                  for ($j = 0; $j -lt $oldB.Length; $j++) { if ($bytes[$i + $j] -ne $oldB[$j]) { $hit = $false; break } }
+                }
+                if ($hit) { $list.AddRange($newB); $i += $oldB.Length }
+                else { $list.Add($bytes[$i]); $i++ }
+              }
+              [IO.File]::WriteAllBytes($exe, $list.ToArray())
+            }
+          }
       - name: SBOM (CycloneDX)
         shell: pwsh
         run: |
