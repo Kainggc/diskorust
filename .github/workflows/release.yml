@@ -74,11 +74,14 @@ jobs:
             @{ Crate = "yd-mcp"; File = "sbom-mcp.cdx.json" }
           )
           foreach ($p in $pkgs) {
-            cargo cyclonedx --manifest-path "crates/$($p.Crate)/Cargo.toml" --format json --all --override-filename $p.File
-            $found = Get-ChildItem -Recurse -File -Filter $p.File | Select-Object -First 1
-            if (-not $found) { throw "SBOM не найден: $($p.File)" }
-            Copy-Item -LiteralPath $found.FullName -Destination $p.File -Force
-            Write-Host "SBOM: $($p.File) ($($found.Length) байт)"
+            # cargo-cyclonedx добавляет .json к --override-filename и пишет SBOM
+            # каждого крейта в его папку; берём именно нужный крейт.
+            $base = $p.File -replace '\.json$', ''
+            cargo cyclonedx --manifest-path "crates/$($p.Crate)/Cargo.toml" --format json --all --override-filename $base
+            $src = "crates/$($p.Crate)/$($p.File)"
+            if (-not (Test-Path -LiteralPath $src)) { throw "SBOM не найден: $src" }
+            Copy-Item -LiteralPath $src -Destination $p.File -Force
+            Write-Host "SBOM: $($p.File) ($((Get-Item $p.File).Length) байт)"
           }
       - name: Sign binaries (optional)
         shell: pwsh
