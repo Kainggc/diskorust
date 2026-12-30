@@ -12,12 +12,31 @@ pub const DEFAULT_API_BASE: &str = "https://cloud-api.yandex.net";
 /// бесконечного зависания слота.
 pub const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Отдельный таймаут для PUT-запроса выгрузки. В `reqwest` read-timeout
+/// запускается сразу при создании запроса и ждёт заголовки ответа, покрывая
+/// в том числе отправку тела: 16 МиБ на канале медленнее ~2,2 Мбит/с
+/// отправляются дольше 60 секунд, поэтому обычного таймаута не хватает.
+pub const DEFAULT_UPLOAD_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
+fn build_http_client(read_timeout: std::time::Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("Diskorust/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(read_timeout)
+        .pool_max_idle_per_host(64)
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .build()
+        .expect("не удалось создать HTTP-клиент")
+}
+
 /// Клиент API Яндекс.Диска.
 ///
 /// Потокобезопасен, клонируется дёшево (внутри `reqwest::Client`).
 #[derive(Clone)]
 pub struct DiskClient {
     http: reqwest::Client,
+    /// Отдельный клиент для PUT-выгрузки: у неё длинный таймаут на чанк.
+    upload_http: reqwest::Client,
     api_base: String,
     /// Токен внутри `Arc<RwLock>`: клоны клиента (движок, сервис) видят его смену.
     token: Arc<RwLock<Option<String>>>,
@@ -42,24 +61,36 @@ impl DiskClient {
 
     /// Клиент с произвольным базовым URL (для тестов/wiremock).
     pub fn with_base(api_base: impl Into<String>, token: Option<String>) -> Self {
-        Self::with_base_and_timeout(api_base, token, DEFAULT_READ_TIMEOUT)
+        Self::with_timeouts(
+            api_base,
+            token,
+            DEFAULT_READ_TIMEOUT,
+            DEFAULT_UPLOAD_READ_TIMEOUT,
+        )
     }
 
+    /// Клиент с заданным таймаутом API/скачивания; для PUT-выгрузки
+    /// используется тот же таймаут (нужно в тестах, чтобы не ждать 300 с).
+    #[cfg(test)]
     fn with_base_and_timeout(
         api_base: impl Into<String>,
         token: Option<String>,
         read_timeout: std::time::Duration,
     ) -> Self {
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("Diskorust/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .read_timeout(read_timeout)
-            .pool_max_idle_per_host(64)
-            .pool_idle_timeout(std::time::Duration::from_secs(90))
-            .build()
-            .expect("не удалось создать HTTP-клиент");
+        Self::with_timeouts(api_base, token, read_timeout, read_timeout)
+    }
+
+    fn with_timeouts(
+        api_base: impl Into<String>,
+        token: Option<String>,
+        read_timeout: std::time::Duration,
+        upload_read_timeout: std::time::Duration,
+    ) -> Self {
+        let http = build_http_client(read_timeout);
+        let upload_http = build_http_client(upload_read_timeout);
         Self {
             http,
+            upload_http,
             api_base: api_base.into().trim_end_matches('/').to_string(),
             token: Arc::new(RwLock::new(token)),
         }
@@ -284,7 +315,7 @@ impl DiskClient {
         body: reqwest::Body,
     ) -> ApiResult<u16> {
         let mut rb = self
-            .http
+            .upload_http
             .put(href)
             .header(reqwest::header::CONTENT_LENGTH, len);
         if ranged {
@@ -628,5 +659,45 @@ mod stall_tests {
             Ok(Err(_)) => {}
             other => panic!("ожидалась ошибка чтения по таймауту, получено {other:?}"),
         }
+    }
+
+    /// PUT-выгрузка должна ходить через клиент с отдельным upload-таймаутом,
+    /// а не через общий 5-секундный клиент API.
+    #[tokio::test]
+    async fn upload_put_uses_separate_upload_timeout() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                std::thread::sleep(Duration::from_millis(1500));
+                let _ = s.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+                let _ = s.flush();
+            }
+        });
+        let client = DiskClient::with_timeouts(
+            format!("http://{addr}"),
+            None,
+            Duration::from_secs(5),
+            Duration::from_millis(300),
+        );
+        let started = std::time::Instant::now();
+        let err = client
+            .upload_put(
+                &format!("http://{addr}/put"),
+                5,
+                reqwest::Body::from("hello"),
+            )
+            .await
+            .unwrap_err();
+        match &err {
+            ApiError::Http(e) => assert!(e.is_timeout(), "ожидался таймаут, получено {e:?}"),
+            other => panic!("ожидалась сетевая ошибка таймаута, получено {other:?}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(1200),
+            "выгрузка должна оборваться по upload-таймауту (300 мс), а не ждать 5 с"
+        );
     }
 }
