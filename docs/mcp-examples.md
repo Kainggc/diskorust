@@ -1,7 +1,7 @@
 # MCP: примеры применения Diskorust в связке с ИИ-агентом
 
 `diskorust-mcp` — локальный MCP-сервер (stdio): отдаёт агенту инструменты Diskorust.
-Требования: запущен GUI `diskorust.exe` (он владеет задачами и контрольным API),
+Требования: запущен GUI Diskorust (`diskorust.exe` на Windows / `Diskorust.app` на macOS — он владеет задачами и контрольным API),
 сервер прописан в конфиг агента, например в Hermes. **Включение и права задаются
 в самом Diskorust: «Настройки» → вкладка «MCP»:**
 
@@ -12,15 +12,21 @@
   выгрузка, публикация/снятие с публикации, проверка новых файлов и управление задачами.
 - «Разрешённые папки» — добавьте папки, в которых агенту можно читать локальные
   файлы для выгрузки и писать при скачивании (папка загрузок по умолчанию
-  разрешена всегда). Пути только абсолютные, например `D:\Render`.
+  разрешена всегда). Пути только абсолютные, например `D:\Render` (Windows) или `/Users/you/Render` (macOS).
 
 Переключатели действуют сразу — перезапуск MCP-сервера и агента не нужен. В
 конфиге агента достаточно команды без аргументов:
 
 ```yaml
+# Windows:
 mcp_servers:
   diskorust:
-    command: C:\Diskorust\diskorust-mcp.exe
+    command: 'C:\Diskorust\diskorust-mcp.exe'
+
+# macOS:
+mcp_servers:
+  diskorust:
+    command: '/Applications/Diskorust.app/Contents/MacOS/diskorust-mcp'
 ```
 
 `yd_add_download.dest_dir` и `yd_add_upload.paths` должны быть абсолютными путями

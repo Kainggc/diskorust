@@ -40,17 +40,19 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release --workspace
 scripts/package-macos.sh --skip-build
-# Результат: dist/Diskorust.app (ad-hoc codesign) и dist/diskorust-<версия>-macos-<arch>.dmg
+# Результат: dist/Diskorust.app (ad-hoc codesign), dist/diskorust-<версия>-macos-<arch>.dmg и dist/SHA256SUMS-macos-<arch>.txt
 ```
 
 Особенности macOS-порта:
 
 - Хранилище данных по умолчанию — `~/Library/Application Support/Diskorust` (вне `.app`-бандла, с правами `0600` на `control.json`); переопределяется `DISKORUST_DATA_DIR` или файлом-маркером `diskorust.portable` рядом с бинарём вне `.app`.
-- OAuth-токен и Client secret хранятся в связке ключей macOS (Keychain) через `keyring` (`apple-native-keyring-store`).
-- Единственный экземпляр на папку данных обеспечивается файловой блокировкой `File::try_lock` (`.diskorust.lock`).
+- OAuth-токен, refresh-токен и Client secret хранятся в одной записи связки ключей macOS (`diskorust`/`yandex-oauth-bundle`) через `keyring` (`apple-native-keyring-store`) с кэшем в памяти; все тесты `yd-service` изолированы (`persist_token = false`) и не обращаются к системному Keychain.
+- Выгрузка на Яндекс.Диск использует отдельный `upload_http` клиент с `DEFAULT_UPLOAD_READ_TIMEOUT = 300s` и переполучением upload-ссылки при сетевом обрыве/HTTP 400 одиночного `PUT`.
+- Единственный экземпляр на папку данных обеспечивается файловой блокировкой `File::try_lock` (`.diskorust.lock`), а при выходе (`on_app_quit`) `control.json` гарантированно удаляется.
 - Звуковые уведомления работают через `/usr/bin/afplay` (системные `/System/Library/Sounds/{Glass,Basso}.aiff` или пользовательские `.wav`/`.aiff`/`.caf`/`.mp3`/`.m4a`).
 - Файловые диалоги используют асинхронный `rfd::AsyncFileDialog` (без блокировки главного потока AppKit), открытие ссылок и папок в Finder — через нативные `gpui` API (`open_url` / `open_with_system`), меню приложения и сочетания `⌘Q`/`⌘W`/`⌘C`/`⌘V`/`⌘X`/`⌘A`/`⌘Z` настроены в `yd-app`.
 - Учтены особенности APFS: регистронезависимые ключи коллизий (`path_key`, `normalize_key`, `path_is_within`) и ограничение длины имени компонента в 255 байт UTF-8 (с запасом под `.part`).
+- В `.github/workflows/ci.yml` и `.github/workflows/release.yml` добавлены macOS-джобы (`macos-15`), автоматически собирающие и прикладывающие `diskorust-<версия>-macos-arm64.dmg` и `SHA256SUMS-macos-arm64.txt` к GitHub Release.
 
 ## Проверка зависимостей и CI
 

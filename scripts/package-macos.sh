@@ -27,13 +27,14 @@ for arg in "$@"; do
     esac
 done
 
-VERSION="$(awk -F'"' '/^version = / { print $2; exit }' "$ROOT/Cargo.toml")"
+VERSION="${RELEASE_VERSION:-$(awk -F'"' '/^version = / { print $2; exit }' "$ROOT/Cargo.toml")}"
 ARCH="$(uname -m)"
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
 DIST_DIR="$ROOT/dist"
 APP_BUNDLE="$DIST_DIR/Diskorust.app"
 DMG_NAME="diskorust-${VERSION}-macos-${ARCH}.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
+SUMS_PATH="$DIST_DIR/SHA256SUMS-macos-${ARCH}.txt"
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
     echo "==> Building release binaries (yd-app, yd-cli, yd-mcp)..."
@@ -133,11 +134,12 @@ if [[ "$NO_DMG" -eq 0 ]]; then
         -format UDZO \
         "$DMG_PATH" >/dev/null
 
-    shasum -a 256 "$DMG_PATH"
+    (cd "$DIST_DIR" && shasum -a 256 "$DMG_NAME" > "$(basename "$SUMS_PATH")")
+    cat "$SUMS_PATH"
 fi
 
 echo "==> Done:"
 ls -lh "$APP_BUNDLE/Contents/MacOS/"
 if [[ "$NO_DMG" -eq 0 ]]; then
-    ls -lh "$DMG_PATH"
+    ls -lh "$DMG_PATH" "$SUMS_PATH"
 fi
