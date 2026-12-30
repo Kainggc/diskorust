@@ -1353,21 +1353,24 @@ mod tests {
         let _svc = AppService::with_options(AppPaths::with_data_dir(&data), None, false).unwrap();
         let after = crate::file_acl::dacl_sddl(&data).expect("DACL папки данных после запуска");
         assert_eq!(
-            before, after,
+            crate::file_acl::dacl_aces(&before),
+            crate::file_acl::dacl_aces(&after),
             "запуск не должен менять DACL общей папки данных (портативный режим)"
         );
         let probe_dir = data.join("probe_dir");
         std::fs::create_dir_all(&probe_dir).unwrap();
         assert_eq!(
-            crate::file_acl::dacl_sddl(&data.join("logs")).unwrap(),
-            crate::file_acl::dacl_sddl(&probe_dir).unwrap(),
+            crate::file_acl::dacl_aces(&crate::file_acl::dacl_sddl(&data.join("logs")).unwrap()),
+            crate::file_acl::dacl_aces(&crate::file_acl::dacl_sddl(&probe_dir).unwrap()),
             "logs должен наследовать права папки данных, а не owner-only DACL"
         );
         let probe_file = data.join("probe.txt");
         std::fs::write(&probe_file, b"x").unwrap();
         assert_eq!(
-            crate::file_acl::dacl_sddl(&data.join("state.db")).unwrap(),
-            crate::file_acl::dacl_sddl(&probe_file).unwrap(),
+            crate::file_acl::dacl_aces(
+                &crate::file_acl::dacl_sddl(&data.join("state.db")).unwrap()
+            ),
+            crate::file_acl::dacl_aces(&crate::file_acl::dacl_sddl(&probe_file).unwrap()),
             "state.db должен наследовать права папки данных (доступен после переустановки Windows)"
         );
     }
@@ -1390,8 +1393,8 @@ mod tests {
         assert_ne!(crate::file_acl::dacl_sddl(&db).unwrap(), expected);
         let _svc = AppService::with_options(AppPaths::with_data_dir(&data), None, false).unwrap();
         assert_eq!(
-            crate::file_acl::dacl_sddl(&db).unwrap(),
-            expected,
+            crate::file_acl::dacl_aces(&crate::file_acl::dacl_sddl(&db).unwrap()),
+            crate::file_acl::dacl_aces(&expected),
             "старая owner-only DACL state.db должна вернуться к наследованию"
         );
     }

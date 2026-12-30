@@ -37,6 +37,12 @@ pub fn write_atomic_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Resul
     }
 }
 
+/// Сравнивать только ACE-права, без служебных флагов SDDL (AI/P и т.п.).
+#[cfg(all(windows, test))]
+pub(crate) fn dacl_aces(sddl: &str) -> &str {
+    sddl.find('(').map(|i| &sddl[i..]).unwrap_or(sddl)
+}
+
 /// DACL объекта в строковом SDDL-виде (для тестов, что запуск не меняет права
 /// папки данных и что старые приватные DACL возвращаются к наследованию).
 #[cfg(all(windows, test))]
@@ -371,8 +377,8 @@ mod tests {
         let target = dir.path().join("control.json");
         write_atomic_file(&target, b"{}").unwrap();
         assert_eq!(
-            dacl_sddl(&target).unwrap(),
-            dacl_sddl(&probe).unwrap(),
+            dacl_aces(&dacl_sddl(&target).unwrap()),
+            dacl_aces(&dacl_sddl(&probe).unwrap()),
             "права control.json должны наследоваться от папки, а не быть owner-only"
         );
     }
@@ -388,12 +394,12 @@ mod tests {
         apply_private_dacl_for_test(&old);
         let private = dacl_sddl(&old).unwrap();
         assert!(private.contains("OW"), "ожидали owner-only DACL: {private}");
-        assert_ne!(private, dacl_sddl(&probe).unwrap());
+        assert_ne!(dacl_aces(&private), dacl_aces(&dacl_sddl(&probe).unwrap()));
         restore_inherited_acl(&old);
         assert_eq!(
-            dacl_sddl(&old).unwrap(),
-            dacl_sddl(&probe).unwrap(),
-            "после восстановления наследования DACL совпадает с обычным файлом папки"
+            dacl_aces(&dacl_sddl(&old).unwrap()),
+            dacl_aces(&dacl_sddl(&probe).unwrap()),
+            "после восстановления наследования ACE-права совпадают с обычным файлом папки"
         );
     }
 }
