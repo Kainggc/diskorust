@@ -30,10 +30,7 @@ impl AppPaths {
     /// Пути по умолчанию: портативно — папка с программой
     /// (либо `DISKORUST_DATA_DIR`, если задана).
     pub fn resolve() -> Self {
-        // Старый алиас оставлен для совместимости с прежними сборками.
-        if let Ok(dir) =
-            std::env::var("DISKORUST_DATA_DIR").or_else(|_| std::env::var("YADIRUST_DATA_DIR"))
-        {
+        if let Ok(dir) = std::env::var("DISKORUST_DATA_DIR") {
             let dir = dir.trim();
             if !dir.is_empty() {
                 return Self {
