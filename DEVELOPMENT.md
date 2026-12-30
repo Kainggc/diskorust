@@ -30,6 +30,28 @@ cargo build --release -p yd-app -p yd-cli -p yd-mcp
 # README.md, CHANGELOG.md, LICENSE, docs/mcp-examples.md
 ```
 
+## Сборка (macOS)
+
+Требуется Xcode / Command Line Tools и закреплённая цепочка Rust из `rust-toolchain.toml` (`1.100.0`, компоненты `clippy`, `rustfmt`):
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release --workspace
+scripts/package-macos.sh --skip-build
+# Результат: dist/Diskorust.app (ad-hoc codesign) и dist/diskorust-<версия>-macos-<arch>.dmg
+```
+
+Особенности macOS-порта:
+
+- Хранилище данных по умолчанию — `~/Library/Application Support/Diskorust` (вне `.app`-бандла, с правами `0600` на `control.json`); переопределяется `DISKORUST_DATA_DIR` или файлом-маркером `diskorust.portable` рядом с бинарём вне `.app`.
+- OAuth-токен и Client secret хранятся в связке ключей macOS (Keychain) через `keyring` (`apple-native-keyring-store`).
+- Единственный экземпляр на папку данных обеспечивается файловой блокировкой `File::try_lock` (`.diskorust.lock`).
+- Звуковые уведомления работают через `/usr/bin/afplay` (системные `/System/Library/Sounds/{Glass,Basso}.aiff` или пользовательские `.wav`/`.aiff`/`.caf`/`.mp3`/`.m4a`).
+- Файловые диалоги используют асинхронный `rfd::AsyncFileDialog` (без блокировки главного потока AppKit), открытие ссылок и папок в Finder — через нативные `gpui` API (`open_url` / `open_with_system`), меню приложения и сочетания `⌘Q`/`⌘W`/`⌘C`/`⌘V`/`⌘X`/`⌘A`/`⌘Z` настроены в `yd-app`.
+- Учтены особенности APFS: регистронезависимые ключи коллизий (`path_key`, `normalize_key`, `path_is_within`) и ограничение длины имени компонента в 255 байт UTF-8 (с запасом под `.part`).
+
 ## Проверка зависимостей и CI
 
 Версия Rust закреплена в `rust-toolchain.toml` (`1.100.0`, компоненты clippy/rustfmt)

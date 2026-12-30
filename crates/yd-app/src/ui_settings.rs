@@ -110,7 +110,12 @@ impl Root {
         self.account_info = None;
         self.account_err = None;
         self.account_token_present = false;
-        self.push_log("Аккаунт отключён, токен удалён из Windows.");
+        let msg = if cfg!(target_os = "macos") {
+            "Аккаунт отключён, токен удалён из связки ключей macOS."
+        } else {
+            "Аккаунт отключён, токен удалён из Windows."
+        };
+        self.push_log(msg);
         cx.notify();
     }
 
@@ -1335,7 +1340,11 @@ impl Root {
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .whitespace_normal()
-                                    .child("У каждого события свой звук: «Системный» — стандартный сигнал Windows (разный для успеха и ошибки), либо свой WAV (например, из C:\\Windows\\Media). Один звук на пачку событий; пауза, отмена и удаление без звука."),
+                                    .child(if cfg!(target_os = "macos") {
+                                        "У каждого события свой звук: «Системный» — стандартный сигнал macOS (Glass/Basso), либо свой аудиофайл (например, из /System/Library/Sounds). Один звук на пачку событий; пауза, отмена и удаление без звука."
+                                    } else {
+                                        "У каждого события свой звук: «Системный» — стандартный сигнал Windows (разный для успеха и ошибки), либо свой WAV (например, из C:\\Windows\\Media). Один звук на пачку событий; пауза, отмена и удаление без звука."
+                                    }),
                             )
                     })
             )
@@ -1565,13 +1574,15 @@ impl Root {
                                             .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                                                 let text = skill_save.clone();
                                                 let pending = this.pending_msg.clone();
-                                                std::thread::spawn(move || {
-                                                    if let Some(path) = rfd::FileDialog::new()
+                                                this.rt.spawn(async move {
+                                                    if let Some(handle) = rfd::AsyncFileDialog::new()
                                                         .add_filter("Markdown", &["md"])
                                                         .set_file_name("SKILL.md")
                                                         .save_file()
+                                                        .await
                                                     {
-                                                        let msg = match std::fs::write(&path, text) {
+                                                        let path = handle.path();
+                                                        let msg = match std::fs::write(path, text) {
                                                             Ok(_) => format!(
                                                                 "Навык агента сохранён: {}",
                                                                 path.display()
@@ -1604,7 +1615,7 @@ impl Root {
                                     .rounded(px(8.))
                                     .px_3()
                                     .py_2()
-                                    .font_family("Consolas")
+                                    .font_family(MONO_FONT)
                                     .text_xs()
                                     .text_color(pal.text)
                                     .whitespace_normal()
@@ -1636,7 +1647,9 @@ impl Root {
                                             .text_xs()
                                             .text_color(pal.muted)
                                             .whitespace_normal()
-                                            .child("Запасной способ: если агент не смог сам настроить MCP по навыку — скопируйте строку и вставьте в config.yaml агента (например, Hermes). Путь к diskorust-mcp.exe уже подставлен."),
+                                            .child(format!(
+                                                "Запасной способ: если агент не смог сам настроить MCP по навыку — скопируйте строку и вставьте в config.yaml агента (например, Hermes). Путь к {MCP_BIN_NAME} уже подставлен."
+                                            )),
                                     ),
                             )
                             .child(
@@ -2648,6 +2661,17 @@ impl Root {
                     ),
             );
             if self.account_token_present {
+                let (warn_txt, del_label) = if cfg!(target_os = "macos") {
+                    (
+                        "В связке ключей macOS сохранён токен, но аккаунт сейчас не подключён.",
+                        "Удалить токен из Keychain",
+                    )
+                } else {
+                    (
+                        "В Windows сохранён токен, но аккаунт сейчас не подключён.",
+                        "Удалить токен из Windows",
+                    )
+                };
                 col = col.child(
                     div()
                         .flex()
@@ -2660,11 +2684,11 @@ impl Root {
                                 .min_w_0()
                                 .text_xs()
                                 .text_color(pal.warn)
-                                .child("В Windows сохранён токен, но аккаунт сейчас не подключён."),
+                                .child(warn_txt),
                         )
                         .child(
                             Button::new("account-delete-token")
-                                .label("Удалить токен из Windows")
+                                .label(del_label)
                                 .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                                     this.on_logout(ev, window, cx)
                                 })),
@@ -2675,7 +2699,11 @@ impl Root {
                 div()
                     .text_xs()
                     .text_color(pal.muted)
-                    .child("Не подключено. Токен хранится в диспетчере учётных данных Windows."),
+                    .child(if cfg!(target_os = "macos") {
+                        "Не подключено. Токен хранится в связке ключей macOS (Keychain)."
+                    } else {
+                        "Не подключено. Токен хранится в диспетчере учётных данных Windows."
+                    }),
             )
         };
         // Вся секция «Аккаунт Яндекс.Диска» — отдельной карточкой, заметнее.

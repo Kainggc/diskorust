@@ -31,14 +31,20 @@ impl Root {
         cx.notify();
     }
 
-    /// Системный диалог выбора файлов или папки (в фоне; результат подхватит тикер).
+    /// Системный диалог выбора файлов или папки (асинхронно; результат подхватит тикер).
     pub(crate) fn pick_upload(&self, folder: bool) {
         let slot = self.upload_browse.clone();
-        std::thread::spawn(move || {
+        self.rt.spawn(async move {
             let picked = if folder {
-                rfd::FileDialog::new().pick_folder().map(|p| vec![p])
+                rfd::AsyncFileDialog::new()
+                    .pick_folder()
+                    .await
+                    .map(|h| vec![h.path().to_path_buf()])
             } else {
-                rfd::FileDialog::new().pick_files()
+                rfd::AsyncFileDialog::new()
+                    .pick_files()
+                    .await
+                    .map(|hs| hs.into_iter().map(|h| h.path().to_path_buf()).collect())
             };
             if let Some(v) = picked
                 && !v.is_empty()

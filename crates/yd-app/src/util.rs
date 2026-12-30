@@ -105,14 +105,34 @@ pub(crate) fn parent_dir(path: &str) -> String {
     }
 }
 
+/// Моноширинный шрифт интерфейса (Menlo на macOS, Consolas на Windows).
+pub(crate) const MONO_FONT: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else {
+    "Consolas"
+};
+
+pub(crate) const APP_BIN_NAME: &str = if cfg!(windows) {
+    "diskorust.exe"
+} else {
+    "diskorust"
+};
+
+pub(crate) const MCP_BIN_NAME: &str = if cfg!(windows) {
+    "diskorust-mcp.exe"
+} else {
+    "diskorust-mcp"
+};
+
 /// Готовая строка подключения MCP-сервера для конфига агента (YAML).
-/// Берёт путь к `diskorust-mcp.exe` рядом с текущим `diskorust.exe`
-/// (если путь определить не удалось — `diskorust-mcp.exe` рядом).
+/// Берёт путь к `diskorust-mcp` (`diskorust-mcp.exe` на Windows) рядом с текущим
+/// исполняемым файлом.
 pub(crate) fn mcp_connect_snippet_from_exe(exe: &std::path::Path) -> String {
     let mcp = exe
         .parent()
-        .map(|dir| dir.join("diskorust-mcp.exe"))
-        .unwrap_or_else(|| PathBuf::from("diskorust-mcp.exe"));
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(MCP_BIN_NAME))
+        .unwrap_or_else(|| PathBuf::from(MCP_BIN_NAME));
     let path = mcp.display().to_string();
     // В YAML одинарные кавычки безопасны для обратных слэшей и пробелов;
     // одинарная кавычка внутри удваивается.
@@ -121,7 +141,7 @@ pub(crate) fn mcp_connect_snippet_from_exe(exe: &std::path::Path) -> String {
 }
 
 pub(crate) fn mcp_connect_snippet() -> String {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("diskorust.exe"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(APP_BIN_NAME));
     mcp_connect_snippet_from_exe(&exe)
 }
 
@@ -134,8 +154,8 @@ description: Use when downloading public Yandex.Disk or Mail.ru Cloud links thro
 
 # Diskorust MCP
 
-Diskorust — портативный клиент Яндекс.Диска и Облака Mail.ru. MCP-сервер `diskorust-mcp.exe`
-управляет запущенным приложением Diskorust (окно `diskorust.exe` должно быть открыто).
+Diskorust — клиент Яндекс.Диска и Облака Mail.ru. MCP-сервер `__MCP_BIN__`
+управляет запущенным приложением Diskorust (окно `__APP_BIN__` должно быть открыто).
 Сервер работает локально по stdio и видит те же задачи, настройки и аккаунт, что и окно.
 
 ## Подключение
@@ -166,7 +186,7 @@ __MCP_SNIPPET__
 ## Как работать
 
 1. Начните с `yd_get_status` и `yd_list_tasks`, чтобы понять, что уже происходит.
-2. Скачивание по ссылке: `yd_add_download { "url": "https://disk.yandex.ru/d/…", "dest_dir": "D:\\Downloads\\project" }`
+2. Скачивание по ссылке: `yd_add_download { "url": "https://disk.yandex.ru/d/…", "dest_dir": "__EXAMPLE_DL__" }`
    (или без `dest_dir` — в папку по умолчанию). Получите `task_id`, затем следите за
    `yd_get_task { "task_id": "…" }` до `completed` / `failed`.
 3. `yd_get_task` отдаёт файлы окнами: по умолчанию первые 100 (`total`, `offset`, `limit`);
@@ -174,7 +194,7 @@ __MCP_SNIPPET__
 4. Появились новые файлы в публичной папке — `yd_rescan_task { "task_id": "…" }`;
    уже скачанное не перекачивается.
 5. Выгрузка: сначала `yd_list_remote { "path": "/папка" }`, затем
-   `yd_add_upload { "paths": ["D:\\Render\\final"], "dest_dir": "/Проект" }`.
+   `yd_add_upload { "paths": ["__EXAMPLE_UP__"], "dest_dir": "/Проект" }`.
 6. Публикация: после `completed` вызовите `yd_publish_task { "task_id": "…" }` и верните
    пользователю ссылку; снять доступ — `yd_unpublish_task`.
 7. Проверка целостности — `yd_verify_task`; пауза/продолжение — `yd_pause_task` /
@@ -201,7 +221,17 @@ __MCP_SNIPPET__
 - «Проверь, что всё скачалось» → `yd_verify_task` → `yd_get_task`.
 - «Хватит ли места?» → `yd_get_account`.
 "#;
-    TEMPLATE.replace("__MCP_SNIPPET__", snippet)
+    let (ex_dl, ex_up) = if cfg!(windows) {
+        (r"D:\\Downloads\\project", r"D:\\Render\\final")
+    } else {
+        ("/Users/you/Downloads/project", "/Users/you/Render/final")
+    };
+    TEMPLATE
+        .replace("__MCP_SNIPPET__", snippet)
+        .replace("__MCP_BIN__", MCP_BIN_NAME)
+        .replace("__APP_BIN__", APP_BIN_NAME)
+        .replace("__EXAMPLE_DL__", ex_dl)
+        .replace("__EXAMPLE_UP__", ex_up)
 }
 
 /// Нейтральные подписи для режима конфиденциальности (скриншоты).
@@ -211,7 +241,8 @@ pub(crate) const PRIVACY_ACCOUNT: &str = "Аккаунт скрыт";
 
 /// Строка подключения MCP без реального пути (для режима конфиденциальности).
 pub(crate) fn mcp_connect_snippet_privacy() -> String {
-    "mcp_servers:\n  diskorust:\n    command: '<папка с Diskorust>\\diskorust-mcp.exe'".to_string()
+    let sep = std::path::MAIN_SEPARATOR;
+    format!("mcp_servers:\n  diskorust:\n    command: '<папка с Diskorust>{sep}{MCP_BIN_NAME}'")
 }
 
 /// Какое поле заполнить путём, выбранным в системном диалоге «Выбор папки».
@@ -292,6 +323,8 @@ pub(crate) fn build_file_rows(
         return out;
     }
     // Прямые файлы по папкам (папка → позиции в исходном порядке).
+    let sep = std::path::MAIN_SEPARATOR;
+    let sep_str = sep.to_string();
     let mut dirs: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
     for (pos, file) in files.iter().enumerate().take(shown) {
         let rel = match root {
@@ -303,7 +336,8 @@ pub(crate) fn build_file_rows(
                 .into_owned(),
             None => file.local_rel.to_string_lossy().into_owned(),
         };
-        let dir = match rel.rsplit_once('\\') {
+        let rel = rel.replace(['\\', '/'], &sep_str);
+        let dir = match rel.rsplit_once(sep) {
             Some((d, _)) => d.to_string(),
             None => String::new(),
         };
@@ -322,19 +356,19 @@ pub(crate) fn build_file_rows(
     for k in dirs.keys() {
         let mut cur = k.as_str();
         while !cur.is_empty() && all_set.insert(cur.to_string()) {
-            cur = match cur.rsplit_once('\\') {
+            cur = match cur.rsplit_once(sep) {
                 Some((p, _)) => p,
                 None => "",
             };
         }
     }
-    // Дети сразу после родителя: '\\' считаем меньше любого символа.
+    // Дети сразу после родителя: разделитель считаем меньше любого символа.
     let mut all_dirs: Vec<String> = all_set.into_iter().collect();
-    all_dirs.sort_by_key(|s| s.replace('\\', "\u{0}"));
+    all_dirs.sort_by_key(|s| s.replace(sep, "\u{0}"));
     // Прямые дочерние папки (в порядке all_dirs) — сборка поддеревьев за O(D+F).
     let mut children: HashMap<String, Vec<String>> = HashMap::new();
     for d in &all_dirs {
-        let parent = match d.rsplit_once('\\') {
+        let parent = match d.rsplit_once(sep) {
             Some((p, _)) => p,
             None => "",
         };
@@ -362,7 +396,7 @@ pub(crate) fn build_file_rows(
     for d in all_dirs {
         let mut hidden = false;
         let mut cur = d.as_str();
-        while let Some((p, _)) = cur.rsplit_once('\\') {
+        while let Some((p, _)) = cur.rsplit_once(sep) {
             if is_collapsed(p) {
                 hidden = true;
                 break;
@@ -372,9 +406,9 @@ pub(crate) fn build_file_rows(
         if hidden {
             continue;
         }
-        let depth = d.matches('\\').count();
+        let depth = d.matches(sep).count();
         let name = d
-            .rsplit_once('\\')
+            .rsplit_once(sep)
             .map(|(_, n)| n.to_string())
             .unwrap_or_else(|| d.clone());
         let collapsed_now = is_collapsed(&d);
@@ -470,16 +504,28 @@ mod tests {
 
     #[test]
     fn mcp_connect_snippet_quotes_path_and_uses_sibling_binary() {
-        let s = mcp_connect_snippet_from_exe(std::path::Path::new(
-            r"C:\Program Files\Diskorust\diskorust.exe",
-        ));
-        assert_eq!(
-            s,
-            "mcp_servers:\n  diskorust:\n    command: 'C:\\Program Files\\Diskorust\\diskorust-mcp.exe'"
-        );
-        // Одинарная кавычка в пути удваивается по правилам YAML.
-        let s = mcp_connect_snippet_from_exe(std::path::Path::new(r"C:\O'Brien\diskorust.exe"));
-        assert!(s.contains("'C:\\O''Brien\\diskorust-mcp.exe'"));
+        if cfg!(windows) {
+            let s = mcp_connect_snippet_from_exe(std::path::Path::new(
+                r"C:\Program Files\Diskorust\diskorust.exe",
+            ));
+            assert_eq!(
+                s,
+                "mcp_servers:\n  diskorust:\n    command: 'C:\\Program Files\\Diskorust\\diskorust-mcp.exe'"
+            );
+            // Одинарная кавычка в пути удваивается по правилам YAML.
+            let s = mcp_connect_snippet_from_exe(std::path::Path::new(r"C:\O'Brien\diskorust.exe"));
+            assert!(s.contains("'C:\\O''Brien\\diskorust-mcp.exe'"));
+        } else {
+            let s = mcp_connect_snippet_from_exe(std::path::Path::new(
+                "/Applications/Diskorust.app/Contents/MacOS/diskorust",
+            ));
+            assert_eq!(
+                s,
+                "mcp_servers:\n  diskorust:\n    command: '/Applications/Diskorust.app/Contents/MacOS/diskorust-mcp'"
+            );
+            let s = mcp_connect_snippet_from_exe(std::path::Path::new("/Users/O'Brien/diskorust"));
+            assert!(s.contains("'/Users/O''Brien/diskorust-mcp'"));
+        }
     }
 
     #[test]
@@ -495,18 +541,19 @@ mod tests {
     fn privacy_snippet_hides_real_path() {
         let s = super::mcp_connect_snippet_privacy();
         assert!(s.contains("<папка с Diskorust>"));
-        assert!(s.ends_with("diskorust-mcp.exe'"));
+        assert!(s.ends_with(&format!("{}'", super::MCP_BIN_NAME)));
         assert!(!s.contains("current_exe"));
     }
 
     #[test]
     fn file_rows_tree_order_depth_and_collapse() {
+        let sep = std::path::MAIN_SEPARATOR;
         let files = vec![
             entry(0, "r.txt"),
-            entry(1, "a\\one.bin"),
-            entry(2, "a\\b\\two.bin"),
-            entry(3, "a\\b\\c\\three.bin"),
-            entry(4, "z\\four.bin"),
+            entry(1, &format!("a{sep}one.bin")),
+            entry(2, &format!("a{sep}b{sep}two.bin")),
+            entry(3, &format!("a{sep}b{sep}c{sep}three.bin")),
+            entry(4, &format!("z{sep}four.bin")),
         ];
         let none = HashSet::new();
         let rows = build_file_rows(&files, files.len(), false, None, &none, "t");
@@ -525,15 +572,15 @@ mod tests {
         assert_eq!(
             descr,
             vec![
-                "F:0:0",
-                "D:a:0:3",
-                "F:1:1",
-                "D:a\\b:1:2",
-                "F:2:2",
-                "D:a\\b\\c:2:1",
-                "F:3:3",
-                "D:z:0:1",
-                "F:4:1",
+                "F:0:0".to_string(),
+                "D:a:0:3".to_string(),
+                "F:1:1".to_string(),
+                format!("D:a{sep}b:1:2"),
+                "F:2:2".to_string(),
+                format!("D:a{sep}b{sep}c:2:1"),
+                "F:3:3".to_string(),
+                "D:z:0:1".to_string(),
+                "F:4:1".to_string(),
             ]
         );
         // Свёрнутая папка a — её файлы и вложенные папки не показываются.

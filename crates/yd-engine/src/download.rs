@@ -17,8 +17,8 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 use yd_api::{ApiError, MailRuMeta, PublicSource, detect_public_link};
 use yd_core::{
-    FileStatus, HashAlgo, MAX_LOCAL_NAME_UNITS, TaskOptions, TaskSource, fs_path, path_key,
-    truncate_name_utf16, truncate_utf16, utf16_units,
+    FileStatus, HashAlgo, MAX_LOCAL_NAME_UNITS, TaskOptions, TaskSource, fs_path, local_name_len,
+    path_key, truncate_local_name, truncate_local_units,
 };
 
 /// Число элементов на страницу при обходе публичной папки.
@@ -119,9 +119,9 @@ pub fn sanitize_name(raw: &str) -> String {
     } else {
         s.to_string()
     };
-    // Компонент имени не длиннее 250 единиц UTF-16: иначе имя + ".part"
-    // не помещается в лимит NTFS (255) и файл не скачается.
-    truncate_name_utf16(&s, MAX_LOCAL_NAME_UNITS)
+    // Компонент имени не длиннее 250 единиц (UTF-16 на Windows / байт UTF-8 на
+    // macOS/Unix): иначе имя + ".part" не помещается в лимит 255 и файл не скачается.
+    truncate_local_name(&s, MAX_LOCAL_NAME_UNITS)
 }
 
 /// Параметр `path` для API: для одиночного публичного файла (`/`) не передаём.
@@ -373,25 +373,25 @@ pub(crate) fn unique_local(prefix: &Path, name: &str, seen: &mut HashSet<String>
             .map(|e| format!(".{e}"))
             .unwrap_or_default();
         let suffix = format!(" ({n})");
-        let ext_units = utf16_units(&ext);
-        let suffix_units = utf16_units(&suffix);
+        let ext_units = local_name_len(&ext);
+        let suffix_units = local_name_len(&suffix);
         // Суффикс « (n)» и расширение должны помещаться в лимит имени файла.
         let max_stem = MAX_LOCAL_NAME_UNITS
             .saturating_sub(ext_units + suffix_units)
             .max(1);
-        let mut stem_cut = truncate_utf16(&stem, max_stem);
+        let mut stem_cut = truncate_local_units(&stem, max_stem);
         let trimmed = stem_cut.trim_end_matches(['.', ' ']).trim_end().len();
         stem_cut.truncate(trimmed);
         if stem_cut.is_empty() {
-            stem_cut = truncate_utf16("file", max_stem);
+            stem_cut = truncate_local_units("file", max_stem);
         }
         let parent = local_rel
             .parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_default();
         let candidate = format!("{stem_cut}{suffix}{ext}");
-        let candidate = if utf16_units(&candidate) > MAX_LOCAL_NAME_UNITS {
-            truncate_name_utf16(&candidate, MAX_LOCAL_NAME_UNITS)
+        let candidate = if local_name_len(&candidate) > MAX_LOCAL_NAME_UNITS {
+            truncate_local_name(&candidate, MAX_LOCAL_NAME_UNITS)
         } else {
             candidate
         };
@@ -1316,17 +1316,17 @@ mod tests {
         let raw = format!("{}.mp4", "Ф".repeat(300));
         let name = sanitize_name(&raw);
         assert!(
-            utf16_units(&name) <= MAX_LOCAL_NAME_UNITS,
+            local_name_len(&name) <= MAX_LOCAL_NAME_UNITS,
             "единиц: {}",
-            utf16_units(&name)
+            local_name_len(&name)
         );
         assert!(name.ends_with(".mp4"), "расширение сохранено: {name}");
         let part = crate::verify::part_path(Path::new(&name));
         let part_name = part.file_name().unwrap().to_string_lossy().to_string();
         assert!(
-            utf16_units(&part_name) <= 255,
+            local_name_len(&part_name) <= 255,
             "имя .part: {}",
-            utf16_units(&part_name)
+            local_name_len(&part_name)
         );
     }
 
@@ -1335,7 +1335,7 @@ mod tests {
         let mut seen = HashSet::new();
         let a = unique_local(Path::new("dir"), "File.mp4", &mut seen);
         let b = unique_local(Path::new("dir"), "file.mp4", &mut seen);
-        if cfg!(windows) {
+        if cfg!(any(windows, target_os = "macos")) {
             assert_eq!(a, PathBuf::from("dir").join("File.mp4"));
             assert_eq!(b, PathBuf::from("dir").join("file (1).mp4"));
         } else {
@@ -1347,7 +1347,7 @@ mod tests {
         let second = unique_local(Path::new("d"), &long, &mut seen2);
         assert_ne!(first, second);
         let fname = second.file_name().unwrap().to_string_lossy().to_string();
-        assert_eq!(utf16_units(&fname), MAX_LOCAL_NAME_UNITS);
+        assert_eq!(local_name_len(&fname), MAX_LOCAL_NAME_UNITS);
         assert!(fname.ends_with(".mkv"), "{fname}");
         assert!(fname.contains(" (1)"), "{fname}");
         let pn = crate::verify::part_path(&second)
@@ -1355,7 +1355,7 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .to_string();
-        assert!(utf16_units(&pn) <= 255);
+        assert!(local_name_len(&pn) <= 255);
         // Имя после санитизации и суффикса не должно повторять уже занятое без учёта регистра.
         assert_ne!(path_key(&first), path_key(&second));
     }

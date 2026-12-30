@@ -11,7 +11,8 @@ pub mod store;
 pub use error::{CoreError, CoreResult};
 pub use model::*;
 pub use paths::{
-    MAX_LOCAL_NAME_UNITS, fs_path, path_key, truncate_name_utf16, truncate_utf16, utf16_units,
+    MAX_LOCAL_NAME_UNITS, fs_path, local_name_len, path_key, truncate_local_name,
+    truncate_local_units, truncate_name_utf16, truncate_utf16, utf16_units,
 };
 pub use settings::{AppPaths, AppSettings, ByteFormat, ThemePreference};
 pub use store::Store;

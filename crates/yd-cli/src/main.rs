@@ -20,7 +20,7 @@ use yd_service::{
     about = "CLI для Diskorust (через запущенное приложение)"
 )]
 struct Args {
-    /// Путь к control.json (по умолчанию — рядом с diskorust.exe, портативно;
+    /// Путь к control.json (по умолчанию — в папке данных приложения;
     /// переопределяется DISKORUST_DATA_DIR).
     #[arg(long, global = true)]
     control_file: Option<PathBuf>,
@@ -269,8 +269,13 @@ async fn main() -> Result<()> {
         .control_file
         .unwrap_or_else(|| AppPaths::resolve().control_json());
     let client = ControlClient::discover(&control_json).with_context(|| {
+        let app_bin = if cfg!(windows) {
+            "diskorust.exe"
+        } else {
+            "Diskorust"
+        };
         format!(
-            "не удалось подключиться к приложению (control.json: {}). Запущено ли diskorust.exe?",
+            "не удалось подключиться к приложению (control.json: {}). Запущен ли {app_bin}?",
             control_json.display()
         )
     })?;
@@ -900,7 +905,12 @@ async fn main() -> Result<()> {
         }
         Cmd::Logout => {
             client.logout().await?;
-            println!("Аккаунт отключён, токен удалён из Windows.");
+            let where_from = if cfg!(target_os = "macos") {
+                "из связки ключей macOS"
+            } else {
+                "из Windows"
+            };
+            println!("Аккаунт отключён, токен удалён {where_from}.");
         }
         Cmd::Remote {
             path,

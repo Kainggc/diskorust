@@ -319,6 +319,8 @@ mod imp {
 #[cfg(not(windows))]
 mod imp_unix {
     use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
     use std::path::Path;
 
     pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -331,10 +333,11 @@ mod imp_unix {
             name.to_string_lossy(),
             uuid::Uuid::new_v4().simple()
         ));
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut f = opts.open(&tmp)?;
         let res = (|| -> std::io::Result<()> {
             f.write_all(bytes)?;
             f.sync_all()?;

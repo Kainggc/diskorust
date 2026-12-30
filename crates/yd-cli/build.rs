@@ -1,5 +1,6 @@
 //! Версия и описание в свойствах `diskorust-cli.exe` (Windows-ресурсы).
 
+#[cfg(windows)]
 fn version_u64() -> u64 {
     let ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     let mut parts = ver.split('.').map(|s| {
@@ -17,6 +18,7 @@ fn version_u64() -> u64 {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
+    #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
         let mut res = winresource::WindowsResource::new();

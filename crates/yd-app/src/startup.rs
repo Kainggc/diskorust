@@ -24,10 +24,13 @@ pub(crate) enum InstanceError {
     Os(String),
 }
 
-/// Держит именованный мьютекс, пока жив процесс (Drop закрывает дескриптор).
+/// Держит блокировку единственного экземпляра, пока жив процесс:
+/// на Windows — именованный мьютекс, на macOS/Unix — файловый `flock` в папке данных.
 pub(crate) struct InstanceGuard {
     #[cfg(windows)]
     handle: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(not(windows))]
+    _lock_file: std::fs::File,
 }
 
 #[cfg(windows)]
@@ -35,12 +38,10 @@ unsafe impl Send for InstanceGuard {}
 
 /// Имя мьютекса для папки данных: `Local\DiskorustData_<hash>` (в Windows
 /// путь приводится к нижнему регистру — одна папка = один экземпляр).
+#[cfg(windows)]
 fn mutex_name(paths: &AppPaths) -> String {
     let abs = std::path::absolute(&paths.data_dir).unwrap_or_else(|_| paths.data_dir.clone());
-    let mut key = abs.to_string_lossy().replace('/', "\\");
-    if cfg!(windows) {
-        key = key.to_lowercase();
-    }
+    let key = abs.to_string_lossy().replace('/', "\\").to_lowercase();
     // FNV-1a 64: стабильный хеш (не зависит от версии Rust), чтобы старая и
     // новая сборка программы одинаково узнавали запущенный экземпляр.
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -51,7 +52,7 @@ fn mutex_name(paths: &AppPaths) -> String {
     format!("Local\\DiskorustData_{h:016x}")
 }
 
-/// Захватить мьютекс единственного экземпляра для папки данных.
+/// Захватить блокировку единственного экземпляра для папки данных.
 /// `AlreadyRunning` — Diskorust уже запущен на эту же папку.
 pub(crate) fn acquire_instance(paths: &AppPaths) -> Result<InstanceGuard, InstanceError> {
     #[cfg(windows)]
@@ -75,8 +76,23 @@ pub(crate) fn acquire_instance(paths: &AppPaths) -> Result<InstanceGuard, Instan
     }
     #[cfg(not(windows))]
     {
-        let _ = paths;
-        Ok(InstanceGuard {})
+        std::fs::create_dir_all(&paths.data_dir)
+            .map_err(|e| InstanceError::Os(format!("create_dir_all: {e}")))?;
+        let lock_path = paths.data_dir.join(".diskorust.lock");
+        let file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| InstanceError::Os(format!("open lock {}: {e}", lock_path.display())))?;
+        match file.try_lock() {
+            Ok(()) => Ok(InstanceGuard { _lock_file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(InstanceError::AlreadyRunning),
+            Err(std::fs::TryLockError::Error(e)) => {
+                Err(InstanceError::Os(format!("try_lock: {e}")))
+            }
+        }
     }
 }
 
@@ -169,7 +185,21 @@ fn dialog(title: &str, text: &str, error: bool) {
             flags,
         );
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let level = if error {
+            rfd::MessageLevel::Error
+        } else {
+            rfd::MessageLevel::Info
+        };
+        let _ = rfd::MessageDialog::new()
+            .set_level(level)
+            .set_title(title)
+            .set_description(text)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         let _ = error;
         eprintln!("{title}: {text}");
@@ -186,7 +216,11 @@ pub(crate) fn fail_startup(logs_dir: &Path, title: &str, msg: &str) {
 
 /// Второй экземпляр: поясняющее окно и запись в `logs\startup.log`.
 pub(crate) fn already_running(logs_dir: &Path) {
-    let msg = "Diskorust уже запущен.\n\nВторой экземпляр не нужен: окно программы уже открыто (или предыдущий процесс ещё завершается). Если окна не видно — посмотрите значок на панели задач или завершите процесс diskorust в диспетчере задач.";
+    let msg = if cfg!(target_os = "macos") {
+        "Diskorust уже запущен.\n\nВторой экземпляр не нужен: окно программы уже открыто (или предыдущий процесс ещё завершается). Если окна не видно — посмотрите значок в Dock или завершите процесс diskorust в «Мониторинге системы»."
+    } else {
+        "Diskorust уже запущен.\n\nВторой экземпляр не нужен: окно программы уже открыто (или предыдущий процесс ещё завершается). Если окна не видно — посмотрите значок на панели задач или завершите процесс diskorust в диспетчере задач."
+    };
     log_startup(logs_dir, "второй экземпляр: Diskorust уже запущен");
     eprintln!("Diskorust уже запущен");
     dialog("Diskorust уже запущен", msg, false);
@@ -388,9 +422,11 @@ pub(crate) fn install_panic_hook(logs_dir: PathBuf) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::mutex_name;
     use super::{
         DailyRotatingWriter, InstanceError, acquire_instance, archive_active_log, init_logging,
-        log_panic, log_startup, mutex_name,
+        log_panic, log_startup,
     };
     use std::io::Write;
     use yd_core::AppPaths;
@@ -420,15 +456,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(windows)]
     #[test]
     fn mutex_name_ignores_windows_case() {
         let a = AppPaths::with_data_dir("C:\\Temp\\DiskorustCaseTest");
         let b = AppPaths::with_data_dir("c:\\temp\\diskorustcasetest");
-        if cfg!(windows) {
-            assert_eq!(mutex_name(&a), mutex_name(&b));
-        } else {
-            assert!(!mutex_name(&a).is_empty());
-        }
+        assert_eq!(mutex_name(&a), mutex_name(&b));
     }
 
     #[test]

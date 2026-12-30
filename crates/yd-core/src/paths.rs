@@ -72,18 +72,97 @@ pub fn truncate_name_utf16(name: &str, max: usize) -> String {
     out
 }
 
-/// Ключ сравнения локальных путей: на Windows без учёта регистра и с
-/// одинаковыми разделителями. Используется для поиска коллизий имён
-/// (`File.mp4` и `file.mp4` на NTFS — один и тот же файл).
+/// Длина строки в единицах файловой системы для одного компонента пути:
+/// на Windows — единицы UTF-16 (NTFS/FAT), на macOS/Unix — байты UTF-8 (APFS/ext4).
+pub fn local_name_len(s: &str) -> usize {
+    if cfg!(windows) {
+        utf16_units(s)
+    } else {
+        s.len()
+    }
+}
+
+/// Обрезать строку до `max` единиц текущей файловой системы (UTF-16 на Windows,
+/// байты UTF-8 на macOS/Unix), не разрывая символ.
+pub fn truncate_local_units(s: &str, max: usize) -> String {
+    if cfg!(windows) {
+        return truncate_utf16(s, max);
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in s.chars() {
+        let w = ch.len_utf8();
+        if used + w > max {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out
+}
+
+/// Обрезать имя файла до `max` единиц текущей файловой системы (UTF-16 на Windows,
+/// байты UTF-8 на macOS/Unix), по возможности сохранив расширение.
+pub fn truncate_local_name(name: &str, max: usize) -> String {
+    if cfg!(windows) {
+        return truncate_name_utf16(name, max);
+    }
+    if name.len() <= max {
+        return name.to_string();
+    }
+    if max == 0 {
+        return String::new();
+    }
+    let path = Path::new(name);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty())
+        .map(|e| format!(".{e}"))
+        .unwrap_or_default();
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    let ext_len = ext.len();
+    let keep_ext = !ext.is_empty() && ext_len + 1 < max;
+    let stem_max = if keep_ext { max - ext_len } else { max };
+    let mut stem_cut = truncate_local_units(stem, stem_max);
+    let trimmed = stem_cut.trim_end_matches(['.', ' ']).trim_end().len();
+    stem_cut.truncate(trimmed);
+    if stem_cut.is_empty() {
+        stem_cut = truncate_local_units("file", stem_max);
+    }
+    let mut out = if keep_ext {
+        format!("{stem_cut}{ext}")
+    } else {
+        let cut = truncate_local_units(name, max);
+        cut.trim_end_matches(['.', ' ']).trim_end().to_string()
+    };
+    if out.len() > max {
+        out = truncate_local_units(&out, max)
+            .trim_end_matches(['.', ' '])
+            .trim_end()
+            .to_string();
+    }
+    if out.is_empty() {
+        out = truncate_local_units("file", max);
+    }
+    out
+}
+
+/// Ключ сравнения локальных путей: на Windows и macOS (APFS по умолчанию
+/// регистронезависим) без учёта регистра; на Windows также приводятся
+/// разделители. Используется для поиска коллизий имён (`File.mp4` и `file.mp4`).
 pub fn path_key(path: &Path) -> String {
     let s = path.to_string_lossy();
     if cfg!(windows) {
         s.replace('/', "\\").to_lowercase()
+    } else if cfg!(target_os = "macos") {
+        s.to_lowercase()
     } else {
         s.into_owned()
     }
 }
 
+#[cfg(windows)]
 fn normalize_lexical(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -207,6 +286,24 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn path_key_is_case_insensitive_on_macos() {
+        assert_eq!(
+            path_key(Path::new("/Users/Test/Out/File.MP4")),
+            path_key(Path::new("/users/test/out/file.mp4"))
+        );
+    }
+
+    #[test]
+    fn truncate_local_name_fits_fs_limit_and_keeps_extension() {
+        let long = format!("{}.mp4", "ф".repeat(300));
+        let cut = truncate_local_name(&long, MAX_LOCAL_NAME_UNITS);
+        assert!(local_name_len(&cut) <= MAX_LOCAL_NAME_UNITS);
+        assert!(utf16_units(&cut) <= MAX_LOCAL_NAME_UNITS);
+        assert!(cut.ends_with(".mp4"));
+    }
+
     #[test]
     fn long_path_create_write_rename_roundtrip() {
         let root = std::env::temp_dir().join(format!("diskorust-longpath-{}", std::process::id()));
@@ -216,8 +313,9 @@ mod tests {
         }
         let parent = fs_path(&deep);
         std::fs::create_dir_all(&parent).expect("create_dir_all длинного пути");
-        let target = deep.join(format!("{}.mp4", "ф".repeat(250 - 4)));
-        // 250 единиц имени + ".part" = 255 — на пределе NTFS.
+        let fname = truncate_local_name(&format!("{}.mp4", "ф".repeat(300)), MAX_LOCAL_NAME_UNITS);
+        let target = deep.join(&fname);
+        // 250 единиц имени + ".part" = 255 — на пределе NTFS (UTF-16) / APFS (UTF-8).
         let part = target.with_file_name(format!(
             "{}.part",
             target.file_name().unwrap().to_string_lossy()

@@ -268,7 +268,7 @@ impl Root {
                             div()
                                 .w(px(56.))
                                 .flex_none()
-                                .font_family("Consolas")
+                                .font_family(MONO_FONT)
                                 .text_xs()
                                 .text_color(pal.muted)
                                 .child(e.time.clone()),

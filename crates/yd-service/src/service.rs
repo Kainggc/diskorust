@@ -257,12 +257,23 @@ impl AppService {
                     p.display()
                 )));
             }
-            let is_wav = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-            if !is_wav {
-                return Err(CoreError::InvalidInput(format!("{what}: нужен файл .wav")));
+            let is_audio = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                if cfg!(target_os = "macos") {
+                    matches!(
+                        e.to_ascii_lowercase().as_str(),
+                        "wav" | "aiff" | "aif" | "caf" | "mp3" | "m4a"
+                    )
+                } else {
+                    e.eq_ignore_ascii_case("wav")
+                }
+            });
+            if !is_audio {
+                let expected = if cfg!(target_os = "macos") {
+                    "нужен аудиофайл (.wav, .aiff, .caf, .mp3, .m4a)"
+                } else {
+                    "нужен файл .wav"
+                };
+                return Err(CoreError::InvalidInput(format!("{what}: {expected}")));
             }
             let is_file = std::fs::metadata(yd_core::fs_path(p))
                 .map(|m| m.is_file())
@@ -295,10 +306,15 @@ impl AppService {
                 Some(v.to_string())
             };
             if self.persist_token {
+                let keyring_loc = if cfg!(target_os = "macos") {
+                    "связке ключей macOS"
+                } else {
+                    "диспетчере учётных данных Windows"
+                };
                 match &next {
                     Some(sec) => crate::account::save_secret(sec).map_err(|e| {
                         CoreError::InvalidInput(format!(
-                            "не удалось сохранить Client secret в диспетчере учётных данных Windows: {e}"
+                            "не удалось сохранить Client secret в {keyring_loc}: {e}"
                         ))
                     })?,
                     None => crate::account::delete_secret(),
@@ -1628,9 +1644,23 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, CoreError::InvalidInput(_)));
 
+        let (bad_parent, abs_a, abs_b) = if cfg!(windows) {
+            (
+                std::path::PathBuf::from("D:\\Render\\..\\Windows"),
+                std::path::PathBuf::from("D:\\Render"),
+                std::path::PathBuf::from("d:\\render"),
+            )
+        } else {
+            (
+                std::path::PathBuf::from("/tmp/Render/../Other"),
+                std::path::PathBuf::from("/tmp/DiskorustRender"),
+                std::path::PathBuf::from("/tmp/diskorustrender"),
+            )
+        };
+
         let err = svc
             .update_settings(&SettingsPatch {
-                mcp_allowed_paths: Some(vec![std::path::PathBuf::from("D:\\Render\\..\\Windows")]),
+                mcp_allowed_paths: Some(vec![bad_parent]),
                 ..Default::default()
             })
             .unwrap_err();
@@ -1640,10 +1670,7 @@ mod tests {
             .update_settings(&SettingsPatch {
                 mcp_enabled: Some(true),
                 mcp_allow_write: Some(true),
-                mcp_allowed_paths: Some(vec![
-                    std::path::PathBuf::from("D:\\Render"),
-                    std::path::PathBuf::from("d:\\render"),
-                ]),
+                mcp_allowed_paths: Some(vec![abs_a.clone(), abs_b]),
                 ..Default::default()
             })
             .unwrap();
@@ -1657,10 +1684,7 @@ mod tests {
         assert!(s2.mcp_enabled);
         assert!(s2.mcp_allow_write);
         assert_eq!(s2.mcp_allowed_paths.len(), 1);
-        assert_eq!(
-            s2.mcp_allowed_paths[0],
-            std::path::PathBuf::from("D:\\Render")
-        );
+        assert_eq!(s2.mcp_allowed_paths[0], abs_a);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! даёт CVT1100 при линковке. Длинные пути (>260) работают за счёт
 //! verbatim-префикса `\\?\` на всех файловых операциях (`yd_core::fs_path`).
 
+#[cfg(windows)]
 fn version_u64() -> u64 {
     let ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     let mut parts = ver.split('.').map(|s| {
@@ -20,6 +21,7 @@ fn version_u64() -> u64 {
     (major << 48) | (minor << 32) | (patch << 16)
 }
 
+#[cfg(windows)]
 fn set_properties(res: &mut winresource::WindowsResource, description: &str, original: &str) {
     let ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
     res.set("FileDescription", description);
@@ -38,6 +40,7 @@ fn set_properties(res: &mut winresource::WindowsResource, description: &str, ori
 fn main() {
     println!("cargo:rerun-if-changed=../../assets/icon.ico");
     println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
+    #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../../assets/icon.ico");

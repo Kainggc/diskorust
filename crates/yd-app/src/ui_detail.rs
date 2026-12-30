@@ -1292,7 +1292,7 @@ impl Root {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family("Consolas")
+                        .font_family(MONO_FONT)
                         .text_xs()
                         .text_color(if skipped_file { pal.muted } else { pal.text })
                         .child(disp),

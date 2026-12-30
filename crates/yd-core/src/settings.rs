@@ -4,9 +4,13 @@ use std::path::{Path, PathBuf};
 
 /// Расположение файлов приложения.
 ///
-/// **Портативно по умолчанию:** `state.db`, `control.json`, `logs\` лежат в
-/// папке с программой (рядом с `diskorust.exe`). Переопределяется переменной
-/// окружения `DISKORUST_DATA_DIR`.
+/// - Если задана переменная окружения `DISKORUST_DATA_DIR` — используется она.
+/// - На Windows по умолчанию портативно: `state.db`, `control.json`, `logs\`
+///   лежат в папке с программой (рядом с `diskorust.exe`).
+/// - На macOS по умолчанию: `~/Library/Application Support/Diskorust` (чтобы
+///   `.app`-бандл оставался неизменным для подписи, а GUI, CLI и MCP находили
+///   один и тот же `control.json`); при наличии маркера `diskorust.portable`
+///   или `state.db` рядом с бинарём вне `.app` работает портативный режим.
 #[derive(Clone, Debug)]
 pub struct AppPaths {
     pub data_dir: PathBuf,
@@ -20,6 +24,29 @@ impl AppPaths {
             .and_then(|p| p.parent().map(Path::to_path_buf))
     }
 
+    /// Проверяет, находится ли бинарь внутри macOS `.app`-бандла
+    /// (`.../Diskorust.app/Contents/MacOS`).
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) fn is_macos_app_bundle_dir(dir: &Path) -> bool {
+        let Some(macos) = dir.file_name().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        if macos != "MacOS" {
+            return false;
+        }
+        let Some(contents) = dir.parent() else {
+            return false;
+        };
+        if contents.file_name().and_then(|s| s.to_str()) != Some("Contents") {
+            return false;
+        }
+        contents
+            .parent()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+    }
+
     /// Старый каталог данных (до портативного режима) — для одноразового переноса.
     pub fn legacy_dir() -> Option<PathBuf> {
         let base = directories::BaseDirs::new()?;
@@ -27,8 +54,7 @@ impl AppPaths {
         if dir.is_dir() { Some(dir) } else { None }
     }
 
-    /// Пути по умолчанию: портативно — папка с программой
-    /// (либо `DISKORUST_DATA_DIR`, если задана).
+    /// Пути по умолчанию (`DISKORUST_DATA_DIR` имеет приоритет на всех ОС).
     pub fn resolve() -> Self {
         if let Ok(dir) = std::env::var("DISKORUST_DATA_DIR") {
             let dir = dir.trim();
@@ -38,10 +64,36 @@ impl AppPaths {
                 };
             }
         }
-        let dir = Self::exe_dir()
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        Self { data_dir: dir }
+        #[cfg(windows)]
+        {
+            let dir = Self::exe_dir()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            Self { data_dir: dir }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Some(exe_dir) = Self::exe_dir()
+                && !Self::is_macos_app_bundle_dir(&exe_dir)
+                && (exe_dir.join("diskorust.portable").exists()
+                    || exe_dir.join("state.db").exists())
+            {
+                return Self { data_dir: exe_dir };
+            }
+            let dir = directories::BaseDirs::new()
+                .map(|b| {
+                    let name = if cfg!(target_os = "macos") {
+                        "Diskorust"
+                    } else {
+                        "diskorust"
+                    };
+                    b.data_dir().join(name)
+                })
+                .or_else(Self::exe_dir)
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            Self { data_dir: dir }
+        }
     }
 
     /// Явные пути (для тестов и нестандартного размещения).
@@ -463,5 +515,18 @@ mod tests {
         assert_eq!(s.default_download_dir(), PathBuf::from("D:/Загрузки"));
         s.default_dest_dir = None;
         assert!(s.default_download_dir().ends_with("Diskorust"));
+    }
+
+    #[test]
+    fn detects_macos_app_bundle_dir() {
+        assert!(AppPaths::is_macos_app_bundle_dir(Path::new(
+            "/Applications/Diskorust.app/Contents/MacOS"
+        )));
+        assert!(!AppPaths::is_macos_app_bundle_dir(Path::new(
+            "/Users/test/diskorust/target/release"
+        )));
+        assert!(!AppPaths::is_macos_app_bundle_dir(Path::new(
+            "/Applications/Diskorust/Contents/MacOS"
+        )));
     }
 }

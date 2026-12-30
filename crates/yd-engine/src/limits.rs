@@ -212,12 +212,17 @@ impl PathLocks {
     }
 }
 
-/// Ключ пути для блокировки: абсолютный путь, прямые слэши и (в Windows)
-/// нижний регистр — две задачи могут указать одну папку по-разному.
+/// Ключ пути для блокировки: абсолютный путь; на Windows и macOS — нижний
+/// регистр (две задачи могут указать одну папку в разном регистре).
 fn normalize_key(path: &Path) -> String {
     let abs: PathBuf = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let s = abs.to_string_lossy().replace('/', "\\");
-    if cfg!(windows) { s.to_lowercase() } else { s }
+    if cfg!(windows) {
+        abs.to_string_lossy().replace('/', "\\").to_lowercase()
+    } else if cfg!(target_os = "macos") {
+        abs.to_string_lossy().to_lowercase()
+    } else {
+        abs.to_string_lossy().into_owned()
+    }
 }
 
 #[cfg(test)]

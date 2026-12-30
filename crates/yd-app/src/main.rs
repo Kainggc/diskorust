@@ -56,6 +56,9 @@ use crate::snapshot::*;
 use crate::theme::*;
 use crate::util::*;
 
+#[cfg(target_os = "macos")]
+gpui_kit::actions!(diskorust, [Quit, CloseWindow]);
+
 /// Слот результата фонового запроса об аккаунте.
 type AccountSlot = Arc<Mutex<Option<Result<Option<DiskInfo>, String>>>>;
 /// Слот результата фонового листинга папки на Диске: (путь, подпапки).
@@ -1012,7 +1015,12 @@ impl Root {
         if !url.starts_with("https://") && !url.starts_with("http://") {
             return;
         }
+        #[cfg(windows)]
         let _ = std::process::Command::new("explorer.exe").arg(&url).spawn();
+        #[cfg(target_os = "macos")]
+        cx.open_url(&url);
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
         cx.notify();
     }
 
@@ -1059,16 +1067,21 @@ impl Root {
         cx.notify();
     }
 
-    /// Открыть папку в проводнике Windows (если её ещё нет — сообщить).
+    /// Открыть папку в файловом менеджере (Проводник / Finder).
     pub(crate) fn open_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if !yd_core::fs_path(&path).exists() {
             self.push_log(format!("Папка ещё не создана: {}", path.display()));
             cx.notify();
             return;
         }
+        #[cfg(windows)]
         let _ = std::process::Command::new("explorer.exe")
             .arg(&path)
             .spawn();
+        #[cfg(target_os = "macos")]
+        cx.open_with_system(&path);
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
         cx.notify();
     }
 
@@ -1099,32 +1112,35 @@ impl Root {
         }
     }
 
-    /// Открыть системный диалог выбора WAV-файла для звука уведомлений.
+    /// Открыть системный диалог выбора аудиофайла для звука уведомлений.
     /// `error` — звук ошибки, иначе звук завершения.
     pub(crate) fn pick_sound_file(&self, error: bool) {
         let slot = self.browsed.clone();
-        std::thread::spawn(move || {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Звук WAV", &["wav"])
-                .pick_file()
-            {
+        self.rt.spawn(async move {
+            let dialog = if cfg!(target_os = "macos") {
+                rfd::AsyncFileDialog::new()
+                    .add_filter("Аудио", &["wav", "aiff", "aif", "caf", "mp3", "m4a"])
+            } else {
+                rfd::AsyncFileDialog::new().add_filter("Звук WAV", &["wav"])
+            };
+            if let Some(handle) = dialog.pick_file().await {
                 let kind = if error {
                     PickKind::NotifySoundError
                 } else {
                     PickKind::NotifySoundComplete
                 };
-                *slot.lock().unwrap() = Some((kind, path));
+                *slot.lock().unwrap() = Some((kind, handle.path().to_path_buf()));
             }
         });
     }
 
-    /// Открыть системный диалог выбора папки (в отдельном потоке, чтобы не
-    /// блокировать окно). Результат подхватит тикер и заполнит поле.
+    /// Открыть системный диалог выбора папки (асинхронно, чтобы не блокировать
+    /// окно и корректно работать на главном потоке AppKit в macOS).
     pub(crate) fn pick_folder(&self, kind: PickKind) {
         let slot = self.browsed.clone();
-        std::thread::spawn(move || {
-            if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                *slot.lock().unwrap() = Some((kind, path));
+        self.rt.spawn(async move {
+            if let Some(handle) = rfd::AsyncFileDialog::new().pick_folder().await {
+                *slot.lock().unwrap() = Some((kind, handle.path().to_path_buf()));
             }
         });
     }
@@ -1597,11 +1613,13 @@ fn main() {
     let svc = match AppService::new(paths) {
         Ok(s) => s,
         Err(e) => {
+            let startup_log = logs_dir.join("startup.log");
             startup::fail_startup(
                 &logs_dir,
                 "Ошибка запуска Diskorust",
                 &format!(
-                    "Не удалось запустить сервис.\n\n{e}\n\nЧто делать: если Diskorust уже открыт — закройте его; проверьте права на папку с программой и свободное место на диске. Подробности — в logs\\startup.log рядом с программой."
+                    "Не удалось запустить сервис.\n\n{e}\n\nЧто делать: если Diskorust уже открыт — закройте его; проверьте права на папку данных и свободное место на диске. Подробности — в {}.",
+                    startup_log.display()
                 ),
             );
             return;
@@ -1656,10 +1674,55 @@ fn main() {
     let saved_window = initial_settings
         .ui_window_width
         .zip(initial_settings.ui_window_height);
+    let ctrl_quit = ctrl.clone();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.on_app_quit(move |_cx| {
+                if let Ok(mut guard) = ctrl_quit.lock() {
+                    guard.take();
+                }
+                async {}
+            })
+            .detach();
+            #[cfg(target_os = "macos")]
+            {
+                use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+                cx.bind_keys([
+                    KeyBinding::new("cmd-q", Quit, None),
+                    KeyBinding::new("cmd-w", CloseWindow, None),
+                ]);
+                cx.on_action(|_: &Quit, cx| cx.quit());
+                cx.on_action(|_: &CloseWindow, cx| {
+                    if let Some(w) = cx.active_window() {
+                        let _ = w.update(cx, |_, window, _| window.remove_window());
+                    }
+                });
+                cx.on_window_closed(|cx, _| {
+                    if cx.windows().is_empty() {
+                        cx.quit();
+                    }
+                })
+                .detach();
+                cx.set_menus([
+                    Menu::new("Diskorust").items([
+                        MenuItem::os_submenu("Службы", SystemMenuType::Services),
+                        MenuItem::separator(),
+                        MenuItem::action("Завершить Diskorust", Quit),
+                    ]),
+                    Menu::new("Правка").items([
+                        MenuItem::os_action("Отменить", Undo, OsAction::Undo),
+                        MenuItem::os_action("Повторить", Redo, OsAction::Redo),
+                        MenuItem::separator(),
+                        MenuItem::os_action("Вырезать", Cut, OsAction::Cut),
+                        MenuItem::os_action("Копировать", Copy, OsAction::Copy),
+                        MenuItem::os_action("Вставить", Paste, OsAction::Paste),
+                        MenuItem::os_action("Выбрать всё", SelectAll, OsAction::SelectAll),
+                    ]),
+                    Menu::new("Окно").items([MenuItem::action("Закрыть окно", CloseWindow)]),
+                ]);
+            }
             apply_theme(cx, initial_theme);
             let window_bounds = saved_window
                 .map(|(w, h)| WindowBounds::centered(None, size(px(w as f32), px(h as f32)), cx));
@@ -1669,7 +1732,7 @@ fn main() {
                     title: Some("Diskorust".into()),
                     ..Default::default()
                 }),
-                // Иконка окна/панели задач из assets/icon.png (та же, что в .exe; BLACK-вариант).
+                // Иконка окна/панели задач из assets/icon.png (в macOS .app иконку Dock задаёт Info.plist).
                 icon: app_icon(),
                 ..Default::default()
             };
@@ -1677,5 +1740,7 @@ fn main() {
                 cx.new(|cx| Root::new(svc.clone(), rt_handle.clone(), window, cx))
             })
             .detach_and_log_err(cx);
+            #[cfg(target_os = "macos")]
+            cx.activate(true);
         });
 }

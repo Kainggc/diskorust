@@ -1,5 +1,17 @@
 # История версий Diskorust
 
+## 1.0.0-macos — 30.12.2026 · Порт на macOS
+
+- **Полная поддержка macOS (Apple Silicon / Intel) во всех 7 крейтах** с сохранением совместимости с Windows (`#[cfg(windows)]` / `#[cfg(target_os = "macos")]`):
+  - `winresource` переведён в `[target.'cfg(windows)'.build-dependencies]` (`yd-app`, `yd-cli`, `yd-mcp`).
+  - Нативные пути macOS: данные в `~/Library/Application Support/Diskorust` (вне `.app`, права `0600` на `control.json`), поддержка `DISKORUST_DATA_DIR` и `diskorust.portable`; папка загрузок по умолчанию `~/Downloads/Diskorust`.
+  - Хранение OAuth-токенов и Client secret в связке ключей macOS (Keychain) через `keyring`.
+  - Единственный экземпляр приложения на папку данных через `File::try_lock` (`.diskorust.lock`), нативные диалоги ошибок (`rfd::MessageDialog`) и корректное удаление `control.json` при выходе (`on_app_quit`).
+  - Нативные звуки уведомлений через `/usr/bin/afplay` (системные `Glass.aiff` / `Basso.aiff` и пользовательские `.wav`/`.aiff`/`.caf`/`.mp3`/`.m4a`).
+  - Открытие ссылок и папок в Finder через нативные GPUI API (`cx.open_url` / `cx.open_with_system`), асинхронные файловые диалоги `rfd::AsyncFileDialog`, меню macOS («Diskorust», «Правка», «Окно») с `⌘Q`, `⌘W`, `⌘C`/`⌘V`/`⌘X`/`⌘A`/`⌘Z`, закрытие последнего окна завершает приложение, шрифт `Menlo` вместо `Consolas`.
+  - Кросс-платформенное дерево файлов (`build_file_rows` с системным разделителем), регистронезависимая защита от коллизий APFS и обрезка имён файлов по лимиту 255 байт UTF-8 (с запасом под `.part`).
+  - Скрипт упаковки `scripts/package-macos.sh` для сборки подписанного `Diskorust.app` (с `diskorust`, `diskorust-cli`, `diskorust-mcp` и `AppIcon.icns`) и сжатого `.dmg`.
+
 ## 1.0.0 — 30.12.2026 · Автопроверка новых файлов, настройки, MCP и режим конфиденциальности
 
 - **Автопроверка новых файлов по таймеру:** в детали задачи включается автопроверка с интервалом 1–1440 минут и быстрыми пресетами 5/15/30/60 минут; в списке у задачи виден значок с интервалом. Кнопка «Проверить новые файлы» обходит ссылку заново и докачивает только появившиеся файлы, не перекачивая уже скачанные.
