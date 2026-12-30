@@ -12,12 +12,18 @@ pub const DEFAULT_API_BASE: &str = "https://cloud-api.yandex.net";
 /// бесконечного зависания слота.
 pub const DEFAULT_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Таймаут ожидания ответа на PUT-чанк выгрузки: при медленном исходящем канале
+/// (или лимите скорости) отправка 16 МБ может занимать больше минуты до прихода
+/// заголовков ответа сервера.
+pub const DEFAULT_UPLOAD_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// Клиент API Яндекс.Диска.
 ///
 /// Потокобезопасен, клонируется дёшево (внутри `reqwest::Client`).
 #[derive(Clone)]
 pub struct DiskClient {
     http: reqwest::Client,
+    upload_http: reqwest::Client,
     api_base: String,
     /// Токен внутри `Arc<RwLock>`: клоны клиента (движок, сервис) видят его смену.
     token: Arc<RwLock<Option<String>>>,
@@ -58,8 +64,22 @@ impl DiskClient {
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .build()
             .expect("не удалось создать HTTP-клиент");
+        let upload_timeout = if read_timeout >= DEFAULT_READ_TIMEOUT {
+            read_timeout.max(DEFAULT_UPLOAD_READ_TIMEOUT)
+        } else {
+            read_timeout
+        };
+        let upload_http = reqwest::Client::builder()
+            .user_agent(concat!("Diskorust/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(upload_timeout)
+            .pool_max_idle_per_host(64)
+            .pool_idle_timeout(std::time::Duration::from_secs(90))
+            .build()
+            .expect("не удалось создать HTTP-клиент выгрузки");
         Self {
             http,
+            upload_http,
             api_base: api_base.into().trim_end_matches('/').to_string(),
             token: Arc::new(RwLock::new(token)),
         }
@@ -284,7 +304,7 @@ impl DiskClient {
         body: reqwest::Body,
     ) -> ApiResult<u16> {
         let mut rb = self
-            .http
+            .upload_http
             .put(href)
             .header(reqwest::header::CONTENT_LENGTH, len);
         if ranged {

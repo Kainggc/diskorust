@@ -843,7 +843,7 @@ async fn upload_one(
             }
             ChunkSend::Stopped => return UploadOutcome::Stopped,
             ChunkSend::Error(e) => {
-                let stale = matches!(e.status(), Some(403 | 404 | 410 | 412));
+                let stale = matches!(e.status(), Some(400 | 403 | 404 | 410 | 412));
                 if stale {
                     // 412 Precondition Failed — неверный Content-Range при
                     // дозагрузке; 403/404/410 — ссылка устарела/недействительна.
@@ -872,6 +872,12 @@ async fn upload_one(
                             "загрузка: {}",
                             explain_upload_error(&e)
                         ));
+                    }
+                    // Для одиночного PUT без Content-Range сессия загрузчика Яндекса
+                    // после сетевого обрыва/таймаута может стать недействительной
+                    // (HTTP 400 на повтор) — запрашиваем свежую ссылку.
+                    if !ranged && e.status().is_none() {
+                        href = None;
                     }
                     if sleep_cancel(rt, failure_delay(&e, cfg, chunk_failures)).await {
                         return UploadOutcome::Stopped;
