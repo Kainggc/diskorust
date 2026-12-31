@@ -1188,161 +1188,6 @@ impl Root {
                                     .child("Галочка в окне «Выгрузить на Диск» будет отмечена сразу. В самом окне её можно снять или поставить для отдельной выгрузки — это разовое значение, оно не меняет настройку."),
                             ),
                     )
-                    .child({
-                        let complete_label = match &self.notify_sound_file_complete_setting {
-                            Some(p) if self.privacy_mode => PRIVACY_PATH.to_string(),
-                            Some(p) => p.display().to_string(),
-                            None => "Системный звук".to_string(),
-                        };
-                        let error_label = match &self.notify_sound_file_error_setting {
-                            Some(p) if self.privacy_mode => PRIVACY_PATH.to_string(),
-                            Some(p) => p.display().to_string(),
-                            None => "Системный звук".to_string(),
-                        };
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .child("Уведомления"),
-                            )
-                            .child(
-                                Checkbox::new("settings-notify-sound-complete")
-                                    .checked(self.notify_sound_complete_setting)
-                                    .label("Звук при завершении задачи")
-                                    .on_click(cx.listener(
-                                        |this, checked: &bool, _w, cx| {
-                                            this.on_toggle_notify_sound_complete(*checked, cx)
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .child("Звук для завершения"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(pal.text)
-                                            .child(complete_label),
-                                    )
-                                    .child(
-                                        Button::new("settings-notify-complete-pick")
-                                            .label("Выбрать WAV…")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.pick_sound_file(false);
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        Button::new("settings-notify-complete-preview")
-                                            .label("Проверить")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.on_preview_notify_sound(false, cx)
-                                                },
-                                            )),
-                                    )
-                                    .child(if self.notify_sound_file_complete_setting.is_some() {
-                                        Button::new("settings-notify-complete-default")
-                                            .label("Системный")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.on_clear_notify_sound_file(false, cx)
-                                                },
-                                            ))
-                                            .into_any_element()
-                                    } else {
-                                        div().into_any_element()
-                                    }),
-                            )
-                            .child(
-                                Checkbox::new("settings-notify-sound-error")
-                                    .checked(self.notify_sound_error_setting)
-                                    .label("Звук при ошибке задачи")
-                                    .on_click(cx.listener(
-                                        |this, checked: &bool, _w, cx| {
-                                            this.on_toggle_notify_sound_error(*checked, cx)
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .child("Звук для ошибки"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(pal.text)
-                                            .child(error_label),
-                                    )
-                                    .child(
-                                        Button::new("settings-notify-error-pick")
-                                            .label("Выбрать WAV…")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.pick_sound_file(true);
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        Button::new("settings-notify-error-preview")
-                                            .label("Проверить")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.on_preview_notify_sound(true, cx)
-                                                },
-                                            )),
-                                    )
-                                    .child(if self.notify_sound_file_error_setting.is_some() {
-                                        Button::new("settings-notify-error-default")
-                                            .label("Системный")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.on_clear_notify_sound_file(true, cx)
-                                                },
-                                            ))
-                                            .into_any_element()
-                                    } else {
-                                        div().into_any_element()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .whitespace_normal()
-                                    .child("У каждого события свой звук: «Системный» — стандартный сигнал Windows (разный для успеха и ошибки), либо свой WAV (например, из C:\\Windows\\Media). Один звук на пачку событий; пауза, отмена и удаление без звука."),
-                            )
-                    })
             )
             .into_any_element()
     }
@@ -2057,7 +1902,8 @@ impl Root {
             .into_any_element()
     }
 
-    /// Вкладка «Оформление»: тема и единицы измерения.
+    /// Вкладка «Оформление»: тема, единицы измерения, звуки уведомлений
+    /// и режим конфиденциальности.
     pub(crate) fn render_settings_appearance(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = active_theme();
         let dark = theme.is_dark();
@@ -2323,6 +2169,161 @@ impl Root {
                                     ),
                             ),
                     )
+                    .child({
+                        let complete_label = match &self.notify_sound_file_complete_setting {
+                            Some(p) if self.privacy_mode => PRIVACY_PATH.to_string(),
+                            Some(p) => p.display().to_string(),
+                            None => "Системный звук".to_string(),
+                        };
+                        let error_label = match &self.notify_sound_file_error_setting {
+                            Some(p) if self.privacy_mode => PRIVACY_PATH.to_string(),
+                            Some(p) => p.display().to_string(),
+                            None => "Системный звук".to_string(),
+                        };
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Уведомления"),
+                            )
+                            .child(
+                                Checkbox::new("settings-notify-sound-complete")
+                                    .checked(self.notify_sound_complete_setting)
+                                    .label("Звук при завершении задачи")
+                                    .on_click(cx.listener(
+                                        |this, checked: &bool, _w, cx| {
+                                            this.on_toggle_notify_sound_complete(*checked, cx)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Звук для завершения"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(pal.text)
+                                            .child(complete_label),
+                                    )
+                                    .child(
+                                        Button::new("settings-notify-complete-pick")
+                                            .label("Выбрать WAV…")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.pick_sound_file(false);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        Button::new("settings-notify-complete-preview")
+                                            .label("Проверить")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.on_preview_notify_sound(false, cx)
+                                                },
+                                            )),
+                                    )
+                                    .child(if self.notify_sound_file_complete_setting.is_some() {
+                                        Button::new("settings-notify-complete-default")
+                                            .label("Системный")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.on_clear_notify_sound_file(false, cx)
+                                                },
+                                            ))
+                                            .into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }),
+                            )
+                            .child(
+                                Checkbox::new("settings-notify-sound-error")
+                                    .checked(self.notify_sound_error_setting)
+                                    .label("Звук при ошибке задачи")
+                                    .on_click(cx.listener(
+                                        |this, checked: &bool, _w, cx| {
+                                            this.on_toggle_notify_sound_error(*checked, cx)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Звук для ошибки"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(pal.text)
+                                            .child(error_label),
+                                    )
+                                    .child(
+                                        Button::new("settings-notify-error-pick")
+                                            .label("Выбрать WAV…")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.pick_sound_file(true);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        Button::new("settings-notify-error-preview")
+                                            .label("Проверить")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.on_preview_notify_sound(true, cx)
+                                                },
+                                            )),
+                                    )
+                                    .child(if self.notify_sound_file_error_setting.is_some() {
+                                        Button::new("settings-notify-error-default")
+                                            .label("Системный")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.on_clear_notify_sound_file(true, cx)
+                                                },
+                                            ))
+                                            .into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("У каждого события свой звук: «Системный» — стандартный сигнал Windows (разный для успеха и ошибки), либо свой WAV (например, из C:\\Windows\\Media). Один звук на пачку событий; пауза, отмена и удаление без звука."),
+                            )
+                    })
                     .child(
                         div()
                             .flex()
