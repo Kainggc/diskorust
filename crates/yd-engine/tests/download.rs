@@ -1811,6 +1811,19 @@ async fn task_queue_limits_active_tasks() {
         store.list_files(&ids[2]).unwrap().is_empty(),
         "задача из очереди успела начать обход до освобождения слота"
     );
+    // Название из корня ссылки появляется ещё в очереди, без ожидания слота.
+    let t0 = std::time::Instant::now();
+    loop {
+        let title = engine.snapshot_task(&ids[2]).unwrap().and_then(|t| t.title);
+        if title.as_deref() == Some("share") {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(5) {
+            panic!("задача в очереди не получила название корня: {title:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
 
     for id in &ids {
         assert_eq!(

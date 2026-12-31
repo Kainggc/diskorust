@@ -2098,6 +2098,19 @@ impl Engine {
     // ---------- Координатор загрузки ----------
 
     async fn run_download(self: Arc<Self>, rt: Arc<TaskRuntime>) {
+        // Название задачи — имя корня ссылки. Пока задача ждёт слот (или идёт
+        // обход), запрашиваем его отдельным лёгким запросом метаданных, чтобы
+        // в очереди и окне «Запустить сейчас» было имя, а не «Задача <id>».
+        let need_title = rt.slots.get().is_none()
+            && rt.title.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+            && rt.task_base().title.is_none();
+        if need_title {
+            let engine = self.clone();
+            let rt_title = rt.clone();
+            tokio::spawn(async move {
+                engine.prefetch_root_title(&rt_title).await;
+            });
+        }
         let Some(slot) = self.acquire_task_slot(&rt).await else {
             self.finish(&rt, stop_outcome(&rt)).await;
             return;
@@ -2105,6 +2118,74 @@ impl Engine {
         let outcome = self.download_coordinator(&rt).await;
         self.finish(&rt, outcome).await;
         drop(slot);
+    }
+
+    /// Имя корня публичной ссылки одним запросом метаданных (без обхода).
+    async fn fetch_public_root_title(&self, source: &PublicSource) -> Option<String> {
+        let name = match source {
+            PublicSource::Yandex { key } => self
+                .api
+                .public_meta(key, None, 1, 0)
+                .await
+                .ok()
+                .and_then(|r| r.name),
+            PublicSource::MailRu { weblink } => {
+                self.mailru.meta(weblink).await.ok().map(|m| m.name)
+            }
+            PublicSource::GoogleDrive { file_id } => {
+                self.google.meta(file_id).await.ok().map(|m| m.name)
+            }
+        }?;
+        let name = name.trim().to_string();
+        if name.is_empty() { None } else { Some(name) }
+    }
+
+    /// Подставить имя корня ссылки в название задачи, если его ещё нет:
+    /// пользователь не переименовал задачу и обход не успел задать своё.
+    async fn prefetch_root_title(&self, rt: &Arc<TaskRuntime>) {
+        let TaskSource::PublicLink { url, public_key } = &rt.task_base().source else {
+            return;
+        };
+        let source = detect_public_link(url).unwrap_or(PublicSource::Yandex {
+            key: public_key.clone(),
+        });
+        let Some(name) = self.fetch_public_root_title(&source).await else {
+            return;
+        };
+        if rt.is_removed() {
+            return;
+        }
+        let task_id = rt.task_id().to_string();
+        let current = self.runtime(&task_id).is_some_and(|r| Arc::ptr_eq(&r, rt));
+        if current {
+            {
+                let mut title = rt.title.lock().unwrap_or_else(|e| e.into_inner());
+                if title.is_some() || rt.task_base().title.is_some() {
+                    return;
+                }
+                *title = Some(name);
+            }
+            if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
+                tracing::warn!("не удалось сохранить название задачи: {e}");
+                return;
+            }
+        } else {
+            // Задача уже на паузе/завершилась, рантайм мог быть убран из
+            // реестра — обновляем только название в базе, статус не трогаем.
+            let Ok(Some(mut task)) = self.store.get_task(&task_id) else {
+                return;
+            };
+            if task.title.is_some() || rt.task_base().title.is_some() {
+                return;
+            }
+            task.title = Some(name);
+            task.updated_at = now_ms();
+            if let Err(e) = self.store.upsert_task(&task) {
+                tracing::warn!("не удалось сохранить название задачи: {e}");
+                return;
+            }
+        }
+        self.emit(EngineEvent::TaskChanged { task_id });
     }
 
     async fn download_coordinator(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> RunOutcome {
@@ -2267,30 +2348,8 @@ impl Engine {
             let source = detect_public_link(url).unwrap_or(PublicSource::Yandex {
                 key: public_key.clone(),
             });
-            let name = match &source {
-                PublicSource::Yandex { key } => self
-                    .api
-                    .public_meta(key, None, 1, 0)
-                    .await
-                    .ok()
-                    .and_then(|r| r.name),
-                PublicSource::MailRu { weblink } => self
-                    .mailru
-                    .meta(weblink)
-                    .await
-                    .ok()
-                    .map(|m| m.name)
-                    .filter(|n| !n.trim().is_empty()),
-                PublicSource::GoogleDrive { file_id } => self
-                    .google
-                    .meta(file_id)
-                    .await
-                    .ok()
-                    .map(|m| m.name)
-                    .filter(|n| !n.trim().is_empty()),
-            };
-            if let Some(name) = name {
-                rt.set_title(Some(name.trim().to_string()));
+            if let Some(name) = self.fetch_public_root_title(&source).await {
+                rt.set_title(Some(name));
                 if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
                     tracing::warn!("не удалось сохранить название задачи: {e}");
                 }

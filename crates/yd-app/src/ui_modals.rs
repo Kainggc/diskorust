@@ -120,7 +120,11 @@ impl Root {
         let display_name = if self.privacy_mode {
             self.privacy_task_label(&task_id)
         } else {
-            name.clone()
+            self.tasks
+                .iter()
+                .find(|t| t.id.as_str() == task_id.as_str())
+                .map(task_title)
+                .unwrap_or_else(|| name.clone())
         };
         let active_titles: Vec<(String, String)> = self
             .queue
