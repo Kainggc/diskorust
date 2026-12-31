@@ -1823,6 +1823,148 @@ async fn task_queue_limits_active_tasks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queue_reports_positions_and_promotes_waiting_task() {
+    let mut b = MockBuilder::new("share");
+    for i in 0..4 {
+        b = b.file(&format!("/q{i}.bin"), gen_data(16_000, 30 + i));
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(150);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        let dest = tmp.path().join(format!("out{n}"));
+        ids.push(
+            engine
+                .download_now(&mock.link("K"), dest, opts.clone())
+                .await
+                .unwrap(),
+        );
+    }
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &engine,
+        &ids[1],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    let t0 = std::time::Instant::now();
+    while engine.queue_snapshot().waiting.len() < 2 {
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "задачи из очереди не зарегистрировались: {:?}",
+            engine.queue_snapshot()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let snap = engine.queue_snapshot();
+    assert_eq!(snap.limit, 2);
+    assert_eq!(snap.active.len(), 2);
+    assert_eq!(snap.waiting, vec![ids[2].clone(), ids[3].clone()]);
+    assert_eq!(engine.queue_position(&ids[2]), Some(1));
+    assert_eq!(engine.queue_position(&ids[3]), Some(2));
+    assert_eq!(engine.queue_position(&ids[0]), None);
+
+    // Четвёртую задачу переносим в начало очереди — она стартует первой.
+    assert!(engine.queue_promote(&ids[3]).unwrap());
+    assert_eq!(
+        engine.queue_snapshot().waiting,
+        vec![ids[3].clone(), ids[2].clone()]
+    );
+    assert_eq!(engine.queue_position(&ids[3]), Some(1));
+    assert_eq!(engine.queue_position(&ids[2]), Some(2));
+
+    wait_status(
+        &engine,
+        &ids[3],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
+    for id in &ids {
+        assert_eq!(
+            wait_terminal(&engine, id, Duration::from_secs(30)).await,
+            TaskStatus::Completed
+        );
+    }
+    for id in &ids {
+        assert_eq!(engine.queue_position(id), None);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queue_limit_setting_starts_waiting_tasks() {
+    let mut b = MockBuilder::new("share");
+    for i in 0..4 {
+        b = b.file(&format!("/q{i}.bin"), gen_data(16_000, 40 + i));
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(150);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        let dest = tmp.path().join(format!("out{n}"));
+        ids.push(
+            engine
+                .download_now(&mock.link("K"), dest, opts.clone())
+                .await
+                .unwrap(),
+        );
+    }
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &engine,
+        &ids[1],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
+    assert_eq!(engine.max_active_tasks(), 2);
+
+    // Повышаем лимит на лету: третья задача занимает освободившийся слот.
+    engine.set_max_active_tasks(3);
+    assert_eq!(engine.max_active_tasks(), 3);
+    wait_status(
+        &engine,
+        &ids[2],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    for id in &ids {
+        assert_eq!(
+            wait_terminal(&engine, id, Duration::from_secs(30)).await,
+            TaskStatus::Completed
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn same_destination_tasks_do_not_collide() {
     let data: Vec<Vec<u8>> = (0..4).map(|i| gen_data(32_000, 60 + i)).collect();
     let mut b = MockBuilder::new("share");

@@ -13,13 +13,14 @@
 use crate::download;
 use crate::events::EngineEvent;
 use crate::limits::{PathLocks, SpeedLimiter, TransferLimiter, TransferPermit};
+use crate::queue::{QueueSnapshot, TaskQueue, TaskSlot};
 use crate::upload;
 use crate::verify;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
+use tokio::sync::broadcast;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use yd_api::{DiskClient, GoogleDriveClient, MailRuClient, PublicSource, detect_public_link};
@@ -36,9 +37,12 @@ const TICK_INTERVAL: Duration = Duration::from_millis(250);
 /// Интервал сохранения сводки задачи в базу.
 const TASK_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Сколько задач скачивания/выгрузки могут работать одновременно; остальные
-/// ждут в очереди (`Queued`). Общий лимит передач файлов — настройка `concurrency`.
+/// Сколько задач скачивания/выгрузки работают одновременно по умолчанию;
+/// остальные ждут в очереди (`Queued`). Настраивается `max_active_tasks`
+/// (1..=MAX_ACTIVE_TASKS_MAX). Общий лимит передач файлов — настройка `concurrency`.
 pub const MAX_ACTIVE_TASKS: usize = 2;
+/// Верхняя граница настройки одновременно активных задач.
+pub const MAX_ACTIVE_TASKS_MAX: usize = 8;
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -117,6 +121,8 @@ pub struct EngineConfig {
     pub upload_chunk_bytes: u64,
     /// Общий лимит скорости скачивания/выгрузки, КБ/с (0 — без ограничения).
     pub speed_limit_kbps: u32,
+    /// Сколько задач скачивания/выгрузки одновременно активны (по умолчанию 2).
+    pub max_active_tasks: usize,
 }
 
 impl Default for EngineConfig {
@@ -130,6 +136,7 @@ impl Default for EngineConfig {
             retry_max_delay: Duration::from_secs(30),
             upload_chunk_bytes: 16 * 1024 * 1024,
             speed_limit_kbps: 0,
+            max_active_tasks: MAX_ACTIVE_TASKS,
         }
     }
 }
@@ -540,8 +547,9 @@ pub struct Engine {
     speed: Arc<SpeedLimiter>,
     /// Блокировки локальных путей (две задачи не пишут один файл/`.part`).
     path_locks: PathLocks,
-    /// Очередь активных задач: не больше `MAX_ACTIVE_TASKS` одновременно.
-    task_slots: Arc<Semaphore>,
+    /// Явная очередь активных задач: не больше `max_active_tasks` одновременно,
+    /// порядок ожидания хранится в `TaskQueue` (позиции, перестановка, запуск сейчас).
+    queue: Arc<TaskQueue>,
     pub(crate) store: Arc<Store>,
     pub(crate) api: DiskClient,
     pub(crate) mailru: MailRuClient,
@@ -581,6 +589,7 @@ impl Engine {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let limit = config.concurrency.max(1);
         let speed_limit_kbps = config.speed_limit_kbps;
+        let max_active = config.max_active_tasks.max(1);
         let default_concurrency = std::sync::atomic::AtomicUsize::new(limit);
         Self {
             config,
@@ -588,7 +597,7 @@ impl Engine {
             transfer: TransferLimiter::new(limit),
             speed: Arc::new(SpeedLimiter::new(speed_limit_kbps)),
             path_locks: PathLocks::new(),
-            task_slots: Arc::new(Semaphore::new(MAX_ACTIVE_TASKS)),
+            queue: TaskQueue::new(max_active),
             store,
             api,
             mailru,
@@ -646,22 +655,54 @@ impl Engine {
         self.path_locks.lock_for(path)
     }
 
-    /// Занять слот активной задачи (очередь задач; остальные ждут в `Queued`).
-    async fn acquire_task_slot(&self, rt: &TaskRuntime) -> Option<OwnedSemaphorePermit> {
-        if rt.cancel.is_cancelled() {
-            return None;
+    /// Занять слот активной задачи (явная очередь: позиция, перестановка).
+    async fn acquire_task_slot(self: &Arc<Self>, rt: &TaskRuntime) -> Option<TaskSlot> {
+        self.queue
+            .acquire(rt.task_id(), &rt.cancel, self.events.clone())
+            .await
+    }
+
+    /// Максимум одновременно активных задач.
+    pub fn max_active_tasks(&self) -> usize {
+        self.queue.limit()
+    }
+
+    /// Задать максимум одновременно активных задач (1..=8); действует сразу:
+    /// при повышении лимита ожидающие сразу занимают освободившиеся слоты,
+    /// при понижении активные задачи не прерываются.
+    pub fn set_max_active_tasks(&self, n: usize) {
+        let changed = self.queue.set_limit(n.clamp(1, MAX_ACTIVE_TASKS_MAX));
+        self.emit_task_changes(&changed);
+    }
+
+    /// Снимок очереди: лимит, активные и ожидающие задачи (в порядке запуска).
+    pub fn queue_snapshot(&self) -> QueueSnapshot {
+        self.queue.snapshot()
+    }
+
+    /// Позиция ожидающей задачи в очереди (1 — следующая на запуск).
+    pub fn queue_position(&self, task_id: &str) -> Option<usize> {
+        self.queue.position(task_id)
+    }
+
+    /// Перенести ожидающую задачу в начало очереди.
+    pub fn queue_promote(&self, task_id: &str) -> CoreResult<bool> {
+        let moved = self.queue.promote(task_id);
+        if moved {
+            let snap = self.queue.snapshot();
+            let mut ids = snap.waiting;
+            ids.extend(snap.active);
+            self.emit_task_changes(&ids);
         }
-        let permit = tokio::select! {
-            p = self.task_slots.clone().acquire_owned() => match p {
-                Ok(p) => p,
-                Err(_) => return None,
-            },
-            _ = rt.cancel.cancelled() => return None,
-        };
-        if rt.cancel.is_cancelled() {
-            return None;
+        Ok(moved)
+    }
+
+    fn emit_task_changes(&self, ids: &[String]) {
+        for id in ids {
+            self.emit(EngineEvent::TaskChanged {
+                task_id: id.clone(),
+            });
         }
-        Some(permit)
     }
 
     pub fn api(&self) -> &DiskClient {

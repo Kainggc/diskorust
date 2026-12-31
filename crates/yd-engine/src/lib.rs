@@ -11,10 +11,12 @@ pub mod download;
 pub mod engine;
 pub mod events;
 mod limits;
+mod queue;
 pub mod upload;
 pub mod verify;
 
 pub use download::{DownloadRequest, RemoteFile, sanitize_name};
 pub use engine::{Command, Engine, EngineConfig, FileSlot, RescanOutcome, TaskRuntime};
 pub use events::EngineEvent;
+pub use queue::QueueSnapshot;
 pub use verify::{Hasher, hash_file, part_path, verify_entry};
