@@ -7,6 +7,11 @@ use crate::snapshot::*;
 use crate::theme::*;
 use crate::util::*;
 
+/// Подсказка у поля интервала автопроверки.
+const AUTO_RESCAN_HINT: &str = "1–2 мин — слишком часто: на большой папке риск ограничений Яндекса (429). Лучше 15 минут и больше.";
+/// Предупреждение под полем, когда выбран слишком частый интервал.
+const AUTO_RESCAN_FREQ_WARNING: &str = "Слишком частый интервал: на большой публичной папке программа будет почти непрерывно обходить список файлов и может получить ограничение частоты запросов (429). Для больших папок лучше 15 минут и больше.";
+
 impl Root {
     /// Перепроверить публичную ссылку задачи на новые файлы (в фоне).
     /// Активная задача на время обхода приостанавливается, затем продолжается.
@@ -250,6 +255,10 @@ impl Root {
                                     cx.stop_propagation()
                                 }),
                             )
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(AUTO_RESCAN_HINT)
+                                    .build(window, cx)
+                            })
                             .child(Input::new(&self.auto_min_input)),
                     )
                     .child("мин")
@@ -287,6 +296,16 @@ impl Root {
                         presets
                     }),
             )
+            .child(if interval <= 2 {
+                div()
+                    .text_xs()
+                    .text_color(pal.err)
+                    .whitespace_normal()
+                    .child(AUTO_RESCAN_FREQ_WARNING)
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            })
             .child(
                 div()
                     .text_xs()
