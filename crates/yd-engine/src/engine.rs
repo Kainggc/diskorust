@@ -366,6 +366,9 @@ pub struct TaskRuntime {
     /// Накопленное время активной передачи, мс (только статус Running).
     active_ms: AtomicU64,
     pub cancel: CancellationToken,
+    /// Рантайм задачи полностью остановлен (`finish` вызван): удаление с
+    /// файлами ждёт этого, чтобы не удалять файл, который ещё открыт воркером.
+    pub(crate) done: CancellationToken,
     stop_reason: AtomicU8,
     pub slots: OnceLock<Arc<Vec<FileSlot>>>,
     touched: Mutex<Vec<u32>>,
@@ -393,6 +396,7 @@ impl TaskRuntime {
             removed: AtomicBool::new(false),
             active_ms: AtomicU64::new(task.active_ms),
             cancel: CancellationToken::new(),
+            done: CancellationToken::new(),
             stop_reason: AtomicU8::new(StopReason::None as u8),
             slots: OnceLock::new(),
             touched: Mutex::new(Vec::new()),
@@ -2041,6 +2045,45 @@ impl Engine {
         Ok(())
     }
 
+    /// Удалить задачу вместе со скачанными файлами: только для скачивания.
+    /// Останавливает рантайм и ждёт его завершения, затем удаляет только файлы,
+    /// записанные в задаче (готовые и `.part`), пустые папки под `dest_dir`
+    /// (саму папку скачивания не трогаем). Исходные файлы выгрузки не удаляются.
+    pub async fn remove_with_files(self: &Arc<Self>, task_id: &str) -> CoreResult<u64> {
+        let Some(task) = self.store.get_task(task_id)? else {
+            return Err(CoreError::NotFound(format!("задача {task_id}")));
+        };
+        if task.kind != TaskKind::Download {
+            return Err(CoreError::InvalidInput(
+                "удалить вместе с файлами можно только задачу скачивания".into(),
+            ));
+        }
+        let files = self.store.list_files(task_id)?;
+        let rt = self
+            .tasks
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
+        if let Some(rt) = rt {
+            rt.request_remove();
+            let done = rt.done.clone();
+            let _ = tokio::time::timeout(Duration::from_secs(30), done.cancelled()).await;
+        }
+        let dest = task.dest_dir.clone();
+        let removed_files =
+            tokio::task::spawn_blocking(move || delete_download_files(&dest, &files))
+                .await
+                .unwrap_or(0);
+        // Удаляем запись задачи и её файлы из Store (основные файлы уже удалены).
+        self.remove(task_id)?;
+        tracing::info!(
+            task = %task_id,
+            files = removed_files,
+            "задача удалена вместе с файлами"
+        );
+        Ok(removed_files)
+    }
+
     /// При старте приложения: незавершённые задачи (Running/Scanning/Verifying,
     /// а также ждущие слот Queued) переводятся в Paused, файлы
     /// `Downloading/Verifying/Uploading` — в `Paused`. Возвращает число
@@ -2759,6 +2802,9 @@ impl Engine {
     }
 
     async fn finish(&self, rt: &Arc<TaskRuntime>, outcome: RunOutcome) {
+        // Воркеры уже завершены (join в координаторе) — файлы закрыты; будим
+        // тех, кто ждёт остановки перед удалением файлов задачи.
+        rt.done.cancel();
         if rt.is_removed() {
             // Задачу удалили из списка — в базу ничего не пишем (чекпоинт
             // обхода, если его успел сохранить обход, тоже убираем).
@@ -2859,6 +2905,54 @@ fn stop_outcome(rt: &TaskRuntime) -> RunOutcome {
         StopReason::Canceled => RunOutcome::Canceled,
         _ => RunOutcome::Paused,
     }
+}
+
+/// Удалить файлы задачи скачивания (готовые и `.part`) и опустевшие папки
+/// под `dest_dir`; сама папка скачивания и чужие файлы не трогаются.
+fn delete_download_files(dest_dir: &std::path::Path, files: &[FileEntry]) -> u64 {
+    let mut deleted = 0u64;
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for f in files {
+        // Только относительные пути внутри dest_dir — никаких `..`/корней.
+        if f.local_rel.as_os_str().is_empty()
+            || !f
+                .local_rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            continue;
+        }
+        let target = dest_dir.join(&f.local_rel);
+        let part = verify::part_path(&target);
+        for (path, is_main) in [(&target, true), (&part, false)] {
+            match std::fs::remove_file(fs_path(path)) {
+                Ok(()) => {
+                    if is_main {
+                        deleted += 1;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!("не удалось удалить файл {}: {e}", path.display());
+                }
+            }
+        }
+        let mut cur = target.parent();
+        while let Some(dir) = cur {
+            if dir == dest_dir || !dir.starts_with(dest_dir) {
+                break;
+            }
+            dirs.push(dir.to_path_buf());
+            cur = dir.parent();
+        }
+    }
+    // Сначала самые глубокие папки; непустые remove_dir просто не тронет.
+    dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    dirs.dedup();
+    for dir in dirs {
+        let _ = std::fs::remove_dir(fs_path(&dir));
+    }
+    deleted
 }
 
 /// Тикер: 4 раза в секунду шлёт прогресс, сбрасывает «грязные» файлы,

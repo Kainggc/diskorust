@@ -680,6 +680,15 @@ impl AppService {
         r
     }
 
+    /// Удалить задачу вместе со скачанными файлами (только скачивание).
+    pub async fn remove_with_files(&self, id: &str) -> CoreResult<u64> {
+        self.ensure_exists(id)?;
+        let n = self.engine.remove_with_files(id).await?;
+        let _ = self.store.delete_public_links(id);
+        tracing::info!(task = %id, files = n, "задача удалена вместе с файлами");
+        Ok(n)
+    }
+
     /// Список задач (свежие снимки из движка поверх сохранённых в Store).
     pub fn list_tasks(&self) -> CoreResult<Vec<Task>> {
         let mut tasks = self.store.list_tasks()?;

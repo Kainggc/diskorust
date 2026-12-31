@@ -1583,6 +1583,54 @@ async fn remove_task_deletes_records_and_stops_download() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remove_with_files_deletes_download_files_and_rejects_upload() {
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", gen_data(300_000, 1))
+        .file("/sub/b.bin", gen_data(200_000, 2))
+        .start()
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, store) = make_engine(&mock, tmp.path(), 4);
+    let id = engine
+        .download_now(&mock.link("KEY1"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    let a = dest.join("share/a.bin");
+    let b = dest.join("share/sub/b.bin");
+    assert!(a.exists() && b.exists());
+    // Файл пользователя в той же папке задачи не должен пострадать.
+    std::fs::write(dest.join("share/keep.txt"), b"keep").unwrap();
+
+    let deleted = engine.remove_with_files(&id).await.unwrap();
+    assert_eq!(deleted, 2);
+    assert!(!a.exists(), "готовый файл задачи не удалён");
+    assert!(!b.exists(), "файл из подпапки задачи не удалён");
+    assert!(
+        !dest.join("share/sub").exists(),
+        "пустая подпапка задачи осталась"
+    );
+    assert!(dest.join("share/keep.txt").exists(), "чужой файл удалён");
+    assert!(store.get_task(&id).unwrap().is_none());
+    assert!(store.list_files(&id).unwrap().is_empty());
+
+    // Выгрузка: удалять исходные локальные файлы нельзя.
+    let src = tmp.path().join("upload-source.txt");
+    std::fs::write(&src, b"source").unwrap();
+    let up = engine
+        .create_upload_task(vec![src.clone()], "/", TaskOptions::default())
+        .unwrap();
+    let err = engine.remove_with_files(&up).await.unwrap_err();
+    assert!(err.to_string().contains("только задачу скачивания"));
+    assert!(src.exists(), "исходный файл выгрузки удалён");
+    assert!(store.get_task(&up).unwrap().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn non_retryable_404_fails_file_without_retries() {
     let mock = MockBuilder::new("share")
         .file("/missing.bin", gen_data(1000, 13))
