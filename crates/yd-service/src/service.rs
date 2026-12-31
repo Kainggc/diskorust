@@ -184,7 +184,7 @@ impl AppService {
         if recovered > 0 {
             tracing::info!("после перезапуска возвращено в паузу задач: {recovered}");
         }
-        Ok(Arc::new(Self {
+        let svc = Arc::new(Self {
             paths,
             store,
             engine,
@@ -195,7 +195,14 @@ impl AppService {
             update_base: RwLock::new(None),
             token_meta: RwLock::new(token_meta),
             refresh_lock: tokio::sync::Mutex::new(()),
-        }))
+        });
+        if let Some(method) = svc.backfill_auth_method() {
+            tracing::info!(
+                method,
+                "способ подключения определён по сохранённому токену"
+            );
+        }
+        Ok(svc)
     }
 
     pub fn paths(&self) -> &AppPaths {
@@ -872,6 +879,35 @@ impl AppService {
         if let Ok(json) = serde_json::to_string(&*w) {
             let _ = self.store.set_setting(SETTINGS_KEY, &json);
         }
+    }
+
+    /// Определить способ подключения для аккаунта, который подключили до
+    /// появления `account_auth_method`: вход по коду оставляет в диспетчере
+    /// учётных данных метаданные с refresh-токеном, ручной токен — нет.
+    /// Заполняет и сохраняет настройку один раз; возвращает найденный способ.
+    fn backfill_auth_method(&self) -> Option<&'static str> {
+        if !self.api.has_token() {
+            return None;
+        }
+        let has_refresh = self
+            .token_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .refresh_token
+            .is_some();
+        let mut w = self.settings.write().expect("settings lock");
+        if w.account_auth_method
+            .as_deref()
+            .is_some_and(|m| !m.trim().is_empty())
+        {
+            return None;
+        }
+        let method = if has_refresh { "code" } else { "token" };
+        w.account_auth_method = Some(method.to_string());
+        if let Ok(json) = serde_json::to_string(&*w) {
+            let _ = self.store.set_setting(SETTINGS_KEY, &json);
+        }
+        Some(method)
     }
 
     /// Подключить аккаунт по OAuth-токену: проверить запросом `GET /v1/disk`
@@ -1883,6 +1919,50 @@ mod tests {
         assert_eq!(d.total, 5);
         // «Все» на задаче без пропущенных — без ошибок.
         svc.unskip_all_files("pg1").unwrap();
+    }
+
+    #[test]
+    fn existing_account_auth_method_is_inferred_from_token_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let paths = AppPaths::with_data_dir(&data);
+        let svc = AppService::with_options(paths.clone(), None, false).unwrap();
+        // Без токена способ не угадываем.
+        assert_eq!(svc.backfill_auth_method(), None);
+
+        // Вход по коду оставил метаданные с refresh-токеном → «code».
+        svc.api.set_token(Some("token-code".into()));
+        *svc.token_meta.write().unwrap() = TokenMeta {
+            refresh_token: Some("refresh-1".into()),
+            expires_at: Some(1_900_000_000),
+            refreshed_at: Some(1_800_000_000),
+        };
+        assert_eq!(svc.backfill_auth_method(), Some("code"));
+        assert_eq!(svc.settings().account_auth_method.as_deref(), Some("code"));
+        assert_eq!(svc.backfill_auth_method(), None);
+        drop(svc);
+
+        // Способ сохранился в базе и читается после перезапуска.
+        let svc = AppService::with_options(paths, None, false).unwrap();
+        assert_eq!(svc.settings().account_auth_method.as_deref(), Some("code"));
+        assert_eq!(
+            svc.settings_response()
+                .settings
+                .account_auth_method
+                .as_deref(),
+            Some("code")
+        );
+    }
+
+    #[test]
+    fn existing_manual_token_is_inferred_as_manual_method() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let svc = AppService::with_options(AppPaths::with_data_dir(&data), None, false).unwrap();
+        svc.api.set_token(Some("token-manual".into()));
+        *svc.token_meta.write().unwrap() = TokenMeta::default();
+        assert_eq!(svc.backfill_auth_method(), Some("token"));
+        assert_eq!(svc.settings().account_auth_method.as_deref(), Some("token"));
     }
 
     #[test]

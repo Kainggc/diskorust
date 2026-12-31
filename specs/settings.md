@@ -24,7 +24,7 @@
 | `oauth_client_id` | None | ClientID приложения для входа по коду |
 | `oauth_client_secret` | None | Client secret (в `state.db` НЕ пишется, см. S-3) |
 | `oauth_device_id` | None | id устройства для device flow |
-| `account_auth_method` | None | `code` или `token` — как подключён аккаунт |
+| `account_auth_method` | авто (`code` по метаданным входа по коду, иначе `token`) | `code` или `token` — как подключён аккаунт; для старого подключения определяется при запуске по метаданным сохранённого токена (refresh-токен → `code`, иначе `token`) |
 | `check_updates_on_start` | true | проверять обновления при запуске |
 | `last_update_check` | None | мс Unix последней проверки (автопроверка не чаще раза в сутки) |
 | `notify_sound_complete` | true | звук при успешном завершении задачи |
