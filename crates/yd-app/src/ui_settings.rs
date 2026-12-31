@@ -410,6 +410,32 @@ impl Root {
         cx.notify();
     }
 
+    /// Показывать/скрывать зону drag-n-drop в левой панели.
+    pub(crate) fn on_toggle_show_drop_zone(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.show_drop_zone = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                show_drop_zone: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Зона drag-n-drop {}.",
+                    if checked {
+                        "включена"
+                    } else {
+                        "выключена"
+                    }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     /// Переключить гео проверки подключения через сторонний ipwho.is.
     pub(crate) fn on_toggle_netcheck_geo(&mut self, checked: bool, cx: &mut Context<Self>) {
         self.netcheck_geo_setting = checked;
@@ -1650,7 +1676,7 @@ impl Root {
                 }))
             })
             .child({
-                let b = Button::new("settings-tab-appearance").label("Оформление");
+                let b = Button::new("settings-tab-appearance").label("Интерфейс");
                 let b = if active == SettingsTab::Appearance {
                     b.primary()
                 } else {
@@ -1662,7 +1688,7 @@ impl Root {
                 }))
             })
             .child({
-                let b = Button::new("settings-tab-account").label("Аккаунты");
+                let b = Button::new("settings-tab-account").label("Подключение");
                 let b = if active == SettingsTab::Account {
                     b.primary()
                 } else {
@@ -2228,6 +2254,35 @@ impl Root {
                                     ),
                             ),
                     )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Левая панель"),
+                            )
+                            .child(
+                                Checkbox::new("settings-show-drop-zone")
+                                    .checked(self.show_drop_zone)
+                                    .label("Показывать зону drag-n-drop")
+                                    .on_click(cx.listener(
+                                        |this, checked: &bool, _w, cx| {
+                                            this.on_toggle_show_drop_zone(*checked, cx)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Зона «Перетащите файлы или папки сюда» внизу левой панели для выгрузки на Яндекс.Диск. Если выгрузка не нужна, её можно скрыть — перетаскивание файлов в окно тоже отключится."),
+                            ),
+                    )
                     .child({
                         let complete_label = match &self.notify_sound_file_complete_setting {
                             Some(p) if self.privacy_mode => PRIVACY_PATH.to_string(),
@@ -2443,65 +2498,7 @@ impl Root {
                 })
         };
         // Секция «Аккаунт Яндекс.Диска».
-        let account_section = if self.account_connected {
-            // Каким способом подключён аккаунт (вход по коду / токен вручную).
-            let method_note = match self.svc.settings().account_auth_method.as_deref() {
-                Some("code") => " · подключено по коду",
-                Some("token") => " · подключено токеном вручную",
-                _ => "",
-            };
-            let login = if self.privacy_mode {
-                PRIVACY_ACCOUNT.to_string()
-            } else {
-                self.account_info
-                    .as_ref()
-                    .map(account_login)
-                    .unwrap_or_else(|| "аккаунт".into())
-            };
-            let usage = self
-                .account_info
-                .as_ref()
-                .map(|i| {
-                    format!(
-                        "занято {} из {}",
-                        human_bytes(i.used_space),
-                        human_bytes(i.total_space)
-                    )
-                })
-                .unwrap_or_default();
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .child("Аккаунт Яндекс.Диска"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(format!("{login} · {usage}{method_note}")),
-                        )
-                        .child(
-                            Button::new("account-logout")
-                                .label("Выйти")
-                                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                                    this.on_logout(ev, window, cx)
-                                })),
-                        ),
-                )
-        } else {
+        let account_section = {
             let mut col = div().flex().flex_col().gap_1().child(
                 div()
                     .text_sm()
@@ -2509,7 +2506,53 @@ impl Root {
                     .text_color(pal.text)
                     .child("Аккаунт Яндекс.Диска"),
             );
-            if let Some(e) = &self.account_err {
+            if self.account_connected {
+                // Каким способом подключён аккаунт (вход по коду / токен вручную).
+                let method_note = match self.svc.settings().account_auth_method.as_deref() {
+                    Some("code") => " · подключено по коду",
+                    Some("token") => " · подключено токеном вручную",
+                    _ => "",
+                };
+                let login = if self.privacy_mode {
+                    PRIVACY_ACCOUNT.to_string()
+                } else {
+                    self.account_info
+                        .as_ref()
+                        .map(account_login)
+                        .unwrap_or_else(|| "аккаунт".into())
+                };
+                let usage = self
+                    .account_info
+                    .as_ref()
+                    .map(|i| {
+                        format!(
+                            "занято {} из {}",
+                            human_bytes(i.used_space),
+                            human_bytes(i.total_space)
+                        )
+                    })
+                    .unwrap_or_default();
+                col =
+                    col.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("{login} · {usage}{method_note}")),
+                            )
+                            .child(Button::new("account-logout").label("Выйти").on_click(
+                                cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                    this.on_logout(ev, window, cx)
+                                }),
+                            )),
+                    );
+            } else if let Some(e) = &self.account_err {
                 col = col.child(
                     div()
                         .text_xs()
@@ -2743,7 +2786,7 @@ impl Root {
                             })),
                     ),
             );
-            if self.account_token_present {
+            if self.account_token_present && !self.account_connected {
                 col = col.child(
                     div()
                         .flex()
@@ -2771,7 +2814,11 @@ impl Root {
                 div()
                     .text_xs()
                     .text_color(pal.muted)
-                    .child("Не подключено. Токен хранится в диспетчере учётных данных Windows."),
+                    .child(if self.account_connected {
+                        "Аккаунт подключён. Токен хранится в диспетчере учётных данных Windows."
+                    } else {
+                        "Не подключено. Токен хранится в диспетчере учётных данных Windows."
+                    }),
             )
         };
         // Вся секция «Аккаунт Яндекс.Диска» — отдельной карточкой, заметнее.

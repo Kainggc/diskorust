@@ -460,7 +460,17 @@ impl Root {
             list = list.child(row);
         }
         let drop_big = self.tasks.len() <= 2;
-        div()
+        let show_drop = self.show_drop_zone;
+        let tasks_wrap = {
+            let wrap = div().flex().flex_col().min_h_0().px_2().pb_2();
+            let wrap = if show_drop {
+                wrap.flex_initial()
+            } else {
+                wrap.flex_1()
+            };
+            wrap.child(list)
+        };
+        let mut panel = div()
             .w_full()
             .h_full()
             .min_w_0()
@@ -478,22 +488,12 @@ impl Root {
                     .text_color(pal.muted)
                     .child(format!("ЗАДАЧИ · {}", self.tasks.len())),
             )
-            .child(
-                // Список занимает высоту по содержимому и сжимается с прокруткой,
-                // когда задач много; оставшуюся высоту забирает зона выгрузки.
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_initial()
-                    .min_h_0()
-                    .px_2()
-                    .pb_2()
-                    .child(list),
-            )
-            .child(
-                // Сюда перетаскивают файлы/папки из проводника (или клик — выбрать вручную).
-                // Гибкая зона: растёт на свободную высоту (задача 0–2 — с крупным значком),
-                // при большом списке сжимается до 116 px и не пропадает.
+            .child(tasks_wrap);
+        if show_drop {
+            // Сюда перетаскивают файлы/папки из проводника (или клик — выбрать вручную).
+            // Гибкая зона: растёт на свободную высоту (задача 0–2 — с крупным значком),
+            // при большом списке сжимается до 116 px и не пропадает.
+            panel = panel.child(
                 div()
                     .id("drop-hint")
                     .cursor_pointer()
@@ -535,7 +535,8 @@ impl Root {
                     )
                     .child("Выгрузка (Только на Яндекс.Диск)")
                     .child("или нажмите, чтобы выбрать"),
-            )
-            .into_any_element()
+            );
+        }
+        panel.into_any_element()
     }
 }

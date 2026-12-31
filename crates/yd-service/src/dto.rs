@@ -92,6 +92,9 @@ pub struct SettingsPatch {
     pub preserve_root_folder: Option<bool>,
     #[serde(default)]
     pub overwrite_uploads: Option<bool>,
+    /// Показывать зону drag-n-drop в левой панели (выгрузка на Яндекс.Диск).
+    #[serde(default)]
+    pub show_drop_zone: Option<bool>,
     #[serde(default)]
     pub default_dest_dir: Option<PathBuf>,
     #[serde(default)]

@@ -119,6 +119,9 @@ enum Cmd {
         /// Перезаписывать существующие файлы при выгрузке по умолчанию: on или off.
         #[arg(long, value_parser = ["on", "off"])]
         overwrite_uploads: Option<String>,
+        /// Показывать зону drag-n-drop в левой панели: on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        drop_zone: Option<String>,
         /// ClientID приложения Яндекс OAuth (для входа по коду).
         #[arg(long)]
         oauth_client_id: Option<String>,
@@ -501,6 +504,7 @@ async fn main() -> Result<()> {
             files_format,
             theme,
             overwrite_uploads,
+            drop_zone,
             oauth_client_id,
             oauth_client_secret_stdin,
             clear_oauth_client_secret,
@@ -529,6 +533,7 @@ async fn main() -> Result<()> {
                 && files_format.is_none()
                 && theme.is_none()
                 && overwrite_uploads.is_none()
+                && drop_zone.is_none()
                 && oauth_client_id.is_none()
                 && !oauth_client_secret_stdin
                 && !clear_oauth_client_secret
@@ -583,6 +588,14 @@ async fn main() -> Result<()> {
                         "да"
                     } else {
                         "нет"
+                    }
+                );
+                println!(
+                    "зона drag-n-drop в левой панели: {}",
+                    if s.settings.show_drop_zone {
+                        "показывать"
+                    } else {
+                        "скрыта"
                     }
                 );
                 println!("папка по умолчанию: {}", s.default_dest_dir.display());
@@ -786,6 +799,7 @@ async fn main() -> Result<()> {
                         files_format,
                         theme,
                         overwrite_uploads: overwrite_uploads.as_deref().map(|v| v == "on"),
+                        show_drop_zone: drop_zone.as_deref().map(|v| v == "on"),
                         oauth_client_id,
                         oauth_client_secret,
                         google_api_key,

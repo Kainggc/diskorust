@@ -235,6 +235,10 @@ pub struct AppSettings {
     pub preserve_root_folder: bool,
     /// Перезаписывать файлы на Диске при выгрузке.
     pub overwrite_uploads: bool,
+    /// Показывать зону drag-n-drop в левой панели (выгрузка на Яндекс.Диск);
+    /// при выключении перетаскивание файлов в окно тоже отключено.
+    #[serde(default = "default_true")]
+    pub show_drop_zone: bool,
     /// Папка скачивания по умолчанию; `None` — «Загрузки\Diskorust».
     #[serde(default)]
     pub default_dest_dir: Option<PathBuf>,
@@ -357,6 +361,7 @@ impl Default for AppSettings {
             keep_part_on_cancel: true,
             preserve_root_folder: true,
             overwrite_uploads: false,
+            show_drop_zone: true,
             default_dest_dir: None,
             total_format: default_total_format(),
             files_format: default_files_format(),

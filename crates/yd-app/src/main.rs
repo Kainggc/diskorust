@@ -75,6 +75,8 @@ struct Root {
     verify_setting: bool,
     /// Настройка «перезаписывать существующие файлы при выгрузке» (из AppSettings).
     overwrite_uploads_setting: bool,
+    /// Показывать зону drag-n-drop в левой панели (из AppSettings).
+    show_drop_zone: bool,
     /// Звук при успешном завершении задачи.
     notify_sound_complete_setting: bool,
     /// Звук при ошибке задачи.
@@ -271,6 +273,7 @@ impl Root {
         let default_dir = settings.default_download_dir();
         let verify_setting = settings.verify_after_download;
         let overwrite_uploads_setting = settings.overwrite_uploads;
+        let show_drop_zone = settings.show_drop_zone;
         let notify_sound_complete_setting = settings.notify_sound_complete;
         let notify_sound_error_setting = settings.notify_sound_error;
         let notify_sound_file_complete_setting = settings.notify_sound_file_complete.clone();
@@ -402,6 +405,7 @@ impl Root {
             dest_choice: None,
             verify_setting,
             overwrite_uploads_setting,
+            show_drop_zone,
             notify_sound_complete_setting,
             notify_sound_error_setting,
             notify_sound_file_complete_setting,
@@ -720,6 +724,7 @@ impl Root {
         self.files_fmt = st.files_format;
         self.verify_setting = st.verify_after_download;
         self.overwrite_uploads_setting = st.overwrite_uploads;
+        self.show_drop_zone = st.show_drop_zone;
         self.notify_sound_complete_setting = st.notify_sound_complete;
         self.notify_sound_error_setting = st.notify_sound_error;
         self.notify_sound_file_complete_setting = st.notify_sound_file_complete.clone();
@@ -1543,6 +1548,9 @@ impl Render for Root {
                     return;
                 }
                 drop_entity.update(cx, |this, cx| {
+                    if !this.show_drop_zone {
+                        return;
+                    }
                     this.open_upload(Some(ps), cx);
                     this.push_log(
                         "Перетащено в окно — выберите папку на Диске и нажмите «Выгрузить»",

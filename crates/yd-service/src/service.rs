@@ -364,6 +364,9 @@ impl AppService {
         if let Some(v) = patch.overwrite_uploads {
             cur.overwrite_uploads = v;
         }
+        if let Some(v) = patch.show_drop_zone {
+            cur.show_drop_zone = v;
+        }
         if let Some(v) = patch.total_format {
             cur.total_format = v;
         }
@@ -1460,13 +1463,23 @@ mod tests {
         assert_eq!(resp.settings.concurrency, 4);
         assert_eq!(resp.default_dest_dir, custom);
         assert!(resp.settings.overwrite_uploads);
+        assert!(resp.settings.show_drop_zone);
         assert_eq!(resp.settings.theme, yd_core::ThemePreference::Dark);
         assert_eq!(svc.engine().concurrency(), 4);
+
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                show_drop_zone: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!resp.settings.show_drop_zone);
 
         drop(svc);
         let svc2 = AppService::new(paths).unwrap();
         assert_eq!(svc2.settings().concurrency, 4);
         assert!(svc2.settings().overwrite_uploads);
+        assert!(!svc2.settings().show_drop_zone);
         assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Dark);
         assert_eq!(svc2.settings().default_download_dir(), custom);
         assert_eq!(svc2.settings_response().default_dest_dir, custom);
