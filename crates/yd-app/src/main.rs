@@ -1087,8 +1087,8 @@ impl Root {
         self.rt.spawn(async move {
             let m = match svc.rename_task(&id, title) {
                 Ok(d) => match d.task.title {
-                    Some(t) => format!("Задача переименована: {t}"),
-                    None => "Название сброшено (по умолчанию).".to_string(),
+                    Some(t) => format!("Задача переименована: «{t}» ({})", short_id(&id)),
+                    None => format!("Название сброшено (по умолчанию): {}", short_id(&id)),
                 },
                 Err(e) => format!("Ошибка: {e}"),
             };
@@ -1476,11 +1476,35 @@ impl Root {
                 })
                 .await;
             let m = match res {
-                Ok(id) => format!(
-                    "Задача создана: {} (проверка хэшей {})",
-                    short_id(&id),
-                    if verify { "вкл" } else { "выкл" }
-                ),
+                Ok(id) => {
+                    // Название задачи приходит из метаданных ссылки чуть позже
+                    // создания (prefetch в движке). Подождём немного, чтобы в
+                    // журнале было имя, как в левой панели, а не только id.
+                    let mut title: Option<String> = None;
+                    for _ in 0..30 {
+                        if let Ok(d) = svc.task_detail_page(&id, false, 0, 1)
+                            && let Some(t) = d
+                                .task
+                                .title
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        {
+                            title = Some(t.to_string());
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    let label = match title {
+                        Some(name) => format!("«{name}» ({})", short_id(&id)),
+                        None => short_id(&id),
+                    };
+                    format!(
+                        "Задача создана: {} (проверка хэшей {})",
+                        label,
+                        if verify { "вкл" } else { "выкл" }
+                    )
+                }
                 Err(e) => format!("Ошибка: {e}"),
             };
             pending.lock().unwrap().push(m);
