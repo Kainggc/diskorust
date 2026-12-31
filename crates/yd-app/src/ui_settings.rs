@@ -2808,17 +2808,34 @@ impl Root {
                     .text_xs()
                     .text_color(pal.muted)
                     .whitespace_normal()
-                    .child("Скачивание по публичным ссылкам drive.google.com: обычные файлы и папки. Нужен свой API-ключ Google (бесплатно, Google Drive API). Документы Google (Документы, Таблицы, Презентации) и ярлыки пропускаются."),
+                    .child("Скачивание по публичным ссылкам drive.google.com: обычные файлы и папки. Нужен свой API-ключ Google Drive API (бесплатно). Документы Google (Документы, Таблицы, Презентации) и ярлыки пропускаются."),
             )
             .child(
                 div()
-                    .text_xs()
-                    .text_color(if google_set { pal.ok } else { pal.warn })
-                    .child(if google_set {
-                        "API-ключ сохранён"
-                    } else {
-                        "API-ключ не задан"
-                    }),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(if google_set { pal.ok } else { pal.warn })
+                            .child(if google_set {
+                                "API-ключ сохранён"
+                            } else {
+                                "API-ключ не задан"
+                            }),
+                    )
+                    .child(
+                        Button::new("google-key-help")
+                            .label("Как получить ключ?")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.google_help_open = true;
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -2860,23 +2877,7 @@ impl Root {
                     .text_xs()
                     .text_color(pal.muted)
                     .whitespace_normal()
-                    .child("1. В Google Cloud Console включите Google Drive API. 2. В разделе Credentials создайте API-ключ. 3. Вставьте его сюда и нажмите «Сохранить». Ключ хранится в диспетчере учётных данных Windows, не в state.db."),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .flex_wrap()
-                    .text_xs()
-                    .text_color(pal.muted)
-                    .child("Google Cloud Console:")
-                    .child(link(
-                        "google-cloud-console",
-                        "console.cloud.google.com/apis/credentials",
-                        "https://console.cloud.google.com/apis/credentials",
-                    )),
+                    .child("Ключ хранится в диспетчере учётных данных Windows, не в state.db. Пошаговая инструкция по созданию ключа — по кнопке «Как получить ключ?»."),
             );
         div()
             .id("settings-backdrop")

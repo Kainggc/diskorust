@@ -549,4 +549,314 @@ impl Root {
             )
             .into_any_element()
     }
+
+    /// Подробная инструкция «Как получить API-ключ Google Диска?» —
+    /// пошагово по текущему интерфейсу Google Cloud Console.
+    pub(crate) fn render_google_help_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+        // Ссылка: клик — открыть в браузере, ПКМ — скопировать.
+        let link = |id: &'static str, text: &'static str, url: &'static str| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .text_color(pal.accent_text)
+                .hover(|s| s.underline())
+                .child(text)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    this.open_url(url.to_string(), cx)
+                }))
+                .context_menu(move |menu, _, _| {
+                    menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
+                        move |_, _window, cx: &mut App| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                        },
+                    ))
+                })
+        };
+        // Значение для копирования (клик или ПКМ): пишется в буфер и журнал.
+        let copy_value = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .text_color(pal.accent_text)
+                .hover(|s| s.underline())
+                .child(text)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                    this.push_log(format!("Скопировано в буфер: {text}"));
+                }))
+                .context_menu(move |menu, _, _| {
+                    menu.item(PopupMenuItem::new("Скопировать").on_click(
+                        move |_, _window, cx: &mut App| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                        },
+                    ))
+                })
+        };
+        let step = |n: &str, text: &str| {
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_1()
+                .child(div().whitespace_nowrap().child(format!("{n}.")))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(text.to_string()),
+                )
+        };
+        let section = |title: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded(px(8.))
+                .bg(pal.panel)
+                .border_1()
+                .border_color(pal.border)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child(title.to_string()),
+                )
+        };
+
+        let sec1 = section("1. Создайте проект в Google Cloud (если его ещё нет)")
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child("Откройте")
+                    .child(link(
+                        "google-help-credentials",
+                        "console.cloud.google.com/apis/credentials",
+                        "https://console.cloud.google.com/apis/credentials",
+                    ))
+                    .child("и войдите в свой Google-аккаунт."),
+            )
+            .child(step(
+                "1",
+                "Нажмите синюю «Create project» (или сверху слева «Select a project» → «New project»). Название — любое, например diskorust → «Create».",
+            ))
+            .child(step(
+                "2",
+                "Через несколько секунд откроется страница Welcome с проектом. Если не открылась — выберите проект в «Select a project».",
+            ))
+            .child(
+                div()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Розовый баннер «Start your Free Trial» и кнопку «Start free» игнорируйте или закройте — для API-ключа платный аккаунт и карта не нужны. Кнопки про Gemini, VM, BigQuery на странице проекта тоже не нужны."),
+            );
+
+        let sec2 = section("2. Включите Google Drive API")
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child("На странице проекта нажмите плитку «APIs & Services» (блок Quick access), затем слева «Library». Либо сразу откройте")
+                    .child(link(
+                        "google-help-library",
+                        "console.cloud.google.com/apis/library/drive.googleapis.com",
+                        "https://console.cloud.google.com/apis/library/drive.googleapis.com",
+                    ))
+                    .child("."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child("Если открыли Library вручную — введите в поиск")
+                    .child(copy_value("google-help-drive-api", "Google Drive API"))
+                    .child(", откройте его и нажмите «Enable»."),
+            )
+            .child(
+                div()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Сверху слева должен быть выбран ваш проект (например, diskorust). На странице Google Drive API нажмите «Enable» — API включится сразу."),
+            );
+
+        let sec3 = section("3. Создайте API-ключ")
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child("Слева откройте")
+                    .child(link(
+                        "google-help-credentials-2",
+                        "Credentials",
+                        "https://console.cloud.google.com/apis/credentials",
+                    ))
+                    .child("→ вверху «+ Create credentials» → «API key»."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("В окне «Create API key» заполните так:"),
+            )
+            .child(step(
+                "1",
+                "Name — любое (можно оставить «API key 1» или назвать diskorust).",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .child("2. «Select API restrictions»: нажмите на список «No APIs selected» и выберите")
+                    .child(copy_value("google-help-select-drive", "Google Drive API"))
+                    .child("."),
+            )
+            .child(
+                div()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Если Google Drive API нет в списке — он ещё не включён: нажмите ссылку «API Library», включите Google Drive API (шаг 2) и снова откройте «Credentials → + Create credentials → API key»."),
+            )
+            .child(step(
+                "3",
+                "Application restrictions — оставьте «None» (для портативной программы ограничения по сайтам/IP не нужны).",
+            ))
+            .child(step(
+                "4",
+                "Синий блок про «Service account required» / Gemini можно игнорировать — это не про Diskorust.",
+            ))
+            .child(step(
+                "5",
+                "Нажмите «Create». Появится ключ вида AIza… — нажмите «Copy» (скопируйте его целиком).",
+            ));
+
+        let sec4 = section("4. Вставьте ключ в Diskorust")
+            .child(step(
+                "1",
+                "Закройте это окно кнопкой «Закрыть» (настройки останутся открыты).",
+            ))
+            .child(step(
+                "2",
+                "В «Настройки» → «Аккаунты» → карточка «Google Диск» вставьте скопированный ключ в поле и нажмите «Сохранить».",
+            ))
+            .child(step(
+                "3",
+                "Статус должен стать «API-ключ сохранён». Ключ хранится в диспетчере учётных данных Windows, а не в state.db, и сохраняется после перезапуска программы. Удалить его можно кнопкой «Удалить».",
+            ));
+
+        let sec5 = section("5. Что можно скачивать и возможные ошибки")
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Поддерживаются только публичные ссылки Google Диска, открытые «для всех, у кого есть ссылка»: файлы (drive.google.com/file/d/…) и папки (drive.google.com/drive/folders/…). Приватные файлы и доступ по email не поддерживаются — они не найдутся (ошибка «файл или папка не найдены»)."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Обычные файлы качаются с докачкой, паузой/продолжением, проверкой MD5 и многопоточностью; папки обходятся рекурсивно, работают «Проверить новые файлы» и автопроверка. Документы Google (Документы, Таблицы, Презентации) и ярлыки пропускаются; если корень ссылки — такой документ или ярлык, задача завершится понятной ошибкой."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("«API-ключ Google не принят» — проверьте, что ключ скопирован целиком, Google Drive API включён в этом же проекте и в «API restrictions» выбран Google Drive API. Ключ можно пересоздать: APIs & Services → Credentials → ваш ключ → удалить и создать новый."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("«Google временно ограничил скачивание этого файла (квота Google)» — это ограничение Google на конкретный популярный файл, ключ тут не поможет; попробуйте скачать позже (обычно в течение суток)."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Лимиты Google Drive API для одного пользователя с запасом покрывают обычное скачивание; ключ можно не ограничивать по IP/сайтам. Не публикуйте ключ и не пересылайте его посторонним — при утечке удалите ключ в консоли и создайте новый."),
+            );
+
+        let body = div()
+            .id("google-help-scroll")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_y_scroll()
+            .max_h(px(540.))
+            .text_xs()
+            .text_color(pal.text)
+            .child(sec1)
+            .child(sec2)
+            .child(sec3)
+            .child(sec4)
+            .child(sec5);
+
+        div()
+            .id("google-help-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.google_help_open = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("google-help-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(640.))
+                    .max_w(relative(0.92))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Как получить API-ключ Google Диска"),
+                            )
+                            .child(Button::new("google-help-close").label("Закрыть").on_click(
+                                cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                    this.google_help_open = false;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(body),
+            )
+            .into_any_element()
+    }
 }

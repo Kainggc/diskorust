@@ -1,5 +1,10 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 30.12.2026 — Google Диск: подробная инструкция по кнопке «Как получить ключ?»
+- В карточке «Google Диск» («Настройки» → «Аккаунты») рядом со статусом ключа добавлена кнопка «Как получить ключ?»; она открывает модальное окно «Как получить API-ключ Google Диска» (`Root.google_help_open`, `render_google_help_modal` в `ui_modals.rs`).
+- Инструкция из 5 прокручиваемых разделов: создание проекта (игнорировать Free Trial/Gemini/VM/BigQuery), включение Google Drive API через APIs & Services → Library или прямую ссылку, заполнение окна Create API key (Select API restrictions → Google Drive API, Application restrictions → None, синий блок Service account/Gemini игнорировать, Create → Copy), вставка ключа в Diskorust, что скачивается и тексты ошибок (нет доступа, неверный ключ, квота Google).
+- Ссылки на Google Cloud Console кликабельны (клик — браузер, ПКМ — скопировать), «Google Drive API» копируется кликом с записью в журнал. Спека UI-7/UI-8 обновлена. Сборка по просьбе Андрюхи не пересобиралась и не выводилась.
+
 ## 30.12.2026 — Google Диск (публичные ссылки, API-ключ) и вкладка «Аккаунты» (сеанс 9)
 - `yd-api`: `GoogleDriveClient` (Drive API v3, ключ в заголовке `X-Goog-Api-Key`, метаданные, листинг папок с `nextPageToken`, `files.get?alt=media` с `Range`, понятные ошибки, MD5); `link`: `PublicSource::GoogleDrive {file_id}` для `drive.google.com/file/d|folders`, `open?id`, `uc?id`, `drive.usercontent.google.com/download?id`, `docs.google.com/.../d`; `ApiError::Google`.
 - `yd-engine`: `scan_google` (BFS, чекпоинт с `page_token`, пропуск Google-документов и ярлыков, уникальные имена), диспетчеризация в старте/рескане/заголовке, скачивание напрямую по Google ID с Range/MD5, ретраи; тесты `tests/google.rs` (дерево с пагинацией, докачка, квота, документ, нет ключа).
