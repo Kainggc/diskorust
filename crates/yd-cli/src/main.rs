@@ -71,6 +71,21 @@ enum Cmd {
     Pause { task_id: String },
     /// Продолжить задачу.
     Resume { task_id: String },
+    /// Показать очередь: лимит, активные и ожидающие задачи.
+    Queue,
+    /// Запустить ожидающую задачу сейчас (можно указать, какую активную приостановить).
+    StartNow {
+        task_id: String,
+        /// id активной задачи, которую приостановить (по умолчанию — последнюю запущенную).
+        #[arg(long)]
+        preempt: Option<String>,
+    },
+    /// Перенести ожидающую задачу в начало очереди.
+    Promote { task_id: String },
+    /// Пауза всех активных и ожидающих задач.
+    PauseAll,
+    /// Продолжить все задачи на паузе.
+    ResumeAll,
     /// Пересчитать хэши файлов задачи (verify-only, без сети).
     Verify { task_id: String },
     /// Проверить публичную ссылку задачи на новые файлы и докачать их.
@@ -440,6 +455,63 @@ async fn main() -> Result<()> {
         Cmd::Resume { task_id } => {
             client.resume_task(&task_id).await?;
             println!("Продолжено: {task_id}");
+        }
+        Cmd::Queue => {
+            let q = client.queue().await?;
+            let tasks = client.list_tasks().await.unwrap_or_default();
+            let title_of = |id: &str| {
+                tasks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| {
+                        let name = t
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| format!("Задача {}", &t.id[..t.id.len().min(8)]));
+                        format!("{name} [{id}]")
+                    })
+                    .unwrap_or_else(|| id.to_string())
+            };
+            println!(
+                "Одновременно активных: {} (лимит {})",
+                q.active.len(),
+                q.limit
+            );
+            if q.active.is_empty() {
+                println!("Активных задач нет.");
+            } else {
+                println!("Активные:");
+                for (i, id) in q.active.iter().enumerate() {
+                    println!("  {}. {}", i + 1, title_of(id));
+                }
+            }
+            if q.waiting.is_empty() {
+                println!("Очередь пуста.");
+            } else {
+                println!("В очереди:");
+                for (i, id) in q.waiting.iter().enumerate() {
+                    println!("  {}. {}", i + 1, title_of(id));
+                }
+            }
+        }
+        Cmd::StartNow { task_id, preempt } => {
+            let r = client.start_now_task(&task_id, preempt.clone()).await?;
+            match r.preempted_task_id {
+                Some(p) => println!("Запущено сейчас: {task_id} (приостановлена: {p})"),
+                None => println!("Запущено сейчас: {task_id}"),
+            }
+        }
+        Cmd::Promote { task_id } => {
+            client.promote_task(&task_id).await?;
+            println!("Перенесено в начало очереди: {task_id}");
+        }
+        Cmd::PauseAll => {
+            let r = client.pause_all().await?;
+            println!("Поставлено на паузу задач: {}", r.affected);
+        }
+        Cmd::ResumeAll => {
+            let r = client.resume_all().await?;
+            println!("Продолжено задач: {}", r.affected);
         }
         Cmd::Verify { task_id } => {
             client.verify_task(&task_id).await?;

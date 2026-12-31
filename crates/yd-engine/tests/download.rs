@@ -1975,6 +1975,133 @@ async fn queue_limit_setting_starts_waiting_tasks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn start_now_preempts_active_task_and_runs_selected() {
+    let mut b = MockBuilder::new("share");
+    for i in 0..4 {
+        b = b.file(&format!("/q{i}.bin"), gen_data(16_000, 50 + i));
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(150);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        let dest = tmp.path().join(format!("out{n}"));
+        ids.push(
+            engine
+                .download_now(&mock.link("K"), dest, opts.clone())
+                .await
+                .unwrap(),
+        );
+    }
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &engine,
+        &ids[1],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    let t0 = std::time::Instant::now();
+    while engine.queue_snapshot().waiting.len() < 2 {
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Явно просим приостановить первую активную задачу.
+    let preempted = engine.start_now(&ids[3], Some(&ids[0])).unwrap();
+    assert_eq!(preempted.as_deref(), Some(ids[0].as_str()));
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Paused,
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &engine,
+        &ids[3],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
+    for id in [&ids[1], &ids[2], &ids[3]] {
+        assert_eq!(
+            wait_terminal(&engine, id, Duration::from_secs(30)).await,
+            TaskStatus::Completed
+        );
+    }
+    // Неактивную задачу запустить «сейчас» нельзя.
+    assert!(engine.start_now(&ids[0], None).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pause_all_and_resume_all_requeue_tasks() {
+    let mut b = MockBuilder::new("share");
+    for i in 0..4 {
+        b = b.file(&format!("/q{i}.bin"), gen_data(16_000, 60 + i));
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(100);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        let dest = tmp.path().join(format!("out{n}"));
+        ids.push(
+            engine
+                .download_now(&mock.link("K"), dest, opts.clone())
+                .await
+                .unwrap(),
+        );
+    }
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &engine,
+        &ids[1],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
+
+    assert_eq!(engine.pause_all().unwrap(), 3);
+    for id in &ids {
+        wait_status(&engine, id, TaskStatus::Paused, Duration::from_secs(10)).await;
+    }
+    let snap = engine.queue_snapshot();
+    assert!(snap.active.is_empty() && snap.waiting.is_empty());
+
+    assert_eq!(engine.resume_all().await.unwrap(), 3);
+    for id in &ids {
+        assert_eq!(
+            wait_terminal(&engine, id, Duration::from_secs(30)).await,
+            TaskStatus::Completed
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn same_destination_tasks_do_not_collide() {
     let data: Vec<Vec<u8>> = (0..4).map(|i| gen_data(32_000, 60 + i)).collect();
     let mut b = MockBuilder::new("share");

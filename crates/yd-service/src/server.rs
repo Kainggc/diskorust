@@ -238,6 +238,36 @@ async fn h_resume(
     Ok(Json(OkResponse::new()))
 }
 
+async fn h_queue(State(st): State<ApiState>) -> Result<Json<QueueStatus>, ApiErr> {
+    Ok(Json(st.svc.queue_status()))
+}
+
+async fn h_promote(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+) -> Result<Json<OkResponse>, ApiErr> {
+    st.svc.promote_task(&id)?;
+    Ok(Json(OkResponse::new()))
+}
+
+async fn h_start_now(
+    State(st): State<ApiState>,
+    AxPath(id): AxPath<String>,
+    Json(req): Json<StartNowRequest>,
+) -> Result<Json<StartNowResponse>, ApiErr> {
+    Ok(Json(
+        st.svc.start_now_task(&id, req.preempt_task_id.as_deref())?,
+    ))
+}
+
+async fn h_pause_all(State(st): State<ApiState>) -> Result<Json<QueueActionResponse>, ApiErr> {
+    Ok(Json(st.svc.pause_all_tasks()?))
+}
+
+async fn h_resume_all(State(st): State<ApiState>) -> Result<Json<QueueActionResponse>, ApiErr> {
+    Ok(Json(st.svc.resume_all_tasks().await?))
+}
+
 async fn h_cancel(
     State(st): State<ApiState>,
     AxPath(id): AxPath<String>,
@@ -424,11 +454,16 @@ fn router(st: ApiState) -> Router {
     let auth_state = st.clone();
     Router::new()
         .route("/api/v1/status", get(h_status))
+        .route("/api/v1/queue", get(h_queue))
+        .route("/api/v1/queue/pause-all", post(h_pause_all))
+        .route("/api/v1/queue/resume-all", post(h_resume_all))
         .route("/api/v1/tasks", get(h_list_tasks))
         .route("/api/v1/tasks/{id}", get(h_get_task).delete(h_delete_task))
         .route("/api/v1/tasks/{id}/title", patch(h_rename))
         .route("/api/v1/tasks/{id}/pause", post(h_pause))
         .route("/api/v1/tasks/{id}/resume", post(h_resume))
+        .route("/api/v1/tasks/{id}/promote", post(h_promote))
+        .route("/api/v1/tasks/{id}/start-now", post(h_start_now))
         .route("/api/v1/tasks/{id}/cancel", post(h_cancel))
         .route("/api/v1/tasks/{id}/verify", post(h_verify))
         .route("/api/v1/tasks/{id}/rescan", post(h_rescan))

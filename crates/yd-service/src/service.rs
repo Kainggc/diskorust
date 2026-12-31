@@ -684,6 +684,61 @@ impl AppService {
         Ok(tasks)
     }
 
+    /// Очередь активных задач: лимит, активные и ожидающие id.
+    pub fn queue_status(&self) -> QueueStatus {
+        let s = self.engine.queue_snapshot();
+        QueueStatus {
+            limit: s.limit,
+            active: s.active,
+            waiting: s.waiting,
+        }
+    }
+
+    /// Перенести ожидающую задачу в начало очереди.
+    pub fn promote_task(&self, id: &str) -> CoreResult<()> {
+        self.ensure_exists(id)?;
+        let waiting = self.engine.queue_snapshot().waiting;
+        if !waiting.iter().any(|w| w == id) {
+            return Err(CoreError::InvalidInput("задача не в очереди".into()));
+        }
+        let _ = self.engine.queue_promote(id)?;
+        tracing::info!(task = %id, "задача поднята в начало очереди");
+        Ok(())
+    }
+
+    /// Запустить ожидающую задачу немедленно (при необходимости приостановив
+    /// активную — `preempt_task_id` или последнюю получившую слот).
+    pub fn start_now_task(
+        &self,
+        id: &str,
+        preempt_task_id: Option<&str>,
+    ) -> CoreResult<StartNowResponse> {
+        self.ensure_exists(id)?;
+        let preempted = self.engine.start_now(id, preempt_task_id)?;
+        tracing::info!(
+            task = %id,
+            preempted = ?preempted,
+            "задача запущена сейчас"
+        );
+        Ok(StartNowResponse {
+            preempted_task_id: preempted,
+        })
+    }
+
+    /// Поставить на паузу все активные и ожидающие задачи.
+    pub fn pause_all_tasks(&self) -> CoreResult<QueueActionResponse> {
+        let affected = self.engine.pause_all()?;
+        tracing::info!(affected, "пауза всех задач");
+        Ok(QueueActionResponse { affected })
+    }
+
+    /// Продолжить все задачи на паузе.
+    pub async fn resume_all_tasks(&self) -> CoreResult<QueueActionResponse> {
+        let affected = self.engine.resume_all().await?;
+        tracing::info!(affected, "продолжены все задачи");
+        Ok(QueueActionResponse { affected })
+    }
+
     /// Переименовать задачу (пустое имя — вернуть название по умолчанию).
     pub fn rename_task(&self, id: &str, title: Option<String>) -> CoreResult<TaskDetail> {
         self.engine.rename_task(id, title)?;

@@ -227,6 +227,38 @@ pub struct OkResponse {
     pub ok: bool,
 }
 
+/// Очередь задач: лимит, активные (в порядке получения слота) и ожидающие
+/// (в порядке запуска; первая — следующая).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueueStatus {
+    pub limit: usize,
+    pub active: Vec<String>,
+    pub waiting: Vec<String>,
+}
+
+/// Запрос `POST /api/v1/tasks/{id}/start-now`: какую активную задачу
+/// приостановить, чтобы запустить выбранную немедленно (`None` — последнюю
+/// получившую слот).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct StartNowRequest {
+    #[serde(default)]
+    pub preempt_task_id: Option<String>,
+}
+
+/// Ответ `POST /api/v1/tasks/{id}/start-now`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct StartNowResponse {
+    /// id приостановленной активной задачи; `None` — слот был свободен.
+    #[serde(default)]
+    pub preempted_task_id: Option<String>,
+}
+
+/// Ответ `POST /api/v1/queue/pause-all` и `/resume-all`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct QueueActionResponse {
+    pub affected: u32,
+}
+
 /// Запрос `POST /api/v1/tasks/{id}/auto-rescan`: включить/выключить
 /// автопроверку новых файлов и задать интервал в минутах.
 #[derive(Clone, Debug, Serialize, Deserialize)]

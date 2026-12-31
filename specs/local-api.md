@@ -13,11 +13,15 @@
 | Метод и путь | Назначение / тело / ответ |
 |---|---|
 | `GET /status` | `StatusResponse {app_version, api_version, pid, concurrency, active_tasks}` |
+| `GET /queue` | очередь: `QueueStatus {limit, active, waiting}` — id активных (в порядке получения слота) и ожидающих (первая — следующая) |
+| `POST /queue/pause-all` · `/resume-all` | пауза всех активных/ожидающих / продолжить все задачи на паузе → `QueueActionResponse {affected}` |
 | `GET /tasks` | список `Task` (новые сверху) |
 | `GET /tasks/{id}?offset=&limit=&only_failed=` | `TaskDetail {task, files, total, offset, limit}`; по умолчанию `limit=100` (окно), `limit=0` — явно весь список; `only_failed=1` — только проблемные |
 | `DELETE /tasks/{id}` | удалить задачу (E-7) → `OkResponse` |
 | `PATCH /tasks/{id}/title` | `{title}` (пусто/null — вернуть имя по умолчанию) → `TaskDetail` |
 | `POST /tasks/{id}/pause` · `/resume` · `/cancel` · `/verify` | управление задачей (правила — E-4…E-8) |
+| `POST /tasks/{id}/promote` | перенести ожидающую задачу в начало очереди → `OkResponse`; 400 — задача не в очереди |
+| `POST /tasks/{id}/start-now` | запустить ожидающую задачу немедленно: тело `StartNowRequest {preempt_task_id?}` (если не указано — приостанавливается последняя получившая слот активная); ответ `StartNowResponse {preempted_task_id}` (`null` — слот был свободен); 400 — задача не в очереди/выбранная задача не активна |
 | `POST /tasks/{id}/rescan` | проверить публичную ссылку на новые файлы и докачать их (D-16) → 200 `RescanResponse {added_files, total_files}`; 400 — не задача скачивания/отменена/повторный обход; 502 — ошибка API обхода |
 | `POST /tasks/{id}/auto-rescan` | включить/выключить автопроверку новых файлов (D-17), тело `{enabled, interval_minutes?}` → 200 `Task`; 400 — не скачивание по публичной ссылке/отменена/интервал вне 1..=1440 |
 | `POST /tasks/{id}/files/skip` | `{indices, skipped}` — «не скачивать» / вернуть (D-11…D-13) |

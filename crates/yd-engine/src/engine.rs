@@ -698,6 +698,104 @@ impl Engine {
         Ok(moved)
     }
 
+    /// Запустить ожидающую задачу немедленно. Если все слоты заняты,
+    /// приостанавливает активную задачу (`preempt_task_id` или последнюю
+    /// получившую слот) и ставит выбранную первой на очередь. Возвращает id
+    /// приостановленной задачи (None — слот был свободен).
+    pub fn start_now(
+        &self,
+        task_id: &str,
+        preempt_task_id: Option<&str>,
+    ) -> CoreResult<Option<String>> {
+        let snap = self.queue.snapshot();
+        if snap.active.iter().any(|id| id == task_id) {
+            return Ok(None);
+        }
+        if !snap.waiting.iter().any(|id| id == task_id) {
+            return Err(CoreError::InvalidInput("задача не в очереди".into()));
+        }
+        // Сначала в начало очереди, затем пытаемся выдать свободные слоты.
+        self.queue.promote(task_id);
+        let started = self.queue.pump();
+        if started.iter().any(|id| id == task_id) {
+            let snap = self.queue.snapshot();
+            let mut ids = snap.waiting;
+            ids.extend(snap.active);
+            self.emit_task_changes(&ids);
+            return Ok(None);
+        }
+        let preempt = match preempt_task_id {
+            Some(pid) => {
+                if pid == task_id {
+                    return Err(CoreError::InvalidInput(
+                        "нельзя приостановить саму запускаемую задачу".into(),
+                    ));
+                }
+                if !snap.active.iter().any(|id| id == pid) {
+                    return Err(CoreError::InvalidInput(
+                        "выбранная для приостановки задача не активна".into(),
+                    ));
+                }
+                pid.to_string()
+            }
+            None => snap.active.last().cloned().ok_or_else(|| {
+                CoreError::InvalidInput("нет активной задачи для приостановки".into())
+            })?,
+        };
+        self.pause(&preempt)?;
+        let snap = self.queue.snapshot();
+        let mut ids = snap.waiting;
+        ids.extend(snap.active);
+        self.emit_task_changes(&ids);
+        Ok(Some(preempt))
+    }
+
+    /// Поставить на паузу все активные и ожидающие задачи; вернуть сколько
+    /// затронуто. Ожидающие паузятся первыми, чтобы не стартовать слоты.
+    pub fn pause_all(&self) -> CoreResult<u32> {
+        let tasks = self.store.list_tasks()?;
+        let mut targets: Vec<(bool, String)> = tasks
+            .iter()
+            .filter_map(|t| {
+                let status = self
+                    .runtime(&t.id)
+                    .map(|rt| rt.status())
+                    .unwrap_or(t.status);
+                if status == TaskStatus::Queued || status.is_active() {
+                    Some((status == TaskStatus::Queued, t.id.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        // Ожидающие — первыми (true < false), чтобы активные не успели
+        // поднять новую задачу из очереди во время паузы.
+        targets.sort_by_key(|(waiting, _)| !*waiting);
+        let mut n = 0u32;
+        for (_, id) in targets {
+            if self.pause(&id).is_ok() {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    /// Продолжить все задачи на паузе (в порядке создания, старые первыми).
+    pub async fn resume_all(self: &Arc<Self>) -> CoreResult<u32> {
+        let mut tasks = self.store.list_tasks()?;
+        tasks.reverse();
+        let mut n = 0u32;
+        for t in tasks {
+            if t.status != TaskStatus::Paused {
+                continue;
+            }
+            if self.start_dispatch(&t.id).await.is_ok() {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
     fn emit_task_changes(&self, ids: &[String]) {
         for id in ids {
             self.emit(EngineEvent::TaskChanged {

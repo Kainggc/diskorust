@@ -97,6 +97,18 @@ impl TaskQueue {
         changed
     }
 
+    /// Выдать свободные слоты первым задачам очереди; вернуть id стартовавших.
+    pub(crate) fn pump(&self) -> Vec<String> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let started = Self::pump_locked(&mut st);
+        let changed: Vec<String> = started.into_iter().map(|e| e.task_id).collect();
+        drop(st);
+        if !changed.is_empty() {
+            self.notify.notify_waiters();
+        }
+        changed
+    }
+
     /// Перенести ожидающую задачу в начало очереди. `true` — порядок изменился.
     pub(crate) fn promote(&self, task_id: &str) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
