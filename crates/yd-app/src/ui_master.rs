@@ -15,6 +15,8 @@ impl Root {
             .flex()
             .flex_col()
             .gap_1()
+            .flex_initial()
+            .min_h_0()
             .overflow_y_scroll();
         if self.tasks.is_empty() {
             list = list.child(
@@ -457,6 +459,7 @@ impl Root {
             };
             list = list.child(row);
         }
+        let drop_big = self.tasks.len() <= 2;
         div()
             .w_full()
             .h_full()
@@ -475,16 +478,32 @@ impl Root {
                     .text_color(pal.muted)
                     .child(format!("ЗАДАЧИ · {}", self.tasks.len())),
             )
-            .child(div().flex_1().min_h_0().px_2().pb_2().child(list))
+            .child(
+                // Список занимает высоту по содержимому и сжимается с прокруткой,
+                // когда задач много; оставшуюся высоту забирает зона выгрузки.
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_initial()
+                    .min_h_0()
+                    .px_2()
+                    .pb_2()
+                    .child(list),
+            )
             .child(
                 // Сюда перетаскивают файлы/папки из проводника (или клик — выбрать вручную).
+                // Гибкая зона: растёт на свободную высоту (задача 0–2 — с крупным значком),
+                // при большом списке сжимается до 116 px и не пропадает.
                 div()
                     .id("drop-hint")
                     .cursor_pointer()
                     .mx_2()
                     .mb_2()
                     .px_3()
-                    .h(px(116.))
+                    .flex_grow(1.0)
+                    .flex_shrink_0()
+                    .flex_basis(px(116.0))
+                    .min_h(px(116.0))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -502,7 +521,14 @@ impl Root {
                         cx.listener(|this, _: &ClickEvent, _w, cx| this.open_upload(None, cx)),
                     )
                     .child(
+                        Icon::default()
+                            .data(ICON_UPLOAD_TRAY_SVG)
+                            .with_size(px(if drop_big { 44. } else { 34. }))
+                            .text_color(pal.muted),
+                    )
+                    .child(
                         div()
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text)
                             .child("Перетащите файлы или папки сюда"),
