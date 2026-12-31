@@ -1108,6 +1108,7 @@ async fn pause_and_resume_continues_from_part() {
         .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
         .await
         .unwrap();
+    let wall_started = std::time::Instant::now();
 
     // Ждём, пока .part подрастёт
     let part = dest.join("share/slow.bin.part");
@@ -1139,6 +1140,13 @@ async fn pause_and_resume_continues_from_part() {
     let stored = engine.snapshot_task(&id).unwrap().unwrap();
     assert_eq!(stored.status, TaskStatus::Paused);
     assert_eq!(stored.done_files, 0);
+    let paused_active = stored.active_ms;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let still_paused = engine.snapshot_task(&id).unwrap().unwrap();
+    assert_eq!(
+        still_paused.active_ms, paused_active,
+        "время на паузе не должно увеличивать active_ms"
+    );
 
     engine.handle(Command::Resume(id.clone())).await.unwrap();
     let st = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
@@ -1152,6 +1160,24 @@ async fn pause_and_resume_continues_from_part() {
             .any(|(p, r)| p == "/slow.bin" && r.as_deref() == Some(&format!("bytes={paused_len}-"))),
         "ожидался Range-запрос с {paused_len} байт, получено: {ranges:?}"
     );
+
+    let done = engine.snapshot_task(&id).unwrap().unwrap();
+    assert!(
+        done.active_ms > paused_active,
+        "активное время должно вырасти после продолжения"
+    );
+    assert!(
+        done.active_ms < wall_started.elapsed().as_millis() as u64,
+        "пауза не должна входить в active_ms"
+    );
+    match done.average_speed_bps() {
+        Some(bps) => assert!(bps > 0.0, "средняя скорость должна быть положительной"),
+        None => assert!(
+            done.active_ms < 1_000,
+            "для короткой задачи ({} мс) средняя скорость — прочерк",
+            done.active_ms
+        ),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1363,6 +1389,7 @@ async fn recover_on_startup_marks_active_paused_and_resumes_from_part() {
             auto_rescan_enabled: false,
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
+            active_ms: 0,
         };
         store.upsert_task(&task).unwrap();
         let entry = FileEntry {

@@ -241,6 +241,16 @@ pub(crate) enum SettingsTab {
 
 // ---------- Экран (Root view) ----------
 
+/// Скорость в Мбит/с для карточек задачи: одна цифра после запятой,
+/// начиная со 100 — округление до целых.
+pub(crate) fn format_speed_mbps(v: f64) -> String {
+    if v >= 100.0 {
+        format!("{v:.0} Мбит/с")
+    } else {
+        format!("{v:.1} Мбит/с")
+    }
+}
+
 /// Сглаженная скорость выбранной задачи (байт/с): считается в GUI по
 /// приращению `done_bytes` между тиками обновления.
 pub(crate) struct SpeedCalc {
@@ -446,7 +456,7 @@ pub(crate) struct LogEntry {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileListRow, build_file_rows, mcp_connect_snippet_from_exe};
+    use super::{FileListRow, build_file_rows, format_speed_mbps, mcp_connect_snippet_from_exe};
     use crate::prelude::FileStatus;
     use std::collections::HashSet;
     use std::path::PathBuf;
@@ -497,6 +507,14 @@ mod tests {
         assert!(s.contains("<папка с Diskorust>"));
         assert!(s.ends_with("diskorust-mcp.exe'"));
         assert!(!s.contains("current_exe"));
+    }
+
+    #[test]
+    fn speed_mbps_formatting() {
+        assert_eq!(format_speed_mbps(12.34), "12.3 Мбит/с");
+        assert_eq!(format_speed_mbps(99.99), "100.0 Мбит/с");
+        assert_eq!(format_speed_mbps(100.4), "100 Мбит/с");
+        assert_eq!(format_speed_mbps(0.0), "0.0 Мбит/с");
     }
 
     #[test]

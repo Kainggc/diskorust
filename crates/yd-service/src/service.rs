@@ -1710,6 +1710,7 @@ mod tests {
             auto_rescan_enabled: false,
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
+            active_ms: 0,
         };
         svc.store().upsert_task(&task).unwrap();
         let files: Vec<yd_core::FileEntry> = (0..5)

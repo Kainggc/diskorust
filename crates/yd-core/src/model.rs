@@ -137,6 +137,10 @@ pub struct Task {
     /// Когда следующая автопроверка (Unix, секунды); `None` — не запланирована.
     #[serde(default)]
     pub auto_rescan_next_at: Option<i64>,
+    /// Накопленное время активной передачи/выгрузки, миллисекунды. Паузы,
+    /// ожидание в очереди, обход ссылки и проверка хэшей не учитываются.
+    #[serde(default)]
+    pub active_ms: u64,
 }
 
 /// Интервал автопроверки по умолчанию, минут.
@@ -159,6 +163,16 @@ impl Task {
         } else {
             0.0
         }
+    }
+
+    /// Средняя скорость активной передачи, байт/с. Для слишком коротких
+    /// задач (< 1 с активного времени) возвращает `None`: на таком отрезке
+    /// погрешность учёта времени (тик 250 мс) слишком велика.
+    pub fn average_speed_bps(&self) -> Option<f64> {
+        if self.active_ms < 1_000 || self.done_bytes == 0 {
+            return None;
+        }
+        Some(self.done_bytes as f64 * 1000.0 / self.active_ms as f64)
     }
 }
 
@@ -265,11 +279,49 @@ mod tests {
             auto_rescan_enabled: false,
             auto_rescan_interval_minutes: AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
+            active_ms: 0,
         };
         assert!((t.progress_fraction() - 0.25).abs() < 1e-6);
         t.total_bytes = 0;
         t.done_bytes = 0;
         assert!((t.progress_fraction() - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn average_speed_ignores_zero_and_short_active_time() {
+        let mut t = Task {
+            id: "t".into(),
+            kind: TaskKind::Download,
+            status: TaskStatus::Completed,
+            source: TaskSource::PublicLink {
+                url: "https://disk.yandex.ru/d/x".into(),
+                public_key: "x".into(),
+            },
+            title: None,
+            dest_dir: PathBuf::from("C:/tmp"),
+            total_files: 1,
+            done_files: 1,
+            total_bytes: 1_000_000,
+            done_bytes: 1_000_000,
+            skipped_files: 0,
+            skipped_bytes: 0,
+            error: None,
+            created_at: 0,
+            updated_at: 0,
+            options: TaskOptions::default(),
+            auto_rescan_enabled: false,
+            auto_rescan_interval_minutes: AUTO_RESCAN_DEFAULT_MINUTES,
+            auto_rescan_next_at: None,
+            active_ms: 0,
+        };
+        assert!(t.average_speed_bps().is_none());
+        t.active_ms = 999;
+        assert!(t.average_speed_bps().is_none());
+        t.active_ms = 1_000;
+        let bps = t.average_speed_bps().unwrap();
+        assert!((bps - 1_000_000.0).abs() < 1e-6, "{bps}");
+        t.done_bytes = 0;
+        assert!(t.average_speed_bps().is_none());
     }
 
     #[test]

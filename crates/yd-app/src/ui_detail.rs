@@ -511,11 +511,14 @@ impl Root {
         let status = t.status;
         let sc = task_status_color(status, pal);
         let remaining = t.total_bytes.saturating_sub(t.done_bytes);
-        let speed_text = match self.speed_mbits() {
-            Some(v) if v >= 100.0 => format!("{v:.0} Мбит/с"),
-            Some(v) => format!("{v:.1} Мбит/с"),
-            None => "—".to_string(),
-        };
+        let speed_text = self
+            .speed_mbits()
+            .map(format_speed_mbps)
+            .unwrap_or_else(|| "—".to_string());
+        let avg_speed_text = t
+            .average_speed_bps()
+            .map(|bps| format_speed_mbps(bps * 8.0 / 1_000_000.0))
+            .unwrap_or_else(|| "—".to_string());
         let dest = t.dest_dir.clone();
         let link_url = task_url(t);
         let title_text = task_title(t);
@@ -727,7 +730,8 @@ impl Root {
                         format!("{} из {}", t.done_files, t.total_files),
                         "файлов скачано",
                     ))
-                    .child(stat(speed_text, "скорость")),
+                    .child(stat(speed_text, "скорость"))
+                    .child(stat(avg_speed_text, "средняя скорость")),
             )
             .child(
                 div()

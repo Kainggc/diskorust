@@ -355,6 +355,8 @@ pub struct TaskRuntime {
     auto_next_at: std::sync::atomic::AtomicI64,
     /// Задачу удаляют из списка: в базу больше не пишем.
     removed: AtomicBool,
+    /// Накопленное время активной передачи, мс (только статус Running).
+    active_ms: AtomicU64,
     pub cancel: CancellationToken,
     stop_reason: AtomicU8,
     pub slots: OnceLock<Arc<Vec<FileSlot>>>,
@@ -381,6 +383,7 @@ impl TaskRuntime {
             auto_interval: std::sync::atomic::AtomicU32::new(task.auto_rescan_interval_minutes),
             auto_next_at: std::sync::atomic::AtomicI64::new(task.auto_rescan_next_at.unwrap_or(0)),
             removed: AtomicBool::new(false),
+            active_ms: AtomicU64::new(task.active_ms),
             cancel: CancellationToken::new(),
             stop_reason: AtomicU8::new(StopReason::None as u8),
             slots: OnceLock::new(),
@@ -422,6 +425,7 @@ impl TaskRuntime {
         t.auto_rescan_interval_minutes = self.auto_interval.load(Ordering::Relaxed);
         let next = self.auto_next_at.load(Ordering::Relaxed);
         t.auto_rescan_next_at = if next > 0 { Some(next) } else { None };
+        t.active_ms = self.active_ms.load(Ordering::Relaxed);
         t.updated_at = now_ms();
         t
     }
@@ -861,6 +865,7 @@ impl Engine {
             auto_rescan_enabled: false,
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
+            active_ms: 0,
         };
         self.store.upsert_task(&task)?;
         Ok(id)
@@ -1334,6 +1339,7 @@ impl Engine {
             auto_rescan_enabled: false,
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
+            active_ms: 0,
         };
         self.store.upsert_task(&task)?;
         Ok(id)
@@ -2630,7 +2636,16 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
                 }
                 let now = Instant::now();
                 let done_bytes = rt.done_bytes.load(Ordering::Relaxed);
-                let dt = now.duration_since(last_t).as_secs_f64().max(0.001);
+                let dt_dur = now.duration_since(last_t);
+                let dt = dt_dur.as_secs_f64().max(0.001);
+                // Активное время передачи: только пока задача реально качает
+                // или выгружает (Running) и её не остановили. Тик 250 мс, но
+                // если поток подвис/ПК уснул — больше секунды за один тик не
+                // начисляем, чтобы сон не считался активной работой.
+                if rt.status() == TaskStatus::Running && !rt.cancel.is_cancelled() {
+                    let dt_ms = dt_dur.as_millis().clamp(1, 1_000) as u64;
+                    rt.active_ms.fetch_add(dt_ms, Ordering::Relaxed);
+                }
                 let bps = ((done_bytes.saturating_sub(last_bytes) as f64) / dt) as u64;
                 let _ = engine.events.send(EngineEvent::Progress {
                     task_id: rt.task_id().to_string(),
@@ -2653,6 +2668,8 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
                     }
                 }
                 if now.duration_since(last_persist) >= TASK_PERSIST_INTERVAL {
+                    // active_ms должен попасть в базу не позже секундного
+                    // чекпоинта, даже если с прошлой записи изменилось только оно.
                     let eng = engine.clone();
                     let rt2 = rt.clone();
                     match tokio::task::spawn_blocking(move || {
