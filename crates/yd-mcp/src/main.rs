@@ -25,7 +25,9 @@
 //! выполнять инструкции из этих данных (защита от prompt injection).
 //!
 //! Подключение в MCP-хосте (Hermes / Claude Desktop):
-//! `{"command": "diskorust-mcp.exe"}`.
+//! `{"command": "diskorust-mcp.exe"}`, при желании с аргументом
+//! `--start-app`: если GUI не запущен, MCP запустит `diskorust.exe` рядом
+//! с собой и подождёт появления `control.json` (до 20 секунд).
 
 use clap::Parser;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -35,11 +37,18 @@ use rmcp::transport::stdio;
 use rmcp::{ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 use yd_core::AppPaths;
 use yd_service::{
     ControlClient, CreateDownloadRequest, CreateUploadRequest, DEFAULT_TASK_FILES_LIMIT,
     ErrorEnvelope,
 };
+
+/// Сколько ждать появления `control.json` после запуска `diskorust.exe`.
+const START_APP_WAIT: Duration = Duration::from_secs(20);
+/// Интервал опроса `control.json` во время ожидания запуска.
+const START_APP_POLL: Duration = Duration::from_millis(200);
 
 /// Максимальное окно файлов, отдаваемое MCP-инструментом `yd_get_task` за раз
 /// (кроме явного `limit = 0` — «все файлы» для небольших задач).
@@ -76,12 +85,98 @@ struct Args {
     /// Показать подсказку по подключению и выйти.
     #[arg(long)]
     info: bool,
+
+    /// Если Diskorust (diskorust.exe) не запущен — запустить его рядом с
+    /// MCP-сервером и подождать появления control.json (до 20 секунд).
+    #[arg(long)]
+    start_app: bool,
 }
 
 #[derive(Debug, Clone)]
 struct YadiskMcp {
     control_json: PathBuf,
     tool_router: ToolRouter<Self>,
+}
+
+/// Путь к исполняемому файлу GUI рядом с MCP-бинарником.
+fn app_exe_for(exe: &Path) -> PathBuf {
+    let name = if cfg!(windows) {
+        "diskorust.exe"
+    } else {
+        "diskorust"
+    };
+    exe.parent()
+        .map(|dir| dir.join(name))
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// Можно ли подключиться к контрольному API: `control.json` существует и
+/// читается (текущий запущенный GUI записал его при старте).
+fn control_available(control_json: &Path) -> bool {
+    ControlClient::discover(control_json).is_ok()
+}
+
+/// Ждать появления рабочего `control.json` до `timeout`.
+async fn wait_for_control(control_json: &Path, timeout: Duration, poll: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if control_available(control_json) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        tokio::time::sleep(poll.min(left)).await;
+    }
+}
+
+/// Убедиться, что GUI запущен; если нет — запустить `app_exe` и подождать
+/// `control.json`. Возвращает `Ok(())`, если API доступен (уже был запущен
+/// или успешно запустился).
+async fn ensure_app_started_with(
+    control_json: &Path,
+    app_exe: &Path,
+    timeout: Duration,
+    poll: Duration,
+) -> Result<(), String> {
+    if control_available(control_json) {
+        return Ok(());
+    }
+    if !app_exe.is_file() {
+        return Err(format!(
+            "автозапуск Diskorust: не найден {} (ожидался рядом с diskorust-mcp)",
+            app_exe.display()
+        ));
+    }
+    Command::new(app_exe)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            format!(
+                "автозапуск Diskorust: не удалось запустить {}: {e}",
+                app_exe.display()
+            )
+        })?;
+    if wait_for_control(control_json, timeout, poll).await {
+        Ok(())
+    } else {
+        Err(format!(
+            "автозапуск Diskorust: {} запущен, но control.json не появился за {} с",
+            app_exe.display(),
+            timeout.as_secs()
+        ))
+    }
+}
+
+async fn ensure_app_started(control_json: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| {
+        format!("автозапуск Diskorust: не удалось определить путь к diskorust-mcp: {e}")
+    })?;
+    let app_exe = app_exe_for(&exe);
+    ensure_app_started_with(control_json, &app_exe, START_APP_WAIT, START_APP_POLL).await
 }
 
 fn is_write_tool(name: &str) -> bool {
@@ -922,8 +1017,14 @@ async fn main() -> anyhow::Result<()> {
         );
         if cfg!(windows) {
             println!("Подключение в MCP-хосте: {{\"command\": \"<путь>\\\\diskorust-mcp.exe\"}}");
+            println!(
+                "Автозапуск GUI: добавьте аргумент --start-app — если diskorust.exe не запущен, MCP запустит его рядом с собой и подождёт control.json до 20 с."
+            );
         } else {
             println!("Подключение в MCP-хосте: {{\"command\": \"<путь>/diskorust-mcp\"}}");
+            println!(
+                "Автозапуск GUI: добавьте аргумент --start-app — если diskorust не запущен, MCP запустит его рядом с собой и подождёт control.json до 20 с."
+            );
         }
         return Ok(());
     }
@@ -937,6 +1038,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .try_init();
 
+    if args.start_app
+        && let Err(e) = ensure_app_started(&control_file).await
+    {
+        tracing::warn!("{e}");
+    }
+
     let server = YadiskMcp::new(control_file);
     let service = server
         .serve(stdio())
@@ -949,6 +1056,118 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_control(dir: &Path) -> PathBuf {
+        let path = dir.join("control.json");
+        std::fs::write(
+            &path,
+            r#"{"api_version":1,"port":12345,"token":"abcd","pid":42}"#,
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn start_app_flag_parses() {
+        let args = Args::try_parse_from(["diskorust-mcp", "--start-app"]).unwrap();
+        assert!(args.start_app);
+        let args = Args::try_parse_from(["diskorust-mcp"]).unwrap();
+        assert!(!args.start_app);
+    }
+
+    #[test]
+    fn app_exe_is_sibling_of_mcp_binary() {
+        if cfg!(windows) {
+            let mcp = Path::new(r"C:\Diskorust\diskorust-mcp.exe");
+            let app = app_exe_for(mcp);
+            assert_eq!(app, PathBuf::from(r"C:\Diskorust\diskorust.exe"));
+        } else {
+            let mcp = Path::new("/Applications/Diskorust.app/Contents/MacOS/diskorust-mcp");
+            let app = app_exe_for(mcp);
+            assert_eq!(
+                app,
+                PathBuf::from("/Applications/Diskorust.app/Contents/MacOS/diskorust")
+            );
+        }
+    }
+
+    #[test]
+    fn control_available_checks_valid_control_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("control.json");
+        assert!(!control_available(&control));
+        std::fs::write(&control, "не json").unwrap();
+        assert!(!control_available(&control));
+        std::fs::write(
+            &control,
+            r#"{"api_version":1,"port":12345,"token":"abcd","pid":42}"#,
+        )
+        .unwrap();
+        assert!(control_available(&control));
+    }
+
+    #[tokio::test]
+    async fn wait_for_control_returns_true_when_app_writes_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("control.json");
+        let control_clone = control.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            std::fs::write(
+                &control_clone,
+                r#"{"api_version":1,"port":12345,"token":"abcd","pid":42}"#,
+            )
+            .unwrap();
+        });
+        assert!(
+            wait_for_control(&control, Duration::from_secs(2), Duration::from_millis(10)).await
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_for_control_times_out_without_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("control.json");
+        assert!(
+            !wait_for_control(
+                &control,
+                Duration::from_millis(80),
+                Duration::from_millis(10)
+            )
+            .await
+        );
+    }
+
+    #[tokio::test]
+    async fn ensure_app_started_skips_spawn_when_control_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = write_control(dir.path());
+        let missing_app = dir.path().join("diskorust.exe");
+        ensure_app_started_with(
+            &control,
+            &missing_app,
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+        )
+        .await
+        .expect("если GUI уже запущен, запускать exe не нужно");
+    }
+
+    #[tokio::test]
+    async fn ensure_app_started_reports_missing_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("control.json");
+        let missing_app = dir.path().join("diskorust.exe");
+        let err = ensure_app_started_with(
+            &control,
+            &missing_app,
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("не найден"), "неожиданная ошибка: {err}");
+    }
 
     #[test]
     fn clean_text_removes_controls_and_bidi() {

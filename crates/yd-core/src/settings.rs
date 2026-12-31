@@ -276,6 +276,10 @@ pub struct AppSettings {
     pub schema_version: u32,
     /// Одновременных загрузок файлов по умолчанию.
     pub concurrency: usize,
+    /// Сколько задач скачивания/выгрузки одновременно активны (1–8; по
+    /// умолчанию 2). Остальные ждут в очереди (`Queued`).
+    #[serde(default = "default_max_active_tasks")]
+    pub max_active_tasks: usize,
     /// Тема оформления (по умолчанию светлая; выбор сохраняется в базе).
     #[serde(default)]
     pub theme: ThemePreference,
@@ -287,6 +291,10 @@ pub struct AppSettings {
     pub preserve_root_folder: bool,
     /// Перезаписывать файлы на Диске при выгрузке.
     pub overwrite_uploads: bool,
+    /// Показывать зону drag-n-drop в левой панели (выгрузка на Яндекс.Диск);
+    /// при выключении перетаскивание файлов в окно тоже отключено.
+    #[serde(default = "default_true")]
+    pub show_drop_zone: bool,
     /// Папка скачивания по умолчанию; `None` — «Загрузки\Diskorust».
     #[serde(default)]
     pub default_dest_dir: Option<PathBuf>,
@@ -379,7 +387,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_max_active_tasks() -> usize {
+    DEFAULT_MAX_ACTIVE_TASKS
+}
+
 pub const DEFAULT_CONCURRENCY: usize = 16;
+/// Значение по умолчанию и границы настройки одновременно активных задач.
+pub const DEFAULT_MAX_ACTIVE_TASKS: usize = 2;
+pub const MAX_ACTIVE_TASKS_LIMIT: usize = 8;
 
 /// Показ лимита скорости в Мбит/с по значению в Кбит/с (0 — без ограничения).
 pub fn speed_limit_mbps(kbps: u32) -> String {
@@ -404,11 +419,13 @@ impl Default for AppSettings {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
             concurrency: DEFAULT_CONCURRENCY,
+            max_active_tasks: DEFAULT_MAX_ACTIVE_TASKS,
             theme: ThemePreference::Light,
             verify_after_download: true,
             keep_part_on_cancel: true,
             preserve_root_folder: true,
             overwrite_uploads: false,
+            show_drop_zone: true,
             default_dest_dir: None,
             total_format: default_total_format(),
             files_format: default_files_format(),

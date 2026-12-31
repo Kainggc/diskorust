@@ -1,10 +1,12 @@
-//! Хранение OAuth-токена Яндекс.Диска в системном хранилище учётных данных
+//! Хранение секретов (OAuth-токен, Client secret, метаданные токена и
+//! API-ключ Google Диска) в системном хранилище учётных данных
 //! (диспетчер учётных данных Windows / связка ключей macOS Keychain через
-//! `keyring`). Токен не пишется в файлы и базу приложения.
+//! `keyring`). Секреты не пишутся в файлы и базу приложения.
 //!
-//! На macOS все 3 секрета (`token`, `secret`, `meta`) хранятся в одной записи
-//! Keychain (`yandex-oauth-bundle`) с кэшем в памяти: один запрос к Keychain
-//! вместо трёх и отсутствие повторных системных окон пароля при чтении.
+//! На macOS все секреты (`token`, `secret`, `meta`, `google_api_key`) хранятся
+//! в одной записи Keychain (`yandex-oauth-bundle`) с кэшем в памяти: один
+//! запрос к Keychain вместо четырёх и отсутствие повторных системных окон
+//! пароля при чтении.
 
 const SERVICE: &str = "diskorust";
 
@@ -36,6 +38,8 @@ mod imp {
         secret: Option<String>,
         #[serde(default)]
         meta: Option<TokenMeta>,
+        #[serde(default)]
+        google_api_key: Option<String>,
     }
 
     fn bundle_entry() -> Result<keyring::Entry, keyring::Error> {
@@ -61,7 +65,10 @@ mod imp {
     }
 
     fn write_bundle_locked(guard: &mut Option<Bundle>, b: Bundle) -> Result<(), String> {
-        let empty = b.token.is_none() && b.secret.is_none() && b.meta.is_none();
+        let empty = b.token.is_none()
+            && b.secret.is_none()
+            && b.meta.is_none()
+            && b.google_api_key.is_none();
         if empty {
             if let Ok(e) = bundle_entry() {
                 let _ = e.delete_credential();
@@ -76,6 +83,28 @@ mod imp {
             .map_err(|e| format!("keyring: {e}"))?;
         *guard = Some(b);
         Ok(())
+    }
+
+    pub fn load_google_api_key() -> Option<String> {
+        let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+        read_bundle_locked(&mut g)
+            .google_api_key
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn save_google_api_key(key: &str) -> Result<(), String> {
+        let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let mut b = read_bundle_locked(&mut g);
+        b.google_api_key = Some(key.to_string());
+        write_bundle_locked(&mut g, b)
+    }
+
+    pub fn delete_google_api_key() {
+        let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let mut b = read_bundle_locked(&mut g);
+        b.google_api_key = None;
+        let _ = write_bundle_locked(&mut g, b);
     }
 
     pub fn load_secret() -> Option<String> {
@@ -155,6 +184,35 @@ mod imp {
     const USER: &str = "yandex-disk-oauth-token";
     const SECRET_USER: &str = "yandex-oauth-client-secret";
     const META_USER: &str = "yandex-disk-oauth-meta";
+    const GOOGLE_API_KEY_USER: &str = "google-drive-api-key";
+
+    fn google_api_key_entry() -> Result<keyring::Entry, keyring::Error> {
+        keyring::Entry::new(SERVICE, GOOGLE_API_KEY_USER)
+    }
+
+    pub fn load_google_api_key() -> Option<String> {
+        let e = google_api_key_entry().ok()?;
+        match e.get_password() {
+            Ok(s) => {
+                let s = s.trim().to_string();
+                if s.is_empty() { None } else { Some(s) }
+            }
+            Err(_) => None,
+        }
+    }
+
+    pub fn save_google_api_key(key: &str) -> Result<(), String> {
+        google_api_key_entry()
+            .map_err(|e| format!("keyring: {e}"))?
+            .set_password(key)
+            .map_err(|e| format!("keyring: {e}"))
+    }
+
+    pub fn delete_google_api_key() {
+        if let Ok(e) = google_api_key_entry() {
+            let _ = e.delete_credential();
+        }
+    }
 
     fn secret_entry() -> Result<keyring::Entry, keyring::Error> {
         keyring::Entry::new(SERVICE, SECRET_USER)
@@ -241,6 +299,22 @@ mod imp {
             let _ = e.delete_credential();
         }
     }
+}
+
+/// Прочитать сохранённый API-ключ Google Диска (None — не задан или
+/// хранилище недоступно).
+pub fn load_google_api_key() -> Option<String> {
+    imp::load_google_api_key()
+}
+
+/// Сохранить API-ключ Google Диска в системное хранилище учётных данных.
+pub fn save_google_api_key(key: &str) -> Result<(), String> {
+    imp::save_google_api_key(key)
+}
+
+/// Удалить API-ключ Google Диска (нет записи — не ошибка).
+pub fn delete_google_api_key() {
+    imp::delete_google_api_key()
 }
 
 /// Прочитать сохранённый Client secret OAuth-приложения (None — не задан

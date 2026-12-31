@@ -366,6 +366,7 @@ fn progress_stream(
                         slot.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
                     }
                     add_task_bytes(&rt, n as i64);
+                    crate::engine::add_task_active_bytes(&rt, n as u64);
                     remaining -= n as u64;
                     Some((
                         Ok(bytes::Bytes::copy_from_slice(&buf[..n])),
@@ -846,7 +847,8 @@ async fn upload_one(
                 let stale = matches!(e.status(), Some(400 | 403 | 404 | 410 | 412));
                 if stale {
                     // 412 Precondition Failed — неверный Content-Range при
-                    // дозагрузке; 403/404/410 — ссылка устарела/недействительна.
+                    // дозагрузке; 403/404/410 — ссылка устарела/недействительна;
+                    // 400 — загрузчик отклонил сессию после оборванного PUT.
                     // Берём новую ссылку и начинаем файл с нуля.
                     link_restarts += 1;
                     set_file_progress(slot, rt, 0);
@@ -873,9 +875,9 @@ async fn upload_one(
                             explain_upload_error(&e)
                         ));
                     }
-                    // Для одиночного PUT без Content-Range сессия загрузчика Яндекса
-                    // после сетевого обрыва/таймаута может стать недействительной
-                    // (HTTP 400 на повтор) — запрашиваем свежую ссылку.
+                    // После сетевой ошибки/таймаута одиночного PUT сессия
+                    // загрузчика может остаться в невалидном состоянии и
+                    // ответить 400 на повтор по старой ссылке — берём свежую.
                     if !ranged && e.status().is_none() {
                         href = None;
                     }

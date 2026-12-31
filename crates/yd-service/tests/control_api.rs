@@ -359,6 +359,15 @@ async fn client_download_default_folder_and_settings() {
     assert!(tasks.iter().any(|t| t.id == id));
     let st = client.status().await.unwrap();
     assert_eq!(st.active_tasks, 0);
+    // 3б) Очередь через API: лимит, пустые списки после завершения.
+    let q = client.queue().await.unwrap();
+    assert_eq!(q.limit, 2);
+    assert!(q.active.is_empty());
+    assert!(q.waiting.is_empty());
+    let pa = client.pause_all().await.unwrap();
+    assert_eq!(pa.affected, 0);
+    let ra = client.resume_all().await.unwrap();
+    assert_eq!(ra.affected, 0);
 
     // 4) Другая папка — явный выбор dest_dir.
     let other_dir = dir.path().join("Другая папка");
@@ -594,8 +603,9 @@ async fn account_token_flow_and_remote_listing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn update_check_via_control_api() {
     // Мини-мок GitHub Releases.
+    let route = format!("/repos/{}/releases/latest", yd_api::GITHUB_REPO);
     let app = Router::new().route(
-        "/repos/redgitor/diskorust/releases/latest",
+        &route,
         get(|| async {
             axum::Json(serde_json::json!({
                 "tag_name": "v9.9.9",

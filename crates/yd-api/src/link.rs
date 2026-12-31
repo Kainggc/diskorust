@@ -72,13 +72,19 @@ pub enum PublicSource {
     MailRu {
         weblink: String,
     },
+    /// Google Диск: ID файла или папки из публичной ссылки
+    /// (`drive.google.com/file/d/…`, `/drive/folders/…`, `docs.google.com/…/d/…`).
+    GoogleDrive {
+        file_id: String,
+    },
 }
 
-/// Определить провайдера публичной ссылки: Яндекс.Диск или Облако Mail.ru.
+/// Определить провайдера публичной ссылки: Яндекс.Диск, Облако Mail.ru или
+/// Google Диск.
 ///
 /// Понимает ссылки `cloud.mail.ru/public/<weblink>` (в т.ч. с percent-encoding
-/// и вложенными путями), «голые» weblink вида `Ab12/Xy34/...`, а также все
-/// форматы Яндекс.Диска (см. [`extract_public_key`]).
+/// и вложенными путями), «голые» weblink вида `Ab12/Xy34/...`, ссылки Google
+/// Диска/Документов и все форматы Яндекс.Диска (см. [`extract_public_key`]).
 pub fn detect_public_link(input: &str) -> Result<PublicSource, ApiError> {
     let s = input.trim();
     if s.is_empty() {
@@ -86,6 +92,15 @@ pub fn detect_public_link(input: &str) -> Result<PublicSource, ApiError> {
     }
     if let Ok(url) = Url::parse(s) {
         let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+        if let Some(id) = google_drive_id(&url, &host) {
+            return Ok(PublicSource::GoogleDrive { file_id: id });
+        }
+        if host == "drive.google.com"
+            || host == "docs.google.com"
+            || host == "drive.usercontent.google.com"
+        {
+            return Err(ApiError::BadLink(s.to_string()));
+        }
         if host == "cloud.mail.ru" || host == "www.cloud.mail.ru" {
             if let Some(pos) = url.path().find("/public/") {
                 let rest = url.path()[pos + "/public/".len()..].trim_matches('/');
@@ -110,6 +125,43 @@ pub fn detect_public_link(input: &str) -> Result<PublicSource, ApiError> {
             }
         }
     }
+}
+
+/// Достать Google ID файла/папки из ссылки Google Диска или Документов.
+fn google_drive_id(url: &Url, host: &str) -> Option<String> {
+    if host != "drive.google.com"
+        && host != "docs.google.com"
+        && host != "drive.usercontent.google.com"
+    {
+        return None;
+    }
+    let segs: Vec<&str> = url
+        .path_segments()
+        .map(|p| p.filter(|x| !x.is_empty()).collect())
+        .unwrap_or_default();
+    // /file/d/<id>/view, /drive/folders/<id>, /drive/u/0/folders/<id>,
+    // docs.google.com/document/d/<id>/edit
+    for marker in ["folders", "d"] {
+        if let Some(pos) = segs.iter().position(|x| *x == marker)
+            && let Some(id) = segs.get(pos + 1)
+            && is_google_id(id)
+        {
+            return Some((*id).to_string());
+        }
+    }
+    // /open?id=<id>, /uc?id=<id>, drive.usercontent.google.com/download?id=<id>
+    for (k, v) in url.query_pairs() {
+        if k == "id" && is_google_id(&v) {
+            return Some(v.into_owned());
+        }
+    }
+    None
+}
+
+fn is_google_id(s: &str) -> bool {
+    (5..=200).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn percent_decode(s: &str) -> String {
@@ -242,6 +294,31 @@ mod tests {
                 key: "AbC123_xYz9=".into()
             }
         );
+    }
+
+    #[test]
+    fn detects_google_drive_links() {
+        let id = "1AbCdEfGhIjKlMnOpQrStUvWxYz01234";
+        for link in [
+            format!("https://drive.google.com/file/d/{id}/view?usp=sharing"),
+            format!("https://drive.google.com/drive/folders/{id}?usp=sharing"),
+            format!("https://drive.google.com/drive/u/0/folders/{id}"),
+            format!("https://drive.google.com/open?id={id}"),
+            format!("https://drive.google.com/uc?export=download&id={id}"),
+            format!("https://drive.usercontent.google.com/download?id={id}&export=download"),
+            format!("https://docs.google.com/document/d/{id}/edit"),
+            format!("https://docs.google.com/spreadsheets/d/{id}/edit#gid=0"),
+        ] {
+            assert_eq!(
+                detect_public_link(&link).unwrap(),
+                PublicSource::GoogleDrive {
+                    file_id: id.to_string()
+                },
+                "ссылка: {link}"
+            );
+        }
+        assert!(detect_public_link("https://drive.google.com/drive/my-drive").is_err());
+        assert!(detect_public_link("https://drive.google.com/file/d/abc/view").is_err());
     }
 
     #[test]

@@ -86,7 +86,7 @@ Workflow запускается на тег `v*` (или вручную чере
    docs/mcp-examples.md, SBOM) и пишет `SHA256SUMS.txt` (SHA-256 архива и SBOM);
 6. создаёт GitHub artifact attestation (`actions/attest-build-provenance`) для архива
    и `SHA256SUMS.txt` (проверка: `gh attestation verify <файл> -R redgitor/diskorust`);
-7. прикрепляет архив, `SHA256SUMS.txt` и SBOM к GitHub Release (и в artifacts).
+7. прикрепляет архив, `SHA256SUMS.txt` и SBOM к GitHub Release (и в artifacts); заголовок и описание релиза берутся из раздела `CHANGELOG.md` для версии тега.
 
 В свойствах `diskorust.exe`, `diskorust-cli.exe`, `diskorust-mcp.exe` встроены версия,
 описание, продукт и автор (`winresource` в `build.rs`).

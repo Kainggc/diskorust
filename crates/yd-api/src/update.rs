@@ -6,8 +6,12 @@
 use crate::error::{ApiError, ApiResult};
 use serde::{Deserialize, Serialize};
 
-/// Репозиторий проекта на GitHub.
-pub const GITHUB_REPO: &str = "redgitor/diskorust";
+/// Репозиторий проекта на GitHub (на macOS — macOS-форк с `.dmg`-сборками).
+pub const GITHUB_REPO: &str = if cfg!(target_os = "macos") {
+    "Kainggc/diskorust"
+} else {
+    "redgitor/diskorust"
+};
 /// Базовый адрес GitHub API (подменяется в тестах через `with_base`).
 pub const GITHUB_API_BASE: &str = "https://api.github.com";
 

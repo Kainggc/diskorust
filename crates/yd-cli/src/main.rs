@@ -71,6 +71,21 @@ enum Cmd {
     Pause { task_id: String },
     /// Продолжить задачу.
     Resume { task_id: String },
+    /// Показать очередь: лимит, активные и ожидающие задачи.
+    Queue,
+    /// Запустить ожидающую задачу сейчас (можно указать, какую активную приостановить).
+    StartNow {
+        task_id: String,
+        /// id активной задачи, которую приостановить (по умолчанию — последнюю запущенную).
+        #[arg(long)]
+        preempt: Option<String>,
+    },
+    /// Перенести ожидающую задачу в начало очереди.
+    Promote { task_id: String },
+    /// Пауза всех активных и ожидающих задач.
+    PauseAll,
+    /// Продолжить все задачи на паузе.
+    ResumeAll,
     /// Пересчитать хэши файлов задачи (verify-only, без сети).
     Verify { task_id: String },
     /// Проверить публичную ссылку задачи на новые файлы и докачать их.
@@ -107,6 +122,9 @@ enum Cmd {
         /// Число одновременных загрузок (1..=128).
         #[arg(long)]
         concurrency: Option<usize>,
+        /// Максимум одновременно активных задач (1..=8; по умолчанию 2).
+        #[arg(long)]
+        max_active_tasks: Option<usize>,
         /// Единицы общего счётчика: gb или mb.
         #[arg(long, value_parser = ["gb", "mb"])]
         total_format: Option<String>,
@@ -119,6 +137,9 @@ enum Cmd {
         /// Перезаписывать существующие файлы при выгрузке по умолчанию: on или off.
         #[arg(long, value_parser = ["on", "off"])]
         overwrite_uploads: Option<String>,
+        /// Показывать зону drag-n-drop в левой панели: on или off.
+        #[arg(long, value_parser = ["on", "off"])]
+        drop_zone: Option<String>,
         /// ClientID приложения Яндекс OAuth (для входа по коду).
         #[arg(long)]
         oauth_client_id: Option<String>,
@@ -130,6 +151,13 @@ enum Cmd {
         /// Удалить сохранённый Client secret приложения OAuth.
         #[arg(long)]
         clear_oauth_client_secret: bool,
+        /// API-ключ Google Диска читается из стандартного ввода (не из
+        /// аргументов); пустая строка очищает ключ.
+        #[arg(long)]
+        google_api_key_stdin: bool,
+        /// Удалить сохранённый API-ключ Google Диска.
+        #[arg(long)]
+        clear_google_api_key: bool,
         /// Проверять обновления при запуске: on или off.
         #[arg(long, value_parser = ["on", "off"])]
         check_updates: Option<String>,
@@ -433,6 +461,63 @@ async fn main() -> Result<()> {
             client.resume_task(&task_id).await?;
             println!("Продолжено: {task_id}");
         }
+        Cmd::Queue => {
+            let q = client.queue().await?;
+            let tasks = client.list_tasks().await.unwrap_or_default();
+            let title_of = |id: &str| {
+                tasks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| {
+                        let name = t
+                            .title
+                            .clone()
+                            .unwrap_or_else(|| format!("Задача {}", &t.id[..t.id.len().min(8)]));
+                        format!("{name} [{id}]")
+                    })
+                    .unwrap_or_else(|| id.to_string())
+            };
+            println!(
+                "Одновременно активных: {} (лимит {})",
+                q.active.len(),
+                q.limit
+            );
+            if q.active.is_empty() {
+                println!("Активных задач нет.");
+            } else {
+                println!("Активные:");
+                for (i, id) in q.active.iter().enumerate() {
+                    println!("  {}. {}", i + 1, title_of(id));
+                }
+            }
+            if q.waiting.is_empty() {
+                println!("Очередь пуста.");
+            } else {
+                println!("В очереди:");
+                for (i, id) in q.waiting.iter().enumerate() {
+                    println!("  {}. {}", i + 1, title_of(id));
+                }
+            }
+        }
+        Cmd::StartNow { task_id, preempt } => {
+            let r = client.start_now_task(&task_id, preempt.clone()).await?;
+            match r.preempted_task_id {
+                Some(p) => println!("Запущено сейчас: {task_id} (приостановлена: {p})"),
+                None => println!("Запущено сейчас: {task_id}"),
+            }
+        }
+        Cmd::Promote { task_id } => {
+            client.promote_task(&task_id).await?;
+            println!("Перенесено в начало очереди: {task_id}");
+        }
+        Cmd::PauseAll => {
+            let r = client.pause_all().await?;
+            println!("Поставлено на паузу задач: {}", r.affected);
+        }
+        Cmd::ResumeAll => {
+            let r = client.resume_all().await?;
+            println!("Продолжено задач: {}", r.affected);
+        }
         Cmd::Verify { task_id } => {
             client.verify_task(&task_id).await?;
             println!("Проверка запущена: {task_id}");
@@ -495,13 +580,17 @@ async fn main() -> Result<()> {
         Cmd::Settings {
             default_dest,
             concurrency,
+            max_active_tasks,
             total_format,
             files_format,
             theme,
             overwrite_uploads,
+            drop_zone,
             oauth_client_id,
             oauth_client_secret_stdin,
             clear_oauth_client_secret,
+            google_api_key_stdin,
+            clear_google_api_key,
             check_updates,
             netcheck_geo,
             mcp_enabled,
@@ -521,13 +610,17 @@ async fn main() -> Result<()> {
         } => {
             if default_dest.is_none()
                 && concurrency.is_none()
+                && max_active_tasks.is_none()
                 && total_format.is_none()
                 && files_format.is_none()
                 && theme.is_none()
                 && overwrite_uploads.is_none()
+                && drop_zone.is_none()
                 && oauth_client_id.is_none()
                 && !oauth_client_secret_stdin
                 && !clear_oauth_client_secret
+                && !google_api_key_stdin
+                && !clear_google_api_key
                 && check_updates.is_none()
                 && netcheck_geo.is_none()
                 && mcp_enabled.is_none()
@@ -547,6 +640,10 @@ async fn main() -> Result<()> {
             {
                 let s = client.get_settings().await?;
                 println!("одновременных загрузок: {}", s.settings.concurrency);
+                println!(
+                    "одновременно активных задач: {} (допустимо 1–8)",
+                    s.settings.max_active_tasks
+                );
                 println!(
                     "проверять хэши: {}",
                     if s.settings.verify_after_download {
@@ -579,6 +676,14 @@ async fn main() -> Result<()> {
                         "нет"
                     }
                 );
+                println!(
+                    "зона drag-n-drop в левой панели: {}",
+                    if s.settings.show_drop_zone {
+                        "показывать"
+                    } else {
+                        "скрыта"
+                    }
+                );
                 println!("папка по умолчанию: {}", s.default_dest_dir.display());
                 println!(
                     "единицы общего счётчика: {}",
@@ -600,6 +705,14 @@ async fn main() -> Result<()> {
                 println!(
                     "OAuth секрет: {}",
                     if s.oauth_client_secret_set {
+                        "задан"
+                    } else {
+                        "не задан"
+                    }
+                );
+                println!(
+                    "API-ключ Google Диска: {}",
+                    if s.google_api_key_set {
                         "задан"
                     } else {
                         "не задан"
@@ -705,6 +818,22 @@ async fn main() -> Result<()> {
                         "--oauth-client-secret-stdin и --clear-oauth-client-secret нельзя вместе"
                     );
                 }
+                if google_api_key_stdin && clear_google_api_key {
+                    anyhow::bail!("--google-api-key-stdin и --clear-google-api-key нельзя вместе");
+                }
+                let google_api_key: Option<String> = if clear_google_api_key {
+                    Some(String::new())
+                } else if google_api_key_stdin {
+                    use std::io::BufRead as _;
+                    let mut line = String::new();
+                    std::io::stdin()
+                        .lock()
+                        .read_line(&mut line)
+                        .map_err(|e| anyhow::anyhow!("чтение API-ключа Google из stdin: {e}"))?;
+                    Some(line.trim().to_string())
+                } else {
+                    None
+                };
                 let oauth_client_secret: Option<String> = if clear_oauth_client_secret {
                     Some(String::new())
                 } else if oauth_client_secret_stdin {
@@ -752,12 +881,15 @@ async fn main() -> Result<()> {
                     .patch_settings(&SettingsPatch {
                         default_dest_dir: default_dest,
                         concurrency,
+                        max_active_tasks,
                         total_format,
                         files_format,
                         theme,
                         overwrite_uploads: overwrite_uploads.as_deref().map(|v| v == "on"),
+                        show_drop_zone: drop_zone.as_deref().map(|v| v == "on"),
                         oauth_client_id,
                         oauth_client_secret,
+                        google_api_key,
                         check_updates_on_start: check_updates.as_deref().map(|v| v == "on"),
                         netcheck_external_geo: netcheck_geo.as_deref().map(|v| v == "on"),
                         mcp_enabled: mcp_enabled.as_deref().map(|v| v == "on"),

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use yd_api::netcheck::ConnectionInfo;
-use yd_api::{ApiError, DiskClient, DiskInfo, MailRuClient, PublicMeta};
+use yd_api::{ApiError, DiskClient, DiskInfo, GoogleDriveClient, MailRuClient, PublicMeta};
 use yd_core::{
     AppPaths, AppSettings, CoreError, CoreResult, FileStatus, Store, Task, TaskId, TaskOptions,
 };
@@ -169,17 +169,22 @@ impl AppService {
         } else {
             TokenMeta::default()
         };
-        let engine = Arc::new(Engine::with_clients(
+        let google = GoogleDriveClient::new();
+        if persist_token && let Some(key) = crate::account::load_google_api_key() {
+            google.set_key(Some(key));
+        }
+        let engine = Arc::new(Engine::with_providers(
             store.clone(),
             api.clone(),
             MailRuClient::new(),
+            google,
             EngineConfig::from(&settings),
         ));
         let recovered = engine.recover_on_startup()?;
         if recovered > 0 {
             tracing::info!("после перезапуска возвращено в паузу задач: {recovered}");
         }
-        Ok(Arc::new(Self {
+        let svc = Arc::new(Self {
             paths,
             store,
             engine,
@@ -190,7 +195,14 @@ impl AppService {
             update_base: RwLock::new(None),
             token_meta: RwLock::new(token_meta),
             refresh_lock: tokio::sync::Mutex::new(()),
-        }))
+        });
+        if let Some(method) = svc.backfill_auth_method() {
+            tracing::info!(
+                method,
+                "способ подключения определён по сохранённому токену"
+            );
+        }
+        Ok(svc)
     }
 
     pub fn paths(&self) -> &AppPaths {
@@ -226,12 +238,19 @@ impl AppService {
             .as_deref()
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false);
+        let google_set = self.engine.google().has_key();
         s.oauth_client_secret = None;
         SettingsResponse {
             settings: s,
             default_dest_dir,
             oauth_client_secret_set: secret_set,
+            google_api_key_set: google_set,
         }
+    }
+
+    /// Задан ли API-ключ Google Диска (без раскрытия значения).
+    pub fn google_api_key_set(&self) -> bool {
+        self.engine.google().has_key()
     }
 
     /// Применить частичное обновление настроек и сохранить в Store.
@@ -295,7 +314,111 @@ impl AppService {
             Some(p) => Some(check_wav(p, "звук ошибки")?),
             None => None,
         };
+        // Валидируем весь патч до изменений настроек и любых побочных эффектов
+        // (сохранение ключей в диспетчер учётных данных, запись в Store),
+        // иначе ошибка в одном поле оставляла бы применёнными другие.
+        let checked_concurrency = match patch.concurrency {
+            Some(c) if c == 0 || c > MAX_CONCURRENCY => {
+                return Err(CoreError::InvalidInput(format!(
+                    "concurrency должно быть от 1 до {MAX_CONCURRENCY}, получено {c}"
+                )));
+            }
+            other => other,
+        };
+        let checked_max_active_tasks = match patch.max_active_tasks {
+            Some(n) if n == 0 || n > yd_core::settings::MAX_ACTIVE_TASKS_LIMIT => {
+                return Err(CoreError::InvalidInput(format!(
+                    "max_active_tasks должно быть от 1 до {}, получено {n}",
+                    yd_core::settings::MAX_ACTIVE_TASKS_LIMIT
+                )));
+            }
+            other => other,
+        };
+        if let Some(v) = patch.speed_limit_kbps
+            && v > 10_000_000
+        {
+            return Err(CoreError::InvalidInput(
+                "лимит скорости должен быть не больше 10 000 Мбит/с".into(),
+            ));
+        }
+        if let Some(d) = &patch.default_dest_dir
+            && d.as_os_str().is_empty()
+        {
+            return Err(CoreError::InvalidInput(
+                "пустая папка скачивания по умолчанию".into(),
+            ));
+        }
+        let checked_mcp_paths: Option<Vec<std::path::PathBuf>> = match &patch.mcp_allowed_paths {
+            Some(paths) => {
+                let mut out: Vec<std::path::PathBuf> = Vec::new();
+                for p in paths {
+                    if p.as_os_str().to_string_lossy().trim().is_empty() {
+                        return Err(CoreError::InvalidInput(
+                            "пустая папка в списке разрешённых MCP".into(),
+                        ));
+                    }
+                    if !p.is_absolute() {
+                        return Err(CoreError::InvalidInput(format!(
+                            "папка MCP должна быть абсолютной: {}",
+                            p.display()
+                        )));
+                    }
+                    if p.components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    {
+                        return Err(CoreError::InvalidInput(format!(
+                            "путь MCP не должен содержать «..»: {}",
+                            p.display()
+                        )));
+                    }
+                    let key = p.to_string_lossy().to_lowercase();
+                    if !out
+                        .iter()
+                        .any(|q| q.to_string_lossy().to_lowercase() == key)
+                    {
+                        out.push(p.clone());
+                    }
+                }
+                Some(out)
+            }
+            None => None,
+        };
+        let checked_google_key: Option<Option<String>> = match &patch.google_api_key {
+            Some(v) => {
+                let v = v.trim();
+                if v.is_empty() {
+                    Some(None)
+                } else if v.chars().any(char::is_whitespace) {
+                    return Err(CoreError::InvalidInput(
+                        "API-ключ Google не должен содержать пробелы".into(),
+                    ));
+                } else {
+                    Some(Some(v.to_string()))
+                }
+            }
+            None => None,
+        };
         let mut cur = self.settings.write().expect("settings lock");
+        // API-ключ Google Диска: в системное хранилище учётных данных (при
+        // ошибке настройки не меняем), в state.db не пишется.
+        if let Some(next) = checked_google_key {
+            if self.persist_token {
+                let keyring_loc = if cfg!(target_os = "macos") {
+                    "связке ключей macOS"
+                } else {
+                    "диспетчере учётных данных Windows"
+                };
+                match &next {
+                    Some(key) => crate::account::save_google_api_key(key).map_err(|e| {
+                        CoreError::InvalidInput(format!(
+                            "не удалось сохранить API-ключ Google в {keyring_loc}: {e}"
+                        ))
+                    })?,
+                    None => crate::account::delete_google_api_key(),
+                }
+            }
+            self.engine.google().set_key(next);
+        }
         // Client secret: сначала в диспетчер учётных данных Windows (при ошибке
         // настройки не меняем), в state.db он не пишется.
         if let Some(v) = &patch.oauth_client_secret {
@@ -322,13 +445,11 @@ impl AppService {
             }
             cur.oauth_client_secret = next;
         }
-        if let Some(c) = patch.concurrency {
-            if c == 0 || c > MAX_CONCURRENCY {
-                return Err(CoreError::InvalidInput(format!(
-                    "concurrency должно быть от 1 до {MAX_CONCURRENCY}, получено {c}"
-                )));
-            }
+        if let Some(c) = checked_concurrency {
             cur.concurrency = c;
+        }
+        if let Some(n) = checked_max_active_tasks {
+            cur.max_active_tasks = n;
         }
         if let Some(v) = patch.verify_after_download {
             cur.verify_after_download = v;
@@ -341,6 +462,9 @@ impl AppService {
         }
         if let Some(v) = patch.overwrite_uploads {
             cur.overwrite_uploads = v;
+        }
+        if let Some(v) = patch.show_drop_zone {
+            cur.show_drop_zone = v;
         }
         if let Some(v) = patch.total_format {
             cur.total_format = v;
@@ -397,11 +521,6 @@ impl AppService {
             cur.show_ip = v;
         }
         if let Some(v) = patch.speed_limit_kbps {
-            if v > 10_000_000 {
-                return Err(CoreError::InvalidInput(
-                    "лимит скорости должен быть не больше 10 000 Мбит/с".into(),
-                ));
-            }
             cur.speed_limit_kbps = v;
         }
         if let Some(v) = patch.ui_window_width {
@@ -419,50 +538,17 @@ impl AppService {
         if let Some(v) = patch.privacy_mode {
             cur.privacy_mode = v;
         }
-        if let Some(paths) = &patch.mcp_allowed_paths {
-            let mut out: Vec<std::path::PathBuf> = Vec::new();
-            for p in paths {
-                if p.as_os_str().to_string_lossy().trim().is_empty() {
-                    return Err(CoreError::InvalidInput(
-                        "пустая папка в списке разрешённых MCP".into(),
-                    ));
-                }
-                if !p.is_absolute() {
-                    return Err(CoreError::InvalidInput(format!(
-                        "папка MCP должна быть абсолютной: {}",
-                        p.display()
-                    )));
-                }
-                if p.components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-                {
-                    return Err(CoreError::InvalidInput(format!(
-                        "путь MCP не должен содержать «..»: {}",
-                        p.display()
-                    )));
-                }
-                let key = p.to_string_lossy().to_lowercase();
-                if !out
-                    .iter()
-                    .any(|q| q.to_string_lossy().to_lowercase() == key)
-                {
-                    out.push(p.clone());
-                }
-            }
-            cur.mcp_allowed_paths = out;
+        if let Some(paths) = checked_mcp_paths {
+            cur.mcp_allowed_paths = paths;
         }
         if let Some(d) = &patch.default_dest_dir {
-            if d.as_os_str().is_empty() {
-                return Err(CoreError::InvalidInput(
-                    "пустая папка скачивания по умолчанию".into(),
-                ));
-            }
             cur.default_dest_dir = Some(d.clone());
         }
         let json = serde_json::to_string(&*cur)?;
         self.store.set_setting(SETTINGS_KEY, &json)?;
         // Число одновременных загрузок меняется на лету (новые/возобновлённые задачи).
         self.engine.set_concurrency(cur.concurrency);
+        self.engine.set_max_active_tasks(cur.max_active_tasks);
         self.engine.set_speed_limit_kbps(cur.speed_limit_kbps);
         let snapshot = cur.clone();
         drop(cur);
@@ -638,6 +724,15 @@ impl AppService {
         r
     }
 
+    /// Удалить задачу вместе со скачанными файлами (только скачивание).
+    pub async fn remove_with_files(&self, id: &str) -> CoreResult<u64> {
+        self.ensure_exists(id)?;
+        let n = self.engine.remove_with_files(id).await?;
+        let _ = self.store.delete_public_links(id);
+        tracing::info!(task = %id, files = n, "задача удалена вместе с файлами");
+        Ok(n)
+    }
+
     /// Список задач (свежие снимки из движка поверх сохранённых в Store).
     pub fn list_tasks(&self) -> CoreResult<Vec<Task>> {
         let mut tasks = self.store.list_tasks()?;
@@ -647,6 +742,61 @@ impl AppService {
             }
         }
         Ok(tasks)
+    }
+
+    /// Очередь активных задач: лимит, активные и ожидающие id.
+    pub fn queue_status(&self) -> QueueStatus {
+        let s = self.engine.queue_snapshot();
+        QueueStatus {
+            limit: s.limit,
+            active: s.active,
+            waiting: s.waiting,
+        }
+    }
+
+    /// Перенести ожидающую задачу в начало очереди.
+    pub fn promote_task(&self, id: &str) -> CoreResult<()> {
+        self.ensure_exists(id)?;
+        let waiting = self.engine.queue_snapshot().waiting;
+        if !waiting.iter().any(|w| w == id) {
+            return Err(CoreError::InvalidInput("задача не в очереди".into()));
+        }
+        let _ = self.engine.queue_promote(id)?;
+        tracing::info!(task = %id, "задача поднята в начало очереди");
+        Ok(())
+    }
+
+    /// Запустить ожидающую задачу немедленно (при необходимости приостановив
+    /// активную — `preempt_task_id` или последнюю получившую слот).
+    pub fn start_now_task(
+        &self,
+        id: &str,
+        preempt_task_id: Option<&str>,
+    ) -> CoreResult<StartNowResponse> {
+        self.ensure_exists(id)?;
+        let preempted = self.engine.start_now(id, preempt_task_id)?;
+        tracing::info!(
+            task = %id,
+            preempted = ?preempted,
+            "задача запущена сейчас"
+        );
+        Ok(StartNowResponse {
+            preempted_task_id: preempted,
+        })
+    }
+
+    /// Поставить на паузу все активные и ожидающие задачи.
+    pub fn pause_all_tasks(&self) -> CoreResult<QueueActionResponse> {
+        let affected = self.engine.pause_all()?;
+        tracing::info!(affected, "пауза всех задач");
+        Ok(QueueActionResponse { affected })
+    }
+
+    /// Продолжить все задачи на паузе.
+    pub async fn resume_all_tasks(&self) -> CoreResult<QueueActionResponse> {
+        let affected = self.engine.resume_all().await?;
+        tracing::info!(affected, "продолжены все задачи");
+        Ok(QueueActionResponse { affected })
     }
 
     /// Переименовать задачу (пустое имя — вернуть название по умолчанию).
@@ -782,6 +932,35 @@ impl AppService {
         if let Ok(json) = serde_json::to_string(&*w) {
             let _ = self.store.set_setting(SETTINGS_KEY, &json);
         }
+    }
+
+    /// Определить способ подключения для аккаунта, который подключили до
+    /// появления `account_auth_method`: вход по коду оставляет в диспетчере
+    /// учётных данных метаданные с refresh-токеном, ручной токен — нет.
+    /// Заполняет и сохраняет настройку один раз; возвращает найденный способ.
+    fn backfill_auth_method(&self) -> Option<&'static str> {
+        if !self.api.has_token() {
+            return None;
+        }
+        let has_refresh = self
+            .token_meta
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .refresh_token
+            .is_some();
+        let mut w = self.settings.write().expect("settings lock");
+        if w.account_auth_method
+            .as_deref()
+            .is_some_and(|m| !m.trim().is_empty())
+        {
+            return None;
+        }
+        let method = if has_refresh { "code" } else { "token" };
+        w.account_auth_method = Some(method.to_string());
+        if let Ok(json) = serde_json::to_string(&*w) {
+            let _ = self.store.set_setting(SETTINGS_KEY, &json);
+        }
+        Some(method)
     }
 
     /// Подключить аккаунт по OAuth-токену: проверить запросом `GET /v1/disk`
@@ -1428,11 +1607,17 @@ mod tests {
             svc.settings().concurrency,
             yd_core::settings::DEFAULT_CONCURRENCY
         );
+        assert_eq!(
+            svc.settings().max_active_tasks,
+            yd_core::settings::DEFAULT_MAX_ACTIVE_TASKS
+        );
+        assert_eq!(svc.engine().max_active_tasks(), 2);
 
         let custom = dir.path().join("Мои загрузки");
         let resp = svc
             .update_settings(&SettingsPatch {
                 concurrency: Some(4),
+                max_active_tasks: Some(3),
                 default_dest_dir: Some(custom.clone()),
                 overwrite_uploads: Some(true),
                 theme: Some(yd_core::ThemePreference::Dark),
@@ -1440,15 +1625,29 @@ mod tests {
             })
             .unwrap();
         assert_eq!(resp.settings.concurrency, 4);
+        assert_eq!(resp.settings.max_active_tasks, 3);
         assert_eq!(resp.default_dest_dir, custom);
         assert!(resp.settings.overwrite_uploads);
+        assert!(resp.settings.show_drop_zone);
         assert_eq!(resp.settings.theme, yd_core::ThemePreference::Dark);
         assert_eq!(svc.engine().concurrency(), 4);
+        assert_eq!(svc.engine().max_active_tasks(), 3);
+
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                show_drop_zone: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!resp.settings.show_drop_zone);
 
         drop(svc);
         let svc2 = test_service(paths).unwrap();
         assert_eq!(svc2.settings().concurrency, 4);
+        assert_eq!(svc2.settings().max_active_tasks, 3);
+        assert_eq!(svc2.engine().max_active_tasks(), 3);
         assert!(svc2.settings().overwrite_uploads);
+        assert!(!svc2.settings().show_drop_zone);
         assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Dark);
         assert_eq!(svc2.settings().default_download_dir(), custom);
         assert_eq!(svc2.settings_response().default_dest_dir, custom);
@@ -1460,6 +1659,15 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, CoreError::InvalidInput(_)));
+        for bad in [0, 9] {
+            let err = svc2
+                .update_settings(&SettingsPatch {
+                    max_active_tasks: Some(bad),
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert!(matches!(err, CoreError::InvalidInput(_)));
+        }
     }
 
     #[test]
@@ -1738,6 +1946,8 @@ mod tests {
             auto_rescan_enabled: false,
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
+            active_ms: 0,
+            active_bytes: 0,
         };
         svc.store().upsert_task(&task).unwrap();
         let files: Vec<yd_core::FileEntry> = (0..5)
@@ -1775,6 +1985,50 @@ mod tests {
         assert_eq!(d.total, 5);
         // «Все» на задаче без пропущенных — без ошибок.
         svc.unskip_all_files("pg1").unwrap();
+    }
+
+    #[test]
+    fn existing_account_auth_method_is_inferred_from_token_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let paths = AppPaths::with_data_dir(&data);
+        let svc = AppService::with_options(paths.clone(), None, false).unwrap();
+        // Без токена способ не угадываем.
+        assert_eq!(svc.backfill_auth_method(), None);
+
+        // Вход по коду оставил метаданные с refresh-токеном → «code».
+        svc.api.set_token(Some("token-code".into()));
+        *svc.token_meta.write().unwrap() = TokenMeta {
+            refresh_token: Some("refresh-1".into()),
+            expires_at: Some(1_900_000_000),
+            refreshed_at: Some(1_800_000_000),
+        };
+        assert_eq!(svc.backfill_auth_method(), Some("code"));
+        assert_eq!(svc.settings().account_auth_method.as_deref(), Some("code"));
+        assert_eq!(svc.backfill_auth_method(), None);
+        drop(svc);
+
+        // Способ сохранился в базе и читается после перезапуска.
+        let svc = AppService::with_options(paths, None, false).unwrap();
+        assert_eq!(svc.settings().account_auth_method.as_deref(), Some("code"));
+        assert_eq!(
+            svc.settings_response()
+                .settings
+                .account_auth_method
+                .as_deref(),
+            Some("code")
+        );
+    }
+
+    #[test]
+    fn existing_manual_token_is_inferred_as_manual_method() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let svc = AppService::with_options(AppPaths::with_data_dir(&data), None, false).unwrap();
+        svc.api.set_token(Some("token-manual".into()));
+        *svc.token_meta.write().unwrap() = TokenMeta::default();
+        assert_eq!(svc.backfill_auth_method(), Some("token"));
+        assert_eq!(svc.settings().account_auth_method.as_deref(), Some("token"));
     }
 
     #[test]
@@ -1824,5 +2078,81 @@ mod tests {
             matches!(err, ApiError::Http(_)),
             "ожидали сетевую ошибку: {err}"
         );
+    }
+
+    #[test]
+    fn google_api_key_is_set_cleared_and_never_returned() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::with_options(paths, None, false).unwrap();
+        assert!(!svc.google_api_key_set());
+        assert!(!svc.settings_response().google_api_key_set);
+
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                google_api_key: Some("  AIzaTestKey123  ".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(resp.google_api_key_set);
+        assert!(svc.google_api_key_set());
+        let raw = serde_json::to_string(&resp).unwrap();
+        assert!(!raw.contains("AIzaTestKey123"), "ключ утёк в ответ API");
+
+        let err = svc
+            .update_settings(&SettingsPatch {
+                google_api_key: Some("bad key".into()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("пробелы"));
+        assert!(svc.google_api_key_set());
+
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                google_api_key: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!resp.google_api_key_set);
+        assert!(!svc.google_api_key_set());
+
+        // Ошибка в другом поле патча не должна оставлять ключ применённым.
+        let err = svc
+            .update_settings(&SettingsPatch {
+                google_api_key: Some("AIzaShouldNotStick".into()),
+                max_active_tasks: Some(0),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("max_active_tasks"));
+        assert!(
+            !svc.google_api_key_set(),
+            "ключ Google сохранился при ошибке валидации патча"
+        );
+    }
+
+    #[test]
+    fn invalid_settings_patch_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::with_options(paths, None, false).unwrap();
+        let before_concurrency = svc.settings().concurrency;
+        let before_max = svc.settings().max_active_tasks;
+        let err = svc
+            .update_settings(&SettingsPatch {
+                concurrency: Some(4),
+                max_active_tasks: Some(99),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("max_active_tasks"));
+        assert_eq!(
+            svc.settings().concurrency,
+            before_concurrency,
+            "частично применённый патч изменил настройки в памяти"
+        );
+        assert_eq!(svc.settings().max_active_tasks, before_max);
+        assert_eq!(svc.engine().concurrency(), before_concurrency);
     }
 }

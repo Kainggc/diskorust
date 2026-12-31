@@ -987,7 +987,12 @@ async fn auto_rescan_tick_runs_due_and_schedules_next() {
     assert!(after.auto_rescan_enabled);
     assert_eq!(after.auto_rescan_interval_minutes, 5);
     let next = after.auto_rescan_next_at.unwrap();
-    assert!(next >= yd_engine::engine::now_unix_secs() + 290);
+    let now_after = yd_engine::engine::now_unix_secs();
+    assert!(
+        next >= now_after + 270 && next <= now_after + 330,
+        "интервал 5 минут с джиттером ±10%: next-now={}",
+        next - now_after
+    );
 
     // Выключение сбрасывает расписание, но сохраняет интервал.
     let off = engine.set_auto_rescan(&id, false, None).unwrap();
@@ -1085,6 +1090,12 @@ async fn resume_from_part_uses_range_and_verifies() {
     assert_eq!(ranges.len(), 1);
     assert_eq!(ranges[0].1.as_deref(), Some("bytes=150000-"));
     assert_eq!(mock.served(), (full.len() - 150_000) as u64);
+    // Старые байты `.part` входят в прогресс, но не в среднюю скорость:
+    // по сети передано только то, что докачано.
+    let done = engine.snapshot_task(&id).unwrap().unwrap();
+    assert_eq!(done.done_bytes, full.len() as u64);
+    assert_eq!(done.active_bytes, (full.len() - 150_000) as u64);
+    assert!(done.active_bytes < done.done_bytes);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1103,6 +1114,7 @@ async fn pause_and_resume_continues_from_part() {
         .download_now(&mock.link("K"), dest.clone(), TaskOptions::default())
         .await
         .unwrap();
+    let wall_started = std::time::Instant::now();
 
     // Ждём, пока .part подрастёт
     let part = dest.join("share/slow.bin.part");
@@ -1134,6 +1146,13 @@ async fn pause_and_resume_continues_from_part() {
     let stored = engine.snapshot_task(&id).unwrap().unwrap();
     assert_eq!(stored.status, TaskStatus::Paused);
     assert_eq!(stored.done_files, 0);
+    let paused_active = stored.active_ms;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    let still_paused = engine.snapshot_task(&id).unwrap().unwrap();
+    assert_eq!(
+        still_paused.active_ms, paused_active,
+        "время на паузе не должно увеличивать active_ms"
+    );
 
     engine.handle(Command::Resume(id.clone())).await.unwrap();
     let st = wait_terminal(&engine, &id, Duration::from_secs(20)).await;
@@ -1147,6 +1166,26 @@ async fn pause_and_resume_continues_from_part() {
             .any(|(p, r)| p == "/slow.bin" && r.as_deref() == Some(&format!("bytes={paused_len}-"))),
         "ожидался Range-запрос с {paused_len} байт, получено: {ranges:?}"
     );
+
+    let done = engine.snapshot_task(&id).unwrap().unwrap();
+    assert!(
+        done.active_ms > paused_active,
+        "активное время должно вырасти после продолжения"
+    );
+    assert!(
+        done.active_ms < wall_started.elapsed().as_millis() as u64,
+        "пауза не должна входить в active_ms"
+    );
+    match done.average_speed_bps() {
+        Some(bps) => assert!(bps > 0.0, "средняя скорость должна быть положительной"),
+        None => assert!(
+            done.active_ms < yd_core::AVERAGE_SPEED_MIN_ACTIVE_MS
+                || done.active_bytes < yd_core::AVERAGE_SPEED_MIN_BYTES,
+            "средней нет только до порога показа ({} мс, {} байт)",
+            done.active_ms,
+            done.active_bytes
+        ),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1358,6 +1397,8 @@ async fn recover_on_startup_marks_active_paused_and_resumes_from_part() {
             auto_rescan_enabled: false,
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
+            active_ms: 0,
+            active_bytes: 0,
         };
         store.upsert_task(&task).unwrap();
         let entry = FileEntry {
@@ -1396,6 +1437,66 @@ async fn recover_on_startup_marks_active_paused_and_resumes_from_part() {
     // Докачка пошла с фактического размера .part (100 000), а не с сохранённых 90 000.
     let ranges = mock.ranges();
     assert_eq!(ranges[0].1.as_deref(), Some("bytes=100000-"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recover_on_startup_marks_queued_tasks_paused_and_resume_starts_them() {
+    use yd_core::{Task, TaskKind, TaskSource};
+    let data = gen_data(16_000, 12);
+    let mock = MockBuilder::new("share")
+        .file("/queued.bin", data.clone())
+        .start()
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, store) = make_engine(&mock, tmp.path(), 2);
+    let task_id = "queued-task".to_string();
+    let now = yd_engine::engine::now_ms();
+    store
+        .upsert_task(&Task {
+            id: task_id.clone(),
+            kind: TaskKind::Download,
+            status: TaskStatus::Queued,
+            source: TaskSource::PublicLink {
+                url: "https://disk.yandex.ru/d/K".into(),
+                public_key: "K".into(),
+            },
+            title: None,
+            dest_dir: dest.clone(),
+            total_files: 0,
+            done_files: 0,
+            total_bytes: 0,
+            done_bytes: 0,
+            skipped_files: 0,
+            skipped_bytes: 0,
+            error: None,
+            created_at: now,
+            updated_at: now,
+            options: TaskOptions::default(),
+            auto_rescan_enabled: false,
+            auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
+            auto_rescan_next_at: None,
+            active_ms: 0,
+            active_bytes: 0,
+        })
+        .unwrap();
+
+    // После перезапуска задача из очереди не должна оставаться в Queued навсегда.
+    assert_eq!(engine.recover_on_startup().unwrap(), 1);
+    assert_eq!(
+        store.get_task(&task_id).unwrap().unwrap().status,
+        TaskStatus::Paused
+    );
+    // «Продолжить» после восстановления реально запускает её.
+    engine
+        .handle(Command::Resume(task_id.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &task_id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    assert_eq!(std::fs::read(dest.join("share/queued.bin")).unwrap(), data);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1489,6 +1590,85 @@ async fn remove_task_deletes_records_and_stops_download() {
         "удалённая задача вернулась в базу"
     );
     assert!(engine.status_of(&id).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remove_with_files_deletes_download_files_and_rejects_upload() {
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", gen_data(300_000, 1))
+        .file("/sub/b.bin", gen_data(200_000, 2))
+        .start()
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, store) = make_engine(&mock, tmp.path(), 4);
+    let id = engine
+        .download_now(&mock.link("KEY1"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    let a = dest.join("share/a.bin");
+    let b = dest.join("share/sub/b.bin");
+    assert!(a.exists() && b.exists());
+    // Файл пользователя в той же папке задачи не должен пострадать.
+    std::fs::write(dest.join("share/keep.txt"), b"keep").unwrap();
+
+    let deleted = engine.remove_with_files(&id).await.unwrap();
+    assert_eq!(deleted, 2);
+    assert!(!a.exists(), "готовый файл задачи не удалён");
+    assert!(!b.exists(), "файл из подпапки задачи не удалён");
+    assert!(
+        !dest.join("share/sub").exists(),
+        "пустая подпапка задачи осталась"
+    );
+    assert!(dest.join("share/keep.txt").exists(), "чужой файл удалён");
+    assert!(store.get_task(&id).unwrap().is_none());
+    assert!(store.list_files(&id).unwrap().is_empty());
+
+    // Тест: файлы со статусом Skipped не удаляются, даже если по их пути
+    // лежит файл пользователя.
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, store) = make_engine(&mock, tmp.path(), 4);
+    let id = engine
+        .download_now(&mock.link("KEY1"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    let b = dest.join("share/sub/b.bin");
+    let mut files = store.list_files(&id).unwrap();
+    for f in &mut files {
+        if f.local_rel.ends_with("b.bin") {
+            f.status = FileStatus::Skipped;
+        }
+    }
+    store.upsert_files(&files).unwrap();
+    std::fs::write(&b, b"user-file").unwrap();
+    let deleted = engine.remove_with_files(&id).await.unwrap();
+    assert_eq!(deleted, 1);
+    assert!(!dest.join("share/a.bin").exists());
+    assert_eq!(
+        std::fs::read(&b).unwrap(),
+        b"user-file",
+        "файл по пути Skipped не должен удаляться"
+    );
+
+    // Выгрузка: удалять исходные локальные файлы нельзя.
+    let src = tmp.path().join("upload-source.txt");
+    std::fs::write(&src, b"source").unwrap();
+    let up = engine
+        .create_upload_task(vec![src.clone()], "/", TaskOptions::default())
+        .unwrap();
+    let err = engine.remove_with_files(&up).await.unwrap_err();
+    assert!(err.to_string().contains("только задачу скачивания"));
+    assert!(src.exists(), "исходный файл выгрузки удалён");
+    assert!(store.get_task(&up).unwrap().is_some());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1720,6 +1900,28 @@ async fn task_queue_limits_active_tasks() {
         store.list_files(&ids[2]).unwrap().is_empty(),
         "задача из очереди успела начать обход до освобождения слота"
     );
+    // Название из корня ссылки появляется ещё в очереди, без ожидания слота.
+    let t0 = std::time::Instant::now();
+    loop {
+        let title = engine.snapshot_task(&ids[2]).unwrap().and_then(|t| t.title);
+        if title.as_deref() == Some("share") {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(5) {
+            panic!("задача в очереди не получила название корня: {title:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
+
+    // У ожидающей задачи нет активного времени и средней скорости.
+    let queued = engine.snapshot_task(&ids[2]).unwrap().unwrap();
+    assert_eq!(queued.active_ms, 0, "ожидание в очереди не активное время");
+    assert_eq!(queued.active_bytes, 0, "в очереди ничего не передаётся");
+    assert!(
+        queued.average_speed_bps().is_none(),
+        "у только что добавленной задачи в очереди не должно быть средней скорости"
+    );
 
     for id in &ids {
         assert_eq!(
@@ -1728,6 +1930,285 @@ async fn task_queue_limits_active_tasks() {
             "задача {id} не завершилась"
         );
         assert_eq!(engine.snapshot_files(id).unwrap().len(), 4);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queue_reports_positions_and_promotes_waiting_task() {
+    let mut b = MockBuilder::new("share");
+    for i in 0..4 {
+        b = b.file(&format!("/q{i}.bin"), gen_data(16_000, 30 + i));
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(150);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        let dest = tmp.path().join(format!("out{n}"));
+        ids.push(
+            engine
+                .download_now(&mock.link("K"), dest, opts.clone())
+                .await
+                .unwrap(),
+        );
+    }
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &engine,
+        &ids[1],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    let t0 = std::time::Instant::now();
+    while engine.queue_snapshot().waiting.len() < 2 {
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "задачи из очереди не зарегистрировались: {:?}",
+            engine.queue_snapshot()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let snap = engine.queue_snapshot();
+    assert_eq!(snap.limit, 2);
+    assert_eq!(snap.active.len(), 2);
+    assert_eq!(snap.waiting, vec![ids[2].clone(), ids[3].clone()]);
+    assert_eq!(engine.queue_position(&ids[2]), Some(1));
+    assert_eq!(engine.queue_position(&ids[3]), Some(2));
+    assert_eq!(engine.queue_position(&ids[0]), None);
+
+    // Четвёртую задачу переносим в начало очереди — она стартует первой.
+    assert!(engine.queue_promote(&ids[3]).unwrap());
+    assert_eq!(
+        engine.queue_snapshot().waiting,
+        vec![ids[3].clone(), ids[2].clone()]
+    );
+    assert_eq!(engine.queue_position(&ids[3]), Some(1));
+    assert_eq!(engine.queue_position(&ids[2]), Some(2));
+
+    // Освобождаем один слот (пауза первой задачи): первой должна стартовать
+    // перенесённая в начало ids[3], а ids[2] остаётся ждать.
+    engine.handle(Command::Pause(ids[0].clone())).await.unwrap();
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Paused,
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &engine,
+        &ids[3],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
+    for id in [&ids[1], &ids[2], &ids[3]] {
+        assert_eq!(
+            wait_terminal(&engine, id, Duration::from_secs(30)).await,
+            TaskStatus::Completed
+        );
+    }
+    for id in &ids {
+        assert_eq!(engine.queue_position(id), None);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queue_limit_setting_starts_waiting_tasks() {
+    let mut b = MockBuilder::new("share");
+    for i in 0..4 {
+        b = b.file(&format!("/q{i}.bin"), gen_data(16_000, 40 + i));
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(150);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        let dest = tmp.path().join(format!("out{n}"));
+        ids.push(
+            engine
+                .download_now(&mock.link("K"), dest, opts.clone())
+                .await
+                .unwrap(),
+        );
+    }
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &engine,
+        &ids[1],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
+    assert_eq!(engine.max_active_tasks(), 2);
+
+    // Повышаем лимит на лету: третья задача занимает освободившийся слот.
+    engine.set_max_active_tasks(3);
+    assert_eq!(engine.max_active_tasks(), 3);
+    wait_status(
+        &engine,
+        &ids[2],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    for id in &ids {
+        assert_eq!(
+            wait_terminal(&engine, id, Duration::from_secs(30)).await,
+            TaskStatus::Completed
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn start_now_preempts_active_task_and_runs_selected() {
+    let mut b = MockBuilder::new("share");
+    for i in 0..4 {
+        b = b.file(&format!("/q{i}.bin"), gen_data(16_000, 50 + i));
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(150);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        let dest = tmp.path().join(format!("out{n}"));
+        ids.push(
+            engine
+                .download_now(&mock.link("K"), dest, opts.clone())
+                .await
+                .unwrap(),
+        );
+    }
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &engine,
+        &ids[1],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    let t0 = std::time::Instant::now();
+    while engine.queue_snapshot().waiting.len() < 2 {
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Явно просим приостановить первую активную задачу.
+    let preempted = engine.start_now(&ids[3], Some(&ids[0])).unwrap();
+    assert_eq!(preempted.as_deref(), Some(ids[0].as_str()));
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Paused,
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &engine,
+        &ids[3],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
+    for id in [&ids[1], &ids[2], &ids[3]] {
+        assert_eq!(
+            wait_terminal(&engine, id, Duration::from_secs(30)).await,
+            TaskStatus::Completed
+        );
+    }
+    // Неактивную задачу запустить «сейчас» нельзя.
+    assert!(engine.start_now(&ids[0], None).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pause_all_and_resume_all_requeue_tasks() {
+    let mut b = MockBuilder::new("share");
+    for i in 0..4 {
+        b = b.file(&format!("/q{i}.bin"), gen_data(16_000, 60 + i));
+    }
+    let mock = b.start().await;
+    mock.set_delay_ms(100);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _store) = make_engine(&mock, tmp.path(), 4);
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        let dest = tmp.path().join(format!("out{n}"));
+        ids.push(
+            engine
+                .download_now(&mock.link("K"), dest, opts.clone())
+                .await
+                .unwrap(),
+        );
+    }
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    wait_status(
+        &engine,
+        &ids[1],
+        TaskStatus::Running,
+        Duration::from_secs(10),
+    )
+    .await;
+    assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
+
+    assert_eq!(engine.pause_all().unwrap(), 3);
+    for id in &ids {
+        wait_status(&engine, id, TaskStatus::Paused, Duration::from_secs(10)).await;
+    }
+    let snap = engine.queue_snapshot();
+    assert!(snap.active.is_empty() && snap.waiting.is_empty());
+
+    assert_eq!(engine.resume_all().await.unwrap(), 3);
+    for id in &ids {
+        assert_eq!(
+            wait_terminal(&engine, id, Duration::from_secs(30)).await,
+            TaskStatus::Completed
+        );
     }
 }
 

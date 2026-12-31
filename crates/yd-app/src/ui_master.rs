@@ -5,6 +5,62 @@ use crate::prelude::*;
 use crate::theme::*;
 use crate::util::*;
 
+/// Круглая кнопка управления всеми задачами — в стиле кнопок карточек.
+fn queue_round_button(
+    id: &'static str,
+    aria: &'static str,
+    tip: &'static str,
+    icon_svg: &'static [u8],
+    pal: &Pal,
+    dark: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let (btn_bg, btn_border, icon_fg, hover_bg, hover_border) = if dark {
+        (
+            pal.accent,
+            pal.accent,
+            pal.accent_fg,
+            pal.accent.opacity(0.85),
+            pal.accent,
+        )
+    } else {
+        (
+            pal.button_bg,
+            pal.field_border,
+            pal.text,
+            pal.button_hover,
+            pal.accent_text,
+        )
+    };
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(aria)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+        })
+        .cursor_pointer()
+        .flex_none()
+        .w(px(30.))
+        .h(px(30.))
+        .rounded_full()
+        .border_1()
+        .border_color(btn_border)
+        .bg(btn_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+        .child(
+            Icon::default()
+                .data(icon_svg)
+                .with_size(px(15.))
+                .text_color(icon_fg),
+        )
+        .on_click(on_click)
+        .into_any_element()
+}
+
 impl Root {
     pub(crate) fn render_master(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = active_theme();
@@ -15,6 +71,8 @@ impl Root {
             .flex()
             .flex_col()
             .gap_1()
+            .flex_initial()
+            .min_h_0()
             .overflow_y_scroll();
         if self.tasks.is_empty() {
             list = list.child(
@@ -81,6 +139,14 @@ impl Root {
             // Строка 1: текст статуса — только там, где он не читается по кнопке
             // (у «качается» и «паузы» состояние показывает иконка ⏸/▶).
             let show_status = !matches!(status, TaskStatus::Running | TaskStatus::Paused);
+            let status_label = if status == TaskStatus::Queued {
+                match self.queue.waiting.iter().position(|id| id == &t.id) {
+                    Some(pos) => format!("в очереди · {}-й", pos + 1),
+                    None => "в очереди".to_string(),
+                }
+            } else {
+                task_status_text(status, t.kind == yd_core::TaskKind::Upload).to_string()
+            };
             let mut line = div().flex().flex_row().items_center().gap_2().child(badge);
             if show_status {
                 line = line.child(
@@ -89,10 +155,7 @@ impl Root {
                         .font_weight(FontWeight::SEMIBOLD)
                         .whitespace_nowrap()
                         .text_color(sc)
-                        .child(task_status_text(
-                            status,
-                            t.kind == yd_core::TaskKind::Upload,
-                        )),
+                        .child(status_label),
                 );
             }
             line = line.child(
@@ -303,10 +366,41 @@ impl Root {
                 let m_dir = t.dest_dir.clone();
                 let m_flags = self.task_flags.get(&t.id).copied().unwrap_or_default();
                 let m_status = status;
+                let m_waiting_pos = self.queue.waiting.iter().position(|id| id == &t.id);
                 row.context_menu(move |mut menu, _, _| {
                     let e = menu_ent.clone();
                     let id = m_id.clone();
                     let name = m_title.clone();
+                    if m_status == TaskStatus::Queued {
+                        if matches!(m_waiting_pos, Some(p) if p > 0) {
+                            let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
+                            menu = menu.item(PopupMenuItem::new("В начало очереди").on_click(
+                                move |_, _w, cx: &mut App| {
+                                    let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
+                                    e1.update(cx, |this, cx| {
+                                        this.act(
+                                            format!("В начало очереди: {name1}"),
+                                            move |svc| async move {
+                                                svc.promote_task(&id1)
+                                                    .map_err(|err| err.to_string())
+                                            },
+                                        );
+                                        cx.notify();
+                                    });
+                                },
+                            ));
+                        }
+                        let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
+                        menu = menu.item(PopupMenuItem::new("Запустить сейчас").on_click(
+                            move |_, _w, cx: &mut App| {
+                                let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
+                                e1.update(cx, |this, cx| {
+                                    this.confirm_start_now = Some((id1, name1));
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
                     if m_status.is_active() {
                         let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
                         menu = menu.item(PopupMenuItem::new("Пауза").on_click(
@@ -447,17 +541,40 @@ impl Root {
                         move |_, _w, cx: &mut App| {
                             let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
                             e1.update(cx, |this, cx| {
-                                this.confirm_delete = Some((id1, name1));
+                                this.confirm_delete = Some((id1, name1, false));
                                 cx.notify();
                             });
                         },
                     ));
+                    if !m_upload {
+                        let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
+                        menu = menu.item(PopupMenuItem::new("Удалить вместе с файлами").on_click(
+                            move |_, _w, cx: &mut App| {
+                                let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
+                                e1.update(cx, |this, cx| {
+                                    this.confirm_delete = Some((id1, name1, true));
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
                     menu
                 })
             };
             list = list.child(row);
         }
-        div()
+        let drop_big = self.tasks.len() <= 2;
+        let show_drop = self.show_drop_zone;
+        let tasks_wrap = {
+            let wrap = div().flex().flex_col().min_h_0().px_2().pb_2();
+            let wrap = if show_drop {
+                wrap.flex_initial()
+            } else {
+                wrap.flex_1()
+            };
+            wrap.child(list)
+        };
+        let mut panel = div()
             .w_full()
             .h_full()
             .min_w_0()
@@ -470,21 +587,58 @@ impl Root {
                     .px_4()
                     .pt_3()
                     .pb_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.muted)
-                    .child(format!("ЗАДАЧИ · {}", self.tasks.len())),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.muted)
+                                    .child(format!("ЗАДАЧИ · {}", self.tasks.len())),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                if !self.queue.active.is_empty() || !self.queue.waiting.is_empty() {
+                                    div()
+                                        .text_xs()
+                                        .text_color(pal.muted)
+                                        .child(format!(
+                                            "в работе {} · в очереди {}",
+                                            self.queue.active.len(),
+                                            self.queue.waiting.len()
+                                        ))
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                },
+                            ),
+                    )
+                    .child(self.render_queue_all_controls(cx)),
             )
-            .child(div().flex_1().min_h_0().px_2().pb_2().child(list))
-            .child(
-                // Сюда перетаскивают файлы/папки из проводника (или клик — выбрать вручную).
+            .child(tasks_wrap);
+        if show_drop {
+            // Сюда перетаскивают файлы/папки из проводника (или клик — выбрать вручную).
+            // Гибкая зона: растёт на свободную высоту (задача 0–2 — с крупным значком),
+            // при большом списке сжимается до 116 px и не пропадает.
+            panel = panel.child(
                 div()
                     .id("drop-hint")
                     .cursor_pointer()
                     .mx_2()
                     .mb_2()
                     .px_3()
-                    .h(px(116.))
+                    .flex_grow(1.0)
+                    .flex_shrink_0()
+                    .flex_basis(px(116.0))
+                    .min_h(px(116.0))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -502,13 +656,65 @@ impl Root {
                         cx.listener(|this, _: &ClickEvent, _w, cx| this.open_upload(None, cx)),
                     )
                     .child(
+                        Icon::default()
+                            .data(ICON_UPLOAD_TRAY_SVG)
+                            .with_size(px(if drop_big { 44. } else { 34. }))
+                            .text_color(pal.muted),
+                    )
+                    .child(
                         div()
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text)
                             .child("Перетащите файлы или папки сюда"),
                     )
-                    .child("выгрузка на Диск · или нажмите, чтобы выбрать"),
-            )
-            .into_any_element()
+                    .child("Выгрузка (Только на Яндекс.Диск)")
+                    .child("или нажмите, чтобы выбрать"),
+            );
+        }
+        panel.into_any_element()
+    }
+
+    /// Круглые кнопки «пауза / продолжить» для всех задач — в том же стиле,
+    /// что и у карточек, с подписью «для всех задач» рядом.
+    fn render_queue_all_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let has_running = !self.queue.active.is_empty() || !self.queue.waiting.is_empty();
+        let has_paused = self.tasks.iter().any(|t| t.status == TaskStatus::Paused);
+        if !has_running && !has_paused {
+            return div().into_any_element();
+        }
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
+        let mut row = div().flex().flex_row().items_center().gap_2().flex_wrap();
+        if has_running {
+            row = row.child(queue_round_button(
+                "queue-pause-all",
+                "Пауза для всех задач",
+                "Пауза всех: остановить активные и ожидающие задачи (недокачанные файлы сохранятся)",
+                ICON_PAUSE_SVG,
+                &pal,
+                dark,
+                cx.listener(|this, _: &ClickEvent, _w, cx| this.pause_all_tasks(cx)),
+            ));
+        }
+        if has_paused {
+            row = row.child(queue_round_button(
+                "queue-resume-all",
+                "Продолжить для всех задач",
+                "Продолжить все: запустить все задачи, стоящие на паузе",
+                ICON_PLAY_SVG,
+                &pal,
+                dark,
+                cx.listener(|this, _: &ClickEvent, _w, cx| this.resume_all_tasks(cx)),
+            ));
+        }
+        row = row.child(
+            div()
+                .text_xs()
+                .text_color(pal.muted)
+                .child("для всех задач"),
+        );
+        row.into_any_element()
     }
 }

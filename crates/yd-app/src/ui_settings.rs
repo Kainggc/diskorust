@@ -7,6 +7,11 @@ use crate::prelude::*;
 use crate::theme::*;
 use crate::util::*;
 
+/// Основной репозиторий проекта.
+const GITHUB_PROJECT_URL: &str = "https://github.com/redgitor/diskorust";
+/// Форк с портом на macOS.
+const GITHUB_MACOS_FORK_URL: &str = "https://github.com/Kainggc/diskorust";
+
 impl Root {
     /// Начать вход по коду (device flow) из «Настроек».
     pub(crate) fn on_device_start(
@@ -93,6 +98,65 @@ impl Root {
                 Ok(_) if id.is_empty() => "Данные OAuth-приложения очищены.".to_string(),
                 Ok(_) => "Данные OAuth-приложения сохранены.".to_string(),
                 Err(e) => format!("Ошибка: не удалось сохранить данные приложения: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    /// Сохранить API-ключ Google Диска (в диспетчер учётных данных Windows).
+    pub(crate) fn on_save_google_key(
+        &mut self,
+        _ev: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = self.google_key_input.read(cx).value().trim().to_string();
+        if key.is_empty() {
+            self.push_log("Вставьте API-ключ Google Диска.");
+            cx.notify();
+            return;
+        }
+        if key.chars().any(char::is_whitespace) {
+            self.push_log("Ошибка: API-ключ Google не должен содержать пробелы.");
+            cx.notify();
+            return;
+        }
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                google_api_key: Some(key),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => "Google API-ключ сохранён.".to_string(),
+                Err(e) => format!("Ошибка: не удалось сохранить API-ключ Google: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        self.google_key_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Удалить сохранённый API-ключ Google Диска.
+    pub(crate) fn on_clear_google_key(
+        &mut self,
+        _ev: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                google_api_key: Some(String::new()),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => "Google API-ключ удалён.".to_string(),
+                Err(e) => format!("Ошибка: не удалось удалить API-ключ Google: {e}"),
             };
             pending.lock().unwrap().push(m);
         });
@@ -342,6 +406,32 @@ impl Root {
                         "включён"
                     } else {
                         "выключен"
+                    }
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
+    /// Показывать/скрывать зону drag-n-drop в левой панели.
+    pub(crate) fn on_toggle_show_drop_zone(&mut self, checked: bool, cx: &mut Context<Self>) {
+        self.show_drop_zone = checked;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                show_drop_zone: Some(checked),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => format!(
+                    "Зона drag-n-drop {}.",
+                    if checked {
+                        "включена"
+                    } else {
+                        "выключена"
                     }
                 ),
                 Err(e) => format!("Ошибка: {e}"),
@@ -695,6 +785,42 @@ impl Root {
         cx.notify();
     }
 
+    /// Применить максимум одновременно активных задач (1–8).
+    pub(crate) fn apply_max_active_tasks(&mut self, cx: &mut Context<Self>) {
+        let raw = self.max_tasks_input.read(cx).value().trim().to_string();
+        let n = match raw.parse::<usize>() {
+            Ok(n) => n,
+            Err(_) => {
+                self.push_log("Одновременно активных задач: впишите целое число от 1 до 8.");
+                cx.notify();
+                return;
+            }
+        };
+        if !(1..=yd_core::settings::MAX_ACTIVE_TASKS_LIMIT).contains(&n) {
+            self.push_log("Одновременно активных задач: допустимо от 1 до 8.");
+            cx.notify();
+            return;
+        }
+        self.max_tasks_setting = n;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                max_active_tasks: Some(n),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(r) => format!(
+                    "Одновременно активных задач: {} (действует сразу).",
+                    r.settings.max_active_tasks
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn on_save_default_dir(
         &mut self,
         _: &ClickEvent,
@@ -953,11 +1079,67 @@ impl Root {
                                             .text_xs()
                                             .text_color(pal.text)
                                             .whitespace_normal()
-                                            .child("Один поток — отдельное соединение на файл. 16 (по умолчанию) — общий лимит одновременных передач файлов по всем задачам: оптимально для быстрого интернета и SSD/NVMe, после ~16 прироста почти нет — упираешься в сервер и лимиты соединений. 4–8 — если качаете на HDD (16 параллельных записей замедляют диск) или ловите таймауты/ответы 429. Больше 16 смысла нет. Одновременно работают не больше 2 задач (скачивание/выгрузка), остальные ждут в очереди; две задачи в одну папку не мешают друг другу. Изменение действует сразу на все задачи: новые передачи берут новый лимит, идущие не прерываются.")
+                                            .child("Один поток — отдельное соединение на файл. 16 (по умолчанию) — общий лимит одновременных передач файлов по всем задачам: оптимально для быстрого интернета и SSD/NVMe, после ~16 прироста почти нет — упираешься в сервер и лимиты соединений. 4–8 — если качаете на HDD (16 параллельных записей замедляют диск) или ловите таймауты/ответы 429. Больше 16 смысла нет. Одновременно работают не больше настроенного числа активных задач (по умолчанию 2), остальные ждут в очереди; две задачи в одну папку не мешают друг другу. Изменение действует сразу на все задачи: новые передачи берут новый лимит, идущие не прерываются.")
                                             .into_any_element()
                                     } else {
                                         div().into_any_element()
                                     }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Одновременно активных задач"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("max-tasks-wrap")
+                                            .w(px(96.))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|_, _: &MouseDownEvent, _w, cx| {
+                                                    cx.stop_propagation()
+                                                }),
+                                            )
+                                            .child(Input::new(&self.max_tasks_input)),
+                                    )
+                                    .child(
+                                        Button::new("settings-save-max-active")
+                                            .label("Сохранить")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.apply_max_active_tasks(cx)
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(format!(
+                                                "сейчас: {} (допустимо 1–8)",
+                                                self.max_tasks_setting
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Остальные задачи ждут в очереди. 1 — для HDD/слабого интернета, 2 — по умолчанию, 3–4 — для быстрого SSD."),
                             ),
                     )
                     .child(
@@ -1197,173 +1379,6 @@ impl Root {
                                     .child("Галочка в окне «Выгрузить на Диск» будет отмечена сразу. В самом окне её можно снять или поставить для отдельной выгрузки — это разовое значение, оно не меняет настройку."),
                             ),
                     )
-                    .child({
-                        let complete_label = match &self.notify_sound_file_complete_setting {
-                            Some(p) if self.privacy_mode => PRIVACY_PATH.to_string(),
-                            Some(p) => p.display().to_string(),
-                            None => "Системный звук".to_string(),
-                        };
-                        let error_label = match &self.notify_sound_file_error_setting {
-                            Some(p) if self.privacy_mode => PRIVACY_PATH.to_string(),
-                            Some(p) => p.display().to_string(),
-                            None => "Системный звук".to_string(),
-                        };
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .child("Уведомления"),
-                            )
-                            .child(
-                                Checkbox::new("settings-notify-sound-complete")
-                                    .checked(self.notify_sound_complete_setting)
-                                    .label("Звук при завершении задачи")
-                                    .on_click(cx.listener(
-                                        |this, checked: &bool, _w, cx| {
-                                            this.on_toggle_notify_sound_complete(*checked, cx)
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .child("Звук для завершения"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(pal.text)
-                                            .child(complete_label),
-                                    )
-                                    .child(
-                                        Button::new("settings-notify-complete-pick")
-                                            .label(if cfg!(target_os = "macos") {
-                                                "Выбрать звук…"
-                                            } else {
-                                                "Выбрать WAV…"
-                                            })
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.pick_sound_file(false);
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        Button::new("settings-notify-complete-preview")
-                                            .label("Проверить")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.on_preview_notify_sound(false, cx)
-                                                },
-                                            )),
-                                    )
-                                    .child(if self.notify_sound_file_complete_setting.is_some() {
-                                        Button::new("settings-notify-complete-default")
-                                            .label("Системный")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.on_clear_notify_sound_file(false, cx)
-                                                },
-                                            ))
-                                            .into_any_element()
-                                    } else {
-                                        div().into_any_element()
-                                    }),
-                            )
-                            .child(
-                                Checkbox::new("settings-notify-sound-error")
-                                    .checked(self.notify_sound_error_setting)
-                                    .label("Звук при ошибке задачи")
-                                    .on_click(cx.listener(
-                                        |this, checked: &bool, _w, cx| {
-                                            this.on_toggle_notify_sound_error(*checked, cx)
-                                        },
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .child("Звук для ошибки"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(pal.text)
-                                            .child(error_label),
-                                    )
-                                    .child(
-                                        Button::new("settings-notify-error-pick")
-                                            .label(if cfg!(target_os = "macos") {
-                                                "Выбрать звук…"
-                                            } else {
-                                                "Выбрать WAV…"
-                                            })
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.pick_sound_file(true);
-                                                    cx.notify();
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        Button::new("settings-notify-error-preview")
-                                            .label("Проверить")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.on_preview_notify_sound(true, cx)
-                                                },
-                                            )),
-                                    )
-                                    .child(if self.notify_sound_file_error_setting.is_some() {
-                                        Button::new("settings-notify-error-default")
-                                            .label("Системный")
-                                            .on_click(cx.listener(
-                                                |this, _: &ClickEvent, _w, cx| {
-                                                    this.on_clear_notify_sound_file(true, cx)
-                                                },
-                                            ))
-                                            .into_any_element()
-                                    } else {
-                                        div().into_any_element()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(pal.muted)
-                                    .whitespace_normal()
-                                    .child(if cfg!(target_os = "macos") {
-                                        "У каждого события свой звук: «Системный» — стандартный сигнал macOS (Glass/Basso), либо свой аудиофайл (например, из /System/Library/Sounds). Один звук на пачку событий; пауза, отмена и удаление без звука."
-                                    } else {
-                                        "У каждого события свой звук: «Системный» — стандартный сигнал Windows (разный для успеха и ошибки), либо свой WAV (например, из C:\\Windows\\Media). Один звук на пачку событий; пауза, отмена и удаление без звука."
-                                    }),
-                            )
-                    })
             )
             .into_any_element()
     }
@@ -1775,7 +1790,7 @@ impl Root {
                 }))
             })
             .child({
-                let b = Button::new("settings-tab-appearance").label("Оформление");
+                let b = Button::new("settings-tab-appearance").label("Интерфейс");
                 let b = if active == SettingsTab::Appearance {
                     b.primary()
                 } else {
@@ -1787,7 +1802,7 @@ impl Root {
                 }))
             })
             .child({
-                let b = Button::new("settings-tab-account").label("Аккаунт");
+                let b = Button::new("settings-tab-account").label("Подключение");
                 let b = if active == SettingsTab::Account {
                     b.primary()
                 } else {
@@ -1971,13 +1986,43 @@ impl Root {
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .whitespace_normal()
-                                    .child("Портативный клиент для скачивания и выгрузки файлов Яндекс.Диска и Облака Mail.ru."),
+                                    .child("Портативный клиент для скачивания и выгрузки файлов Яндекс.Диска, Облака Mail.ru и публичных ссылок Google Диска."),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .child("Автор: Redgitor Petrov · лицензия GPL-3.0"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Исходный код"),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-github-project")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(pal.accent_text)
+                                    .hover(|s| s.text_color(pal.text))
+                                    .child(format!("GitHub проекта: {GITHUB_PROJECT_URL}"))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.open_url(GITHUB_PROJECT_URL.to_string(), cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-github-macos-fork")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(pal.accent_text)
+                                    .hover(|s| s.text_color(pal.text))
+                                    .child(format!("macOS-форк: {GITHUB_MACOS_FORK_URL}"))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.open_url(GITHUB_MACOS_FORK_URL.to_string(), cx);
+                                    })),
                             ),
                     )
                     .child(
@@ -2056,7 +2101,8 @@ impl Root {
             .into_any_element()
     }
 
-    /// Вкладка «Оформление»: тема и единицы измерения.
+    /// Вкладка «Интерфейс»: тема, единицы измерения, звуки уведомлений
+    /// и режим конфиденциальности.
     pub(crate) fn render_settings_appearance(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = active_theme();
         let dark = theme.is_dark();
@@ -2331,6 +2377,202 @@ impl Root {
                                 div()
                                     .text_xs()
                                     .text_color(pal.muted)
+                                    .child("Левая панель"),
+                            )
+                            .child(
+                                Checkbox::new("settings-show-drop-zone")
+                                    .checked(self.show_drop_zone)
+                                    .label("Показывать зону drag-n-drop")
+                                    .on_click(cx.listener(
+                                        |this, checked: &bool, _w, cx| {
+                                            this.on_toggle_show_drop_zone(*checked, cx)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Зона «Перетащите файлы или папки сюда» внизу левой панели для выгрузки на Яндекс.Диск. Если выгрузка не нужна, её можно скрыть — перетаскивание файлов в окно тоже отключится."),
+                            ),
+                    )
+                    .child({
+                        let complete_label = match &self.notify_sound_file_complete_setting {
+                            Some(p) if self.privacy_mode => PRIVACY_PATH.to_string(),
+                            Some(p) => p.display().to_string(),
+                            None => "Системный звук".to_string(),
+                        };
+                        let error_label = match &self.notify_sound_file_error_setting {
+                            Some(p) if self.privacy_mode => PRIVACY_PATH.to_string(),
+                            Some(p) => p.display().to_string(),
+                            None => "Системный звук".to_string(),
+                        };
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Уведомления"),
+                            )
+                            .child(
+                                Checkbox::new("settings-notify-sound-complete")
+                                    .checked(self.notify_sound_complete_setting)
+                                    .label("Звук при завершении задачи")
+                                    .on_click(cx.listener(
+                                        |this, checked: &bool, _w, cx| {
+                                            this.on_toggle_notify_sound_complete(*checked, cx)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Звук для завершения"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(pal.text)
+                                            .child(complete_label),
+                                    )
+                                    .child(
+                                        Button::new("settings-notify-complete-pick")
+                                            .label(if cfg!(target_os = "macos") {
+                                                "Выбрать звук…"
+                                            } else {
+                                                "Выбрать WAV…"
+                                            })
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.pick_sound_file(false);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        Button::new("settings-notify-complete-preview")
+                                            .label("Проверить")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.on_preview_notify_sound(false, cx)
+                                                },
+                                            )),
+                                    )
+                                    .child(if self.notify_sound_file_complete_setting.is_some() {
+                                        Button::new("settings-notify-complete-default")
+                                            .label("Системный")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.on_clear_notify_sound_file(false, cx)
+                                                },
+                                            ))
+                                            .into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }),
+                            )
+                            .child(
+                                Checkbox::new("settings-notify-sound-error")
+                                    .checked(self.notify_sound_error_setting)
+                                    .label("Звук при ошибке задачи")
+                                    .on_click(cx.listener(
+                                        |this, checked: &bool, _w, cx| {
+                                            this.on_toggle_notify_sound_error(*checked, cx)
+                                        },
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Звук для ошибки"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(pal.text)
+                                            .child(error_label),
+                                    )
+                                    .child(
+                                        Button::new("settings-notify-error-pick")
+                                            .label(if cfg!(target_os = "macos") {
+                                                "Выбрать звук…"
+                                            } else {
+                                                "Выбрать WAV…"
+                                            })
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.pick_sound_file(true);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        Button::new("settings-notify-error-preview")
+                                            .label("Проверить")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.on_preview_notify_sound(true, cx)
+                                                },
+                                            )),
+                                    )
+                                    .child(if self.notify_sound_file_error_setting.is_some() {
+                                        Button::new("settings-notify-error-default")
+                                            .label("Системный")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.on_clear_notify_sound_file(true, cx)
+                                                },
+                                            ))
+                                            .into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child(if cfg!(target_os = "macos") {
+                                        "У каждого события свой звук: «Системный» — стандартный сигнал macOS (Glass/Basso), либо свой аудиофайл (например, из /System/Library/Sounds). Один звук на пачку событий; пауза, отмена и удаление без звука."
+                                    } else {
+                                        "У каждого события свой звук: «Системный» — стандартный сигнал Windows (разный для успеха и ошибки), либо свой WAV (например, из C:\\Windows\\Media). Один звук на пачку событий; пауза, отмена и удаление без звука."
+                                    }),
+                            )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
                                     .child("Для скриншотов"),
                             )
                             .child(
@@ -2355,12 +2597,131 @@ impl Root {
             .into_any_element()
     }
 
-    /// Вкладка «Аккаунт»: вход по коду, токен вручную, отключение.
+    /// Вкладка «Подключение»: Яндекс.Диск (вход по коду / токен вручную) и
+    /// Google Диск (API-ключ для публичных ссылок).
     pub(crate) fn render_settings_account(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = active_theme();
         let dark = theme.is_dark();
         let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
+        let google_set = self.svc.google_api_key_set();
+        let auth_method = if self.account_connected {
+            self.svc.settings().account_auth_method.clone()
+        } else {
+            None
+        };
+        let (method_short, code_active, token_active) = match auth_method.as_deref() {
+            Some("code") => ("вход по коду (вариант 1)", true, false),
+            Some("token") => ("токен вручную (вариант 2)", false, true),
+            _ => ("способ не указан", false, false),
+        };
+        let login = if self.privacy_mode {
+            PRIVACY_ACCOUNT.to_string()
+        } else {
+            self.account_info
+                .as_ref()
+                .map(account_login)
+                .unwrap_or_else(|| "аккаунт".into())
+        };
+        let usage = self
+            .account_info
+            .as_ref()
+            .map(|i| {
+                format!(
+                    "занято {} из {}",
+                    human_bytes(i.used_space),
+                    human_bytes(i.total_space)
+                )
+            })
+            .unwrap_or_default();
+        let account_line = if usage.is_empty() {
+            login.clone()
+        } else {
+            format!("{login} · {usage}")
+        };
+        // Маленькая статусная плашка (зелёная — подключено/сохранено, серая — нет).
+        let pill = |label: &str, positive: bool| -> AnyElement {
+            let mut p = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .pt(px(1.))
+                .pb(px(1.))
+                .rounded_full()
+                .border_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if positive { pal.ok } else { pal.muted });
+            if positive {
+                p = p
+                    .bg(pal.ok.opacity(0.12))
+                    .border_color(pal.ok.opacity(0.45))
+                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(pal.ok));
+            } else {
+                p = p.bg(pal.muted.opacity(0.10)).border_color(pal.border);
+            }
+            p.child(label.to_string()).into_any_element()
+        };
+        let summary_row =
+            |positive: bool, title: &str, status: AnyElement, sub: String| -> AnyElement {
+                let check = div()
+                    .flex_none()
+                    .w(px(18.))
+                    .h(px(18.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .bg(if positive {
+                        pal.ok
+                    } else {
+                        pal.muted.opacity(0.20)
+                    })
+                    .text_color(if positive { pal.accent_fg } else { pal.muted })
+                    .child(if positive { "✓" } else { "—" });
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .child(check)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text)
+                                            .child(title.to_string()),
+                                    )
+                                    .child(status),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child(sub),
+                            ),
+                    )
+                    .into_any_element()
+            };
         // Ссылка: клик — открыть в браузере, ПКМ — скопировать в буфер.
         let link = |id: &'static str, text: &'static str, url: &'static str| {
             div()
@@ -2381,65 +2742,7 @@ impl Root {
                 })
         };
         // Секция «Аккаунт Яндекс.Диска».
-        let account_section = if self.account_connected {
-            // Каким способом подключён аккаунт (вход по коду / токен вручную).
-            let method_note = match self.svc.settings().account_auth_method.as_deref() {
-                Some("code") => " · подключено по коду",
-                Some("token") => " · подключено токеном вручную",
-                _ => "",
-            };
-            let login = if self.privacy_mode {
-                PRIVACY_ACCOUNT.to_string()
-            } else {
-                self.account_info
-                    .as_ref()
-                    .map(account_login)
-                    .unwrap_or_else(|| "аккаунт".into())
-            };
-            let usage = self
-                .account_info
-                .as_ref()
-                .map(|i| {
-                    format!(
-                        "занято {} из {}",
-                        human_bytes(i.used_space),
-                        human_bytes(i.total_space)
-                    )
-                })
-                .unwrap_or_default();
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .child("Аккаунт Яндекс.Диска"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(format!("{login} · {usage}{method_note}")),
-                        )
-                        .child(
-                            Button::new("account-logout")
-                                .label("Выйти")
-                                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                                    this.on_logout(ev, window, cx)
-                                })),
-                        ),
-                )
-        } else {
+        let account_section = {
             let mut col = div().flex().flex_col().gap_1().child(
                 div()
                     .text_sm()
@@ -2447,7 +2750,28 @@ impl Root {
                     .text_color(pal.text)
                     .child("Аккаунт Яндекс.Диска"),
             );
-            if let Some(e) = &self.account_err {
+            if self.account_connected {
+                col =
+                    col.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(account_line.clone()),
+                            )
+                            .child(Button::new("account-logout").label("Выйти").on_click(
+                                cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                    this.on_logout(ev, window, cx)
+                                }),
+                            )),
+                    );
+            } else if let Some(e) = &self.account_err {
                 col = col.child(
                     div()
                         .text_xs()
@@ -2482,14 +2806,28 @@ impl Root {
                             })),
                     ),
             );
-            // Вариант 1 — вход по коду (device flow).
-            col = col.child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.text)
-                    .child("Вариант 1 — вход по коду (рекомендуется)"),
-            );
-            col = col.child(
+            // Вариант 1 — вход по коду (device flow). Активный способ
+            // подсвечивается рамкой и плашкой, неиспользуемый — приглушается.
+            let mut v1 = div().flex().flex_col().gap_2();
+            let mut v1_title = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child("Вариант 1 — вход по коду (рекомендуется)"),
+                );
+            if code_active {
+                v1_title = v1_title.child(pill("Активный способ", true));
+            } else if token_active {
+                v1_title = v1_title.child(pill("Не используется", false));
+            }
+            v1 = v1.child(v1_title);
+            v1 = v1.child(
                 div()
                     .flex()
                     .flex_row()
@@ -2525,7 +2863,7 @@ impl Root {
                             })),
                     ),
             );
-            col = col.child(
+            v1 = v1.child(
                 div()
                     .text_xs()
                     .text_color(pal.muted)
@@ -2646,16 +2984,44 @@ impl Root {
                     })
                     .into_any_element(),
             };
-            col = col.child(device_ui);
+            v1 = v1.child(device_ui);
+            let v1 = if code_active {
+                v1.p_2()
+                    .bg(pal.accent.opacity(0.08))
+                    .border_1()
+                    .border_color(pal.accent.opacity(0.7))
+                    .rounded(px(8.))
+            } else if token_active {
+                v1.p_2()
+                    .border_1()
+                    .border_color(pal.card_border)
+                    .rounded(px(8.))
+                    .opacity(0.85)
+            } else {
+                v1
+            };
+            col = col.child(v1);
             // Вариант 2 — токен вручную.
-            col = col.child(
-                div()
-                    .mt_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.text)
-                    .child("Вариант 2 — токен вручную (запасной)"),
-            );
-            col = col.child(
+            let mut v2 = div().flex().flex_col().gap_2();
+            let mut v2_title = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child("Вариант 2 — токен вручную (запасной)"),
+                );
+            if token_active {
+                v2_title = v2_title.child(pill("Активный способ", true));
+            } else if code_active {
+                v2_title = v2_title.child(pill("Не используется", false));
+            }
+            v2 = v2.child(v2_title);
+            v2 = v2.child(
                 div()
                     .flex()
                     .flex_row()
@@ -2681,7 +3047,23 @@ impl Root {
                             })),
                     ),
             );
-            if self.account_token_present {
+            let v2 = if token_active {
+                v2.p_2()
+                    .bg(pal.accent.opacity(0.08))
+                    .border_1()
+                    .border_color(pal.accent.opacity(0.7))
+                    .rounded(px(8.))
+            } else if code_active {
+                v2.p_2()
+                    .border_1()
+                    .border_color(pal.card_border)
+                    .rounded(px(8.))
+                    .opacity(0.85)
+            } else {
+                v2
+            };
+            col = col.child(v2);
+            if self.account_token_present && !self.account_connected {
                 let (warn_txt, del_label) = if cfg!(target_os = "macos") {
                     (
                         "В связке ключей macOS сохранён токен, но аккаунт сейчас не подключён.",
@@ -2716,16 +3098,22 @@ impl Root {
                         ),
                 );
             }
-            col.child(
-                div()
-                    .text_xs()
-                    .text_color(pal.muted)
-                    .child(if cfg!(target_os = "macos") {
+            col.child(div().text_xs().text_color(pal.muted).child(
+                match (self.account_connected, cfg!(target_os = "macos")) {
+                    (true, true) => {
+                        "Аккаунт подключён. Токен хранится в связке ключей macOS (Keychain)."
+                    }
+                    (false, true) => {
                         "Не подключено. Токен хранится в связке ключей macOS (Keychain)."
-                    } else {
+                    }
+                    (true, false) => {
+                        "Аккаунт подключён. Токен хранится в диспетчере учётных данных Windows."
+                    }
+                    (false, false) => {
                         "Не подключено. Токен хранится в диспетчере учётных данных Windows."
-                    }),
-            )
+                    }
+                },
+            ))
         };
         // Вся секция «Аккаунт Яндекс.Диска» — отдельной карточкой, заметнее.
         let account_section = div()
@@ -2738,6 +3126,160 @@ impl Root {
             .border_color(pal.card_border)
             .rounded(px(8.))
             .child(account_section);
+        // Сводка «Что подключено» над карточками (вариант B макета).
+        let ya_sub = if self.account_connected {
+            let mut parts = vec![login.clone()];
+            parts.push(method_short.to_string());
+            if !usage.is_empty() {
+                parts.push(usage.clone());
+            }
+            parts.join(" · ")
+        } else {
+            "Не подключён — войдите по коду или вставьте токен ниже".to_string()
+        };
+        let google_sub = if google_set {
+            "Скачивание публичных ссылок · только чтение".to_string()
+        } else {
+            "API-ключ не задан — добавьте ключ ниже, чтобы скачивать ссылки drive.google.com"
+                .to_string()
+        };
+        let summary_section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(pal.accent.opacity(0.08))
+            .border_1()
+            .border_color(pal.accent.opacity(0.45))
+            .rounded(px(8.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.muted)
+                    .child("ЧТО ПОДКЛЮЧЕНО"),
+            )
+            .child(summary_row(
+                self.account_connected,
+                "Яндекс.Диск",
+                pill(
+                    if self.account_connected {
+                        "Подключён"
+                    } else {
+                        "Не подключён"
+                    },
+                    self.account_connected,
+                ),
+                ya_sub,
+            ))
+            .child(summary_row(
+                google_set,
+                "Google Диск",
+                pill(
+                    if google_set {
+                        "API-ключ сохранён"
+                    } else {
+                        "API-ключ не задан"
+                    },
+                    google_set,
+                ),
+                google_sub,
+            ));
+        // Секция «Google Диск» — под Яндексом, отдельной карточкой.
+        let google_section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(if dark { pal.panel } else { pal.card })
+            .border_1()
+            .border_color(pal.card_border)
+            .rounded(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child("Google Диск"),
+                    )
+                    .child(pill(
+                        if google_set {
+                            "API-ключ сохранён"
+                        } else {
+                            "API-ключ не задан"
+                        },
+                        google_set,
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("google-key-help")
+                            .label("Как получить ключ?")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                this.google_help_open = true;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Скачивание по публичным ссылкам drive.google.com: обычные файлы и папки. Нужен свой API-ключ Google Drive API (бесплатно). Документы Google (Документы, Таблицы, Презентации) и ярлыки пропускаются."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("google-key-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                            )
+                            .child(Input::new(&self.google_key_input)),
+                    )
+                    .child(
+                        Button::new("google-key-save")
+                            .label("Сохранить")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_save_google_key(ev, window, cx)
+                            })),
+                    )
+                    .child(if google_set {
+                        Button::new("google-key-clear")
+                            .label("Удалить")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_clear_google_key(ev, window, cx)
+                            }))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child(if cfg!(target_os = "macos") {
+                        "Ключ хранится в связке ключей macOS (Keychain), не в state.db. Пошаговая инструкция по созданию ключа — по кнопке «Как получить ключ?»."
+                    } else {
+                        "Ключ хранится в диспетчере учётных данных Windows, не в state.db. Пошаговая инструкция по созданию ключа — по кнопке «Как получить ключ?»."
+                    }),
+            );
         div()
             .id("settings-backdrop")
             .absolute()
@@ -2826,7 +3368,9 @@ impl Root {
                             ),
                     )
                     .child(self.render_settings_tabs(SettingsTab::Account, cx))
-                    .child(account_section),
+                    .child(summary_section)
+                    .child(account_section)
+                    .child(google_section),
             )
             .into_any_element()
     }

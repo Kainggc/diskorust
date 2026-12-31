@@ -137,7 +137,22 @@ pub struct Task {
     /// Когда следующая автопроверка (Unix, секунды); `None` — не запланирована.
     #[serde(default)]
     pub auto_rescan_next_at: Option<i64>,
+    /// Накопленное время активной передачи/выгрузки, миллисекунды. Паузы,
+    /// ожидание в очереди, обход ссылки и проверка хэшей не учитываются.
+    #[serde(default)]
+    pub active_ms: u64,
+    /// Байты, реально полученные/отправленные по сети за активное время.
+    /// Не включает уже лежащие на диске `.part` и готовые файлы — чтобы
+    /// докачка/новый запуск не завышали среднюю скорость.
+    #[serde(default)]
+    pub active_bytes: u64,
 }
+
+/// Минимальное активное время, после которого показываем среднюю скорость:
+/// на первой секунде значение шумное (разгон соединений, кэш).
+pub const AVERAGE_SPEED_MIN_ACTIVE_MS: u64 = 5_000;
+/// Минимальный объём реально переданных байт для показа средней скорости.
+pub const AVERAGE_SPEED_MIN_BYTES: u64 = 1_000_000;
 
 /// Интервал автопроверки по умолчанию, минут.
 pub const AUTO_RESCAN_DEFAULT_MINUTES: u32 = 15;
@@ -159,6 +174,19 @@ impl Task {
         } else {
             0.0
         }
+    }
+
+    /// Средняя скорость активной передачи, байт/с. Считается только по
+    /// реально переданным по сети байтам (`active_bytes`) и активному времени;
+    /// до 5 с / 1 МБ, для задачи в очереди и без переданных байт — `None`.
+    pub fn average_speed_bps(&self) -> Option<f64> {
+        if self.status == TaskStatus::Queued
+            || self.active_ms < AVERAGE_SPEED_MIN_ACTIVE_MS
+            || self.active_bytes < AVERAGE_SPEED_MIN_BYTES
+        {
+            return None;
+        }
+        Some(self.active_bytes as f64 * 1000.0 / self.active_ms as f64)
     }
 }
 
@@ -265,11 +293,63 @@ mod tests {
             auto_rescan_enabled: false,
             auto_rescan_interval_minutes: AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
+            active_ms: 0,
+            active_bytes: 0,
         };
         assert!((t.progress_fraction() - 0.25).abs() < 1e-6);
         t.total_bytes = 0;
         t.done_bytes = 0;
         assert!((t.progress_fraction() - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn average_speed_uses_only_network_bytes_and_waits_for_threshold() {
+        let mut t = Task {
+            id: "t".into(),
+            kind: TaskKind::Download,
+            status: TaskStatus::Completed,
+            source: TaskSource::PublicLink {
+                url: "https://disk.yandex.ru/d/x".into(),
+                public_key: "x".into(),
+            },
+            title: None,
+            dest_dir: PathBuf::from("C:/tmp"),
+            total_files: 1,
+            done_files: 1,
+            total_bytes: 1_000_000,
+            done_bytes: 1_000_000,
+            skipped_files: 0,
+            skipped_bytes: 0,
+            error: None,
+            created_at: 0,
+            updated_at: 0,
+            options: TaskOptions::default(),
+            auto_rescan_enabled: false,
+            auto_rescan_interval_minutes: AUTO_RESCAN_DEFAULT_MINUTES,
+            auto_rescan_next_at: None,
+            active_ms: 0,
+            active_bytes: 0,
+        };
+        assert!(t.average_speed_bps().is_none());
+        t.active_ms = AVERAGE_SPEED_MIN_ACTIVE_MS - 1;
+        t.active_bytes = AVERAGE_SPEED_MIN_BYTES;
+        assert!(t.average_speed_bps().is_none(), "порог по времени 5 с");
+        t.active_ms = AVERAGE_SPEED_MIN_ACTIVE_MS;
+        t.active_bytes = AVERAGE_SPEED_MIN_BYTES - 1;
+        assert!(t.average_speed_bps().is_none(), "порог по объёму 1 МБ");
+        t.active_bytes = 2_000_000;
+        let bps = t.average_speed_bps().unwrap();
+        assert!((bps - 400_000.0).abs() < 1e-6, "{bps}");
+        // Старые .part в done_bytes не должны завышать среднюю.
+        t.done_bytes = 100_000_000;
+        let bps = t.average_speed_bps().unwrap();
+        assert!((bps - 400_000.0).abs() < 1e-6, "{bps}");
+        // Задача в очереди (даже с прежним активным временем) — прочерк.
+        t.status = TaskStatus::Queued;
+        assert!(t.average_speed_bps().is_none());
+        t.status = TaskStatus::Completed;
+        t.active_bytes = 0;
+        assert!(t.average_speed_bps().is_none());
     }
 
     #[test]

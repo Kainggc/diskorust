@@ -47,7 +47,7 @@ mod prelude {
     };
     pub(crate) use yd_service::{
         AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, DeviceState,
-        PublicLink, SettingsPatch, TaskDetail, UpdateStatus,
+        PublicLink, QueueStatus, SettingsPatch, TaskDetail, UpdateStatus,
     };
 }
 
@@ -78,6 +78,8 @@ struct Root {
     verify_setting: bool,
     /// Настройка «перезаписывать существующие файлы при выгрузке» (из AppSettings).
     overwrite_uploads_setting: bool,
+    /// Показывать зону drag-n-drop в левой панели (из AppSettings).
+    show_drop_zone: bool,
     /// Звук при успешном завершении задачи.
     notify_sound_complete_setting: bool,
     /// Звук при ошибке задачи.
@@ -96,16 +98,22 @@ struct Root {
     conc_hover: bool,
     /// Текущее значение настройки «одновременных загрузок» (из AppSettings).
     concurrency_setting: usize,
+    /// Максимум одновременно активных задач (из AppSettings).
+    max_tasks_setting: usize,
     /// Курсор над строкой переключателя проверки хэшей (для подсказки).
     verify_hover: bool,
     tasks: Vec<Task>,
+    /// Снимок очереди: лимит, активные и ожидающие задачи.
+    queue: QueueStatus,
     selected: Option<String>,
     detail: Option<TaskDetail>,
     speed: Option<SpeedCalc>,
     /// Скорости активных файлов выбранной задачи (idx → скорость).
     file_speed: HashMap<u32, FileSpeed>,
-    /// Подтверждение удаления: (id задачи, название) — показывается модалка.
-    confirm_delete: Option<(String, String)>,
+    /// Подтверждение удаления: (id задачи, название, удалить ли файлы) — модалка.
+    confirm_delete: Option<(String, String, bool)>,
+    /// Подтверждение «Запустить сейчас» для задачи из очереди: (id, название).
+    confirm_start_now: Option<(String, String)>,
     /// Журнал действий (новые записи сверху).
     log: Vec<LogEntry>,
     /// Развёрнут ли журнал внизу окна.
@@ -156,6 +164,8 @@ struct Root {
     settings_dir_input: Entity<InputState>,
     /// Поле «Одновременных загрузок» в настройках.
     conc_input: Entity<InputState>,
+    /// Поле «Одновременно активных задач» в настройках.
+    max_tasks_input: Entity<InputState>,
     /// Поле «каждые N минут» автопроверки в детали задачи.
     auto_min_input: Entity<InputState>,
     /// Для какой задачи сейчас в поле введён интервал автопроверки.
@@ -175,6 +185,8 @@ struct Root {
     /// Поля ClientID и Client secret приложения OAuth (вход по коду).
     oauth_id_input: Entity<InputState>,
     oauth_secret_input: Entity<InputState>,
+    /// Поле API-ключа Google Диска в «Настройках» → «Подключение».
+    google_key_input: Entity<InputState>,
     /// Вход по коду: состояние, флаги опроса и слоты фоновых запросов.
     device_state: Option<DeviceState>,
     device_polling: bool,
@@ -192,6 +204,8 @@ struct Root {
     token_help_open: bool,
     /// Открыто окно «Возможности без подключения».
     offline_help_open: bool,
+    /// Открыто окно «Как получить API-ключ Google Диска?».
+    google_help_open: bool,
     /// Свёрнутые папки в списке файлов: ключ `"<task_id>|<путь>"`.
     collapsed_dirs: HashSet<String>,
     /// Раскрытые секции окна «Как подключить аккаунт?»: 1 — приложение,
@@ -270,6 +284,7 @@ impl Root {
         let default_dir = settings.default_download_dir();
         let verify_setting = settings.verify_after_download;
         let overwrite_uploads_setting = settings.overwrite_uploads;
+        let show_drop_zone = settings.show_drop_zone;
         let notify_sound_complete_setting = settings.notify_sound_complete;
         let notify_sound_error_setting = settings.notify_sound_error;
         let notify_sound_file_complete_setting = settings.notify_sound_file_complete.clone();
@@ -280,6 +295,7 @@ impl Root {
         let total_fmt = settings.total_format;
         let files_fmt = settings.files_format;
         let concurrency_setting = settings.concurrency;
+        let max_tasks_setting = settings.max_active_tasks;
         let updates_on_start = settings.check_updates_on_start;
         let mcp_enabled_setting = settings.mcp_enabled;
         let mcp_allow_write_setting = settings.mcp_allow_write;
@@ -298,7 +314,7 @@ impl Root {
 
         let url_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Публичная ссылка: disk.yandex.ru/d/… или cloud.mail.ru/…")
+                .placeholder("Публичная ссылка (Яндекс.Диск, Mail.ru, Google Диск)")
         });
         // Enter в поле ссылки = нажать «Скачать».
         cx.subscribe_in(
@@ -325,6 +341,7 @@ impl Root {
             })
         });
         let conc_input = cx.new(|cx| InputState::new(window, cx).placeholder("от 1 до 128"));
+        let max_tasks_input = cx.new(|cx| InputState::new(window, cx).placeholder("от 1 до 8"));
         let speed_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("0 — без ограничения"));
         let speed_initial = yd_core::settings::speed_limit_mbps(speed_limit_setting);
@@ -361,6 +378,9 @@ impl Root {
         conc_input.update(cx, |st, cx| {
             st.set_value(settings.concurrency.to_string(), window, cx)
         });
+        max_tasks_input.update(cx, |st, cx| {
+            st.set_value(settings.max_active_tasks.to_string(), window, cx)
+        });
         // Enter в поле «Одновременных загрузок» = нажать «Сохранить».
         cx.subscribe_in(
             &conc_input,
@@ -368,6 +388,16 @@ impl Root {
             |this, _input, ev: &InputEvent, _w, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.apply_concurrency(cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &max_tasks_input,
+            window,
+            |this, _input, ev: &InputEvent, _w, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.apply_max_active_tasks(cx);
                 }
             },
         )
@@ -390,6 +420,11 @@ impl Root {
                 .placeholder("Client secret (если включён в приложении)")
         });
         oauth_secret_input.update(cx, |st, cx| st.set_value(oauth_secret_val, window, cx));
+        let google_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("API-ключ Google Диска (AIza…)")
+        });
         let resizable_state = cx.new(|_| ResizableState::default());
         let selected_shared: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let window_shared: Arc<Mutex<u32>> = Arc::new(Mutex::new(DETAIL_WINDOW));
@@ -403,6 +438,7 @@ impl Root {
             dest_choice: None,
             verify_setting,
             overwrite_uploads_setting,
+            show_drop_zone,
             notify_sound_complete_setting,
             notify_sound_error_setting,
             notify_sound_file_complete_setting,
@@ -412,13 +448,16 @@ impl Root {
             privacy_mode,
             conc_hover: false,
             concurrency_setting,
+            max_tasks_setting,
             verify_hover: false,
             tasks: Vec::new(),
+            queue: QueueStatus::default(),
             selected: None,
             detail: None,
             speed: None,
             file_speed: HashMap::new(),
             confirm_delete: None,
+            confirm_start_now: None,
             log: Vec::new(),
             log_open,
             rename_open: false,
@@ -446,6 +485,7 @@ impl Root {
             settings_dragged: false,
             settings_dir_input,
             conc_input,
+            max_tasks_input,
             auto_min_input,
             auto_min_task: None,
             mcp_enabled_setting,
@@ -458,6 +498,7 @@ impl Root {
             token_input,
             oauth_id_input,
             oauth_secret_input,
+            google_key_input,
             device_state: None,
             device_polling: false,
             device_last_poll: None,
@@ -470,6 +511,7 @@ impl Root {
             account_err: None,
             token_help_open: false,
             offline_help_open: false,
+            google_help_open: false,
             collapsed_dirs: HashSet::new(),
             help_sec: [true, true, false, false],
             upload_open: false,
@@ -690,6 +732,7 @@ impl Root {
             }
             self.task_status_seen = seen;
             self.tasks = s.tasks;
+            self.queue = s.queue;
             self.task_flags = s.flags;
             if s.selected == self.selected {
                 self.detail = s.detail;
@@ -719,6 +762,7 @@ impl Root {
         self.files_fmt = st.files_format;
         self.verify_setting = st.verify_after_download;
         self.overwrite_uploads_setting = st.overwrite_uploads;
+        self.show_drop_zone = st.show_drop_zone;
         self.notify_sound_complete_setting = st.notify_sound_complete;
         self.notify_sound_error_setting = st.notify_sound_error;
         self.notify_sound_file_complete_setting = st.notify_sound_file_complete.clone();
@@ -727,6 +771,7 @@ impl Root {
         self.show_ip.set(st.show_ip);
         self.privacy_mode = st.privacy_mode;
         self.concurrency_setting = st.concurrency;
+        self.max_tasks_setting = st.max_active_tasks;
         self.speed_limit_setting = st.speed_limit_kbps;
         let saved_w = st.ui_window_width.unwrap_or(0);
         let saved_h = st.ui_window_height.unwrap_or(0);
@@ -930,10 +975,7 @@ impl Root {
         };
         let id = d.task.id.clone();
         let bytes = d.task.done_bytes;
-        let active = matches!(
-            d.task.status,
-            TaskStatus::Running | TaskStatus::Scanning | TaskStatus::Verifying | TaskStatus::Queued
-        );
+        let active = d.task.status == TaskStatus::Running;
         let now = Instant::now();
         match &mut self.speed {
             Some(s) if s.task_id == id => {
@@ -1003,11 +1045,9 @@ impl Root {
     /// Текущая скорость выбранной задачи в Мбит/с; `None` — задача не качает.
     pub(crate) fn speed_mbits(&self) -> Option<f64> {
         let d = self.detail.as_ref()?;
-        let active = matches!(
-            d.task.status,
-            TaskStatus::Running | TaskStatus::Scanning | TaskStatus::Verifying | TaskStatus::Queued
-        );
-        if !active {
+        // Текущая скорость — только при реальной передаче (Running); в
+        // очереди, при обходе и проверке хэшей показываем «—».
+        if d.task.status != TaskStatus::Running {
             return None;
         }
         let s = self.speed.as_ref()?;
@@ -1062,8 +1102,8 @@ impl Root {
         self.rt.spawn(async move {
             let m = match svc.rename_task(&id, title) {
                 Ok(d) => match d.task.title {
-                    Some(t) => format!("Задача переименована: {t}"),
-                    None => "Название сброшено (по умолчанию).".to_string(),
+                    Some(t) => format!("Задача переименована: «{t}» ({})", short_id(&id)),
+                    None => format!("Название сброшено (по умолчанию): {}", short_id(&id)),
                 },
                 Err(e) => format!("Ошибка: {e}"),
             };
@@ -1342,6 +1382,38 @@ impl Root {
         let _ = self.snap_tx.send(());
     }
 
+    /// Поставить на паузу все активные и ожидающие задачи.
+    pub(crate) fn pause_all_tasks(&mut self, cx: &mut Context<Self>) {
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let m = match svc.pause_all_tasks() {
+                Ok(r) if r.affected == 0 => "Пауза всех: активных и ожидающих задач нет.".into(),
+                Ok(r) => format!("Пауза всех: поставлено на паузу задач — {}.", r.affected),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        let _ = self.snap_tx.send(());
+        cx.notify();
+    }
+
+    /// Продолжить все задачи на паузе (в очередь, старые первыми).
+    pub(crate) fn resume_all_tasks(&mut self, cx: &mut Context<Self>) {
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let m = match svc.resume_all_tasks().await {
+                Ok(r) if r.affected == 0 => "Продолжить все: задач на паузе нет.".into(),
+                Ok(r) => format!("Продолжить все: запущено задач — {}.", r.affected),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        let _ = self.snap_tx.send(());
+        cx.notify();
+    }
+
     /// Свернуть/развернуть журнал и запомнить состояние (в настройках).
     pub(crate) fn toggle_log(&mut self, cx: &mut Context<Self>) {
         self.log_open = !self.log_open;
@@ -1427,11 +1499,35 @@ impl Root {
                 })
                 .await;
             let m = match res {
-                Ok(id) => format!(
-                    "Задача создана: {} (проверка хэшей {})",
-                    short_id(&id),
-                    if verify { "вкл" } else { "выкл" }
-                ),
+                Ok(id) => {
+                    // Название задачи приходит из метаданных ссылки чуть позже
+                    // создания (prefetch в движке). Подождём немного, чтобы в
+                    // журнале было имя, как в левой панели, а не только id.
+                    let mut title: Option<String> = None;
+                    for _ in 0..30 {
+                        if let Ok(d) = svc.task_detail_page(&id, false, 0, 1)
+                            && let Some(t) = d
+                                .task
+                                .title
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        {
+                            title = Some(t.to_string());
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    let label = match title {
+                        Some(name) => format!("«{name}» ({})", short_id(&id)),
+                        None => short_id(&id),
+                    };
+                    format!(
+                        "Задача создана: {} (проверка хэшей {})",
+                        label,
+                        if verify { "вкл" } else { "выкл" }
+                    )
+                }
                 Err(e) => format!("Ошибка: {e}"),
             };
             pending.lock().unwrap().push(m);
@@ -1537,8 +1633,14 @@ impl Render for Root {
         if self.offline_help_open {
             root = root.child(self.render_offline_help(cx));
         }
+        if self.google_help_open {
+            root = root.child(self.render_google_help_modal(cx));
+        }
         if self.confirm_delete.is_some() {
             root = root.child(self.render_confirm(cx));
+        }
+        if self.confirm_start_now.is_some() {
+            root = root.child(self.render_start_now_confirm(cx));
         }
         if self.upload_open {
             root = root.child(self.render_upload(cx));
@@ -1552,6 +1654,9 @@ impl Render for Root {
                     return;
                 }
                 drop_entity.update(cx, |this, cx| {
+                    if !this.show_drop_zone {
+                        return;
+                    }
                     this.open_upload(Some(ps), cx);
                     this.push_log(
                         "Перетащено в окно — выберите папку на Диске и нажмите «Выгрузить»",
@@ -1617,7 +1722,10 @@ fn main() {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Diskorust запущен");
 
     let logs_dir = paths.logs_dir();
-    let svc = match AppService::new(paths) {
+    let persist_token = std::env::var_os("DISKORUST_NO_KEYCHAIN")
+        .map(|v| v.is_empty() || v == "0")
+        .unwrap_or(true);
+    let svc = match AppService::with_options(paths, None, persist_token) {
         Ok(s) => s,
         Err(e) => {
             let startup_log = logs_dir.join("startup.log");

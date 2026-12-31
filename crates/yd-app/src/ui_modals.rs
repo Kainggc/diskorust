@@ -4,6 +4,7 @@
 use crate::Root;
 use crate::prelude::*;
 use crate::theme::*;
+use crate::util::*;
 
 impl Root {
     /// Модалка подтверждения удаления задачи.
@@ -12,13 +13,40 @@ impl Root {
         let dark = theme.is_dark();
         let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
-        let Some((id, name)) = self.confirm_delete.clone() else {
+        let Some((id, name, with_files)) = self.confirm_delete.clone() else {
             return div().into_any_element();
         };
         let display_name = if self.privacy_mode {
             self.privacy_task_label(&id)
         } else {
             name
+        };
+        let delete_info = if with_files {
+            let task = self.tasks.iter().find(|t| t.id == id);
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(t) = task {
+                if t.status.is_active() || t.status == TaskStatus::Queued {
+                    parts.push(
+                        "Задача сейчас выполняется или ждёт в очереди — она будет остановлена."
+                            .to_string(),
+                    );
+                }
+                parts.push(
+                    "С диска будут удалены скачанные файлы этой задачи и недокачанные .part-файлы. Файлы, отмеченные «не скачивать», не удаляются.".to_string(),
+                );
+            } else {
+                parts.push(
+                    "Скачанные файлы этой задачи и недокачанные .part-файлы будут удалены с диска."
+                        .to_string(),
+                );
+            }
+            parts.push(
+                "Другие файлы и сама папка скачивания не затрагиваются. Действие необратимо."
+                    .to_string(),
+            );
+            parts.join(" ")
+        } else {
+            "Скачанные файлы останутся на диске — удаляется только задача из списка. Недокачанные .part-файлы этой задачи будут удалены.".to_string()
         };
         div()
             .id("confirm-backdrop")
@@ -54,21 +82,31 @@ impl Root {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::BOLD)
-                            .child("Удалить задачу?"),
+                            .child(if with_files {
+                                "Удалить задачу вместе с файлами?"
+                            } else {
+                                "Удалить задачу?"
+                            }),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(pal.text)
                             .whitespace_normal()
-                            .child(format!("Точно удалить задачу «{display_name}»?")),
+                            .child(if with_files {
+                                format!(
+                                    "Точно удалить задачу «{display_name}» вместе со скачанными файлами?"
+                                )
+                            } else {
+                                format!("Точно удалить задачу «{display_name}»?")
+                            }),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(pal.muted)
                             .whitespace_normal()
-                            .child("Скачанные файлы останутся на диске — удаляется только задача из списка. Недокачанные .part-файлы этой задачи будут удалены."),
+                            .child(delete_info),
                     )
                     .child(
                         div()
@@ -88,20 +126,201 @@ impl Root {
                             .child(
                                 Button::new("confirm-remove")
                                     .danger()
-                                    .label("Удалить")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                        if let Some((id, name)) = this.confirm_delete.take() {
-                                            let ok = format!(
-                                                "Удалено из списка: {name} — скачанные файлы остались на диске"
-                                            );
-                                            this.act(ok, move |svc| async move {
-                                                svc.remove(&id).await.map_err(|e| e.to_string())
-                                            });
+                                    .label(if with_files {
+                                        "Удалить с файлами"
+                                    } else {
+                                        "Удалить"
+                                    })
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                        if let Some((id, name, with_files)) =
+                                            this.confirm_delete.take()
+                                        {
+                                            if with_files {
+                                                let ok =
+                                                    format!("Удалено вместе с файлами: {name}");
+                                                this.act(ok, move |svc| async move {
+                                                    svc.remove_with_files(&id)
+                                                        .await
+                                                        .map(|_| ())
+                                                        .map_err(|e| e.to_string())
+                                                });
+                                            } else {
+                                                let ok = format!(
+                                                    "Удалено из списка: {name} — скачанные файлы остались на диске"
+                                                );
+                                                this.act(ok, move |svc| async move {
+                                                    svc.remove(&id)
+                                                        .await
+                                                        .map_err(|e| e.to_string())
+                                                });
+                                            }
                                         }
                                         cx.notify();
                                     })),
                             ),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// Подтверждение «Запустить сейчас»: выбрать активную задачу для паузы,
+    /// чтобы освободить слот (или запустить сразу, если слот свободен).
+    pub(crate) fn render_start_now_confirm(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+        let Some((task_id, name)) = self.confirm_start_now.clone() else {
+            return div().into_any_element();
+        };
+        let display_name = if self.privacy_mode {
+            self.privacy_task_label(&task_id)
+        } else {
+            self.tasks
+                .iter()
+                .find(|t| t.id.as_str() == task_id.as_str())
+                .map(task_title)
+                .unwrap_or_else(|| name.clone())
+        };
+        let active_titles: Vec<(String, String)> = self
+            .queue
+            .active
+            .iter()
+            .map(|aid| {
+                let tname = self
+                    .tasks
+                    .iter()
+                    .find(|t| &t.id == aid)
+                    .map(|t| {
+                        if self.privacy_mode {
+                            self.privacy_task_label(aid)
+                        } else {
+                            task_title(t)
+                        }
+                    })
+                    .unwrap_or_else(|| format!("Задача {}", &aid[..aid.len().min(8)]));
+                (aid.clone(), tname)
+            })
+            .collect();
+        let mut buttons = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                Button::new("start-now-cancel")
+                    .label("Отмена")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                        this.confirm_start_now = None;
+                        cx.notify();
+                    })),
+            );
+        if active_titles.is_empty() {
+            let id1 = task_id.clone();
+            let ok = format!("Запущено сейчас: {display_name}");
+            buttons = buttons.child(
+                Button::new("start-now-run")
+                    .primary()
+                    .label("Запустить сейчас")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.confirm_start_now = None;
+                        let id1 = id1.clone();
+                        this.act(ok.clone(), move |svc| async move {
+                            svc.start_now_task(&id1, None)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
+                        });
+                        cx.notify();
+                    })),
+            );
+        } else {
+            for (aid, atitle) in active_titles {
+                let id1 = task_id.clone();
+                let preempt = Some(aid.clone());
+                let ok = format!("Запущено сейчас: {display_name} (приостановлена: {atitle})");
+                let short_title = if atitle.chars().count() > 32 {
+                    format!("{}…", atitle.chars().take(31).collect::<String>())
+                } else {
+                    atitle.clone()
+                };
+                let btn_id = SharedString::from(format!("start-now-preempt-{aid}"));
+                buttons = buttons.child(
+                    Button::new(btn_id)
+                        .primary()
+                        .label(format!("Приостановить «{short_title}»"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.confirm_start_now = None;
+                            let id1 = id1.clone();
+                            let preempt = preempt.clone();
+                            let ok = ok.clone();
+                            this.act(ok, move |svc| async move {
+                                svc.start_now_task(&id1, preempt.as_deref())
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string())
+                            });
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        let hint = if self.queue.active.is_empty() {
+            "Свободный слот есть — задача запустится сразу.".to_string()
+        } else {
+            "Чтобы запустить её немедленно, выберите активную задачу, которую приостановить (её можно будет продолжить позже).".to_string()
+        };
+        div()
+            .id("start-now-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.confirm_start_now = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("start-now-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(520.))
+                    .max_w(relative(0.92))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child("Запустить задачу сейчас?"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(pal.text)
+                            .whitespace_normal()
+                            .child(format!("Задача «{display_name}» стоит в очереди.")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_normal()
+                            .child(hint),
+                    )
+                    .child(buttons),
             )
             .into_any_element()
     }
@@ -204,6 +423,10 @@ impl Root {
                             ))
                             .child(item(
                                 true,
+                                "Скачивание по публичной ссылке Google Диска (drive.google.com/…, файлы и папки) — нужен свой API-ключ Google в «Настройки» → «Подключение».",
+                            ))
+                            .child(item(
+                                true,
                                 "Проверка хэшей скачанных файлов, выбор папки сохранения, очередь задач, скорость и журнал — всё локально.",
                             ))
                             .child(
@@ -245,6 +468,7 @@ impl Root {
             div()
                 .id(id)
                 .cursor_pointer()
+                .whitespace_normal()
                 .text_color(pal.accent_text)
                 .hover(|s| s.underline())
                 .child(text)
@@ -263,6 +487,7 @@ impl Root {
             div()
                 .id(id)
                 .cursor_pointer()
+                .whitespace_normal()
                 .text_color(pal.accent_text)
                 .hover(|s| s.underline())
                 .child(text)
@@ -553,6 +778,318 @@ impl Root {
                             .child(Button::new("help-close").label("Закрыть").on_click(
                                 cx.listener(|this, _: &ClickEvent, _w, cx| {
                                     this.token_help_open = false;
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    /// Подробная инструкция «Как получить API-ключ Google Диска?» —
+    /// пошагово по текущему интерфейсу Google Cloud Console.
+    pub(crate) fn render_google_help_modal(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+        // Ссылка: клик — открыть в браузере, ПКМ — скопировать.
+        let link = |id: &'static str, text: &'static str, url: &'static str| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .whitespace_normal()
+                .text_color(pal.accent_text)
+                .hover(|s| s.underline())
+                .child(text)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    this.open_url(url.to_string(), cx)
+                }))
+                .context_menu(move |menu, _, _| {
+                    menu.item(PopupMenuItem::new("Скопировать ссылку").on_click(
+                        move |_, _window, cx: &mut App| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                        },
+                    ))
+                })
+        };
+        // Значение для копирования (клик или ПКМ): пишется в буфер и журнал.
+        let copy_value = |id: &'static str, text: &'static str| {
+            div()
+                .id(id)
+                .cursor_pointer()
+                .whitespace_normal()
+                .text_color(pal.accent_text)
+                .hover(|s| s.underline())
+                .child(text)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                    this.push_log(format!("Скопировано в буфер: {text}"));
+                }))
+                .context_menu(move |menu, _, _| {
+                    menu.item(PopupMenuItem::new("Скопировать").on_click(
+                        move |_, _window, cx: &mut App| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                        },
+                    ))
+                })
+        };
+        let step = |n: &str, text: &str| {
+            div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_1()
+                .child(div().whitespace_nowrap().child(format!("{n}.")))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(text.to_string()),
+                )
+        };
+        let section = |title: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded(px(8.))
+                .bg(pal.panel)
+                .border_1()
+                .border_color(pal.border)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child(title.to_string()),
+                )
+        };
+
+        let sec1 = section("1. Создайте проект в Google Cloud (если его ещё нет)")
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Откройте страницу Credentials в Google Cloud Console и войдите в свой Google-аккаунт:"),
+            )
+            .child(link(
+                "google-help-credentials",
+                "console.cloud.google.com/apis/credentials",
+                "https://console.cloud.google.com/apis/credentials",
+            ))
+            .child(step(
+                "1",
+                "Нажмите синюю «Create project» (или сверху слева «Select a project» → «New project»). Название — любое, например diskorust → «Create».",
+            ))
+            .child(step(
+                "2",
+                "Через несколько секунд откроется страница Welcome с проектом. Если не открылась — выберите проект в «Select a project».",
+            ))
+            .child(
+                div()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Розовый баннер «Start your Free Trial» и кнопку «Start free» игнорируйте или закройте — для API-ключа платный аккаунт и карта не нужны. Кнопки про Gemini, VM, BigQuery на странице проекта тоже не нужны."),
+            );
+
+        let sec2 = section("2. Включите Google Drive API")
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("На странице проекта нажмите плитку «APIs & Services» (блок Quick access), затем слева «Library». Либо сразу откройте страницу Google Drive API:"),
+            )
+            .child(link(
+                "google-help-library",
+                "console.cloud.google.com/apis/library/drive.googleapis.com",
+                "https://console.cloud.google.com/apis/library/drive.googleapis.com",
+            ))
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Если открыли Library вручную — введите в поиск:"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(copy_value("google-help-drive-api", "Google Drive API"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child("— откройте его и нажмите «Enable»."),
+                    ),
+            )
+            .child(
+                div()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Сверху слева должен быть выбран ваш проект (например, diskorust). На странице Google Drive API нажмите «Enable» — API включится сразу."),
+            );
+
+        let sec3 = section("3. Создайте API-ключ")
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Слева откройте раздел Credentials, затем вверху «+ Create credentials» → «API key». Ссылка на Credentials:"),
+            )
+            .child(link(
+                "google-help-credentials-2",
+                "console.cloud.google.com/apis/credentials",
+                "https://console.cloud.google.com/apis/credentials",
+            ))
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("В окне «Create API key» заполните так:"),
+            )
+            .child(step(
+                "1",
+                "Name — любое (можно оставить «API key 1» или назвать diskorust).",
+            ))
+            .child(step(
+                "2",
+                "«Select API restrictions»: нажмите на список «No APIs selected» и выберите Google Drive API — значение можно скопировать строкой ниже.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child("Скопировать:")
+                    .child(copy_value("google-help-select-drive", "Google Drive API")),
+            )
+            .child(
+                div()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Если Google Drive API нет в списке — он ещё не включён: нажмите ссылку «API Library», включите Google Drive API (шаг 2) и снова откройте «Credentials → + Create credentials → API key»."),
+            )
+            .child(step(
+                "3",
+                "Application restrictions — оставьте «None» (для портативной программы ограничения по сайтам/IP не нужны).",
+            ))
+            .child(step(
+                "4",
+                "Синий блок про «Service account required» / Gemini можно игнорировать — это не про Diskorust.",
+            ))
+            .child(step(
+                "5",
+                "Нажмите «Create». Появится ключ вида AIza… — нажмите «Copy» (скопируйте его целиком).",
+            ));
+
+        let sec4 = section("4. Вставьте ключ в Diskorust")
+            .child(step(
+                "1",
+                "Закройте это окно кнопкой «Закрыть» (настройки останутся открыты).",
+            ))
+            .child(step(
+                "2",
+                "В «Настройки» → «Подключение» → карточка «Google Диск» вставьте скопированный ключ в поле и нажмите «Сохранить».",
+            ))
+            .child(step(
+                "3",
+                if cfg!(target_os = "macos") {
+                    "Статус должен стать «API-ключ сохранён». Ключ хранится в связке ключей macOS (Keychain), а не в state.db, и сохраняется после перезапуска программы. Удалить его можно кнопкой «Удалить»."
+                } else {
+                    "Статус должен стать «API-ключ сохранён». Ключ хранится в диспетчере учётных данных Windows, а не в state.db, и сохраняется после перезапуска программы. Удалить его можно кнопкой «Удалить»."
+                },
+            ));
+
+        let sec5 = section("5. Что можно скачивать и возможные ошибки")
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Поддерживаются только публичные ссылки Google Диска, открытые «для всех, у кого есть ссылка»: файлы (drive.google.com/file/d/…) и папки (drive.google.com/drive/folders/…). Приватные файлы и доступ по email не поддерживаются — они не найдутся (ошибка «файл или папка не найдены»)."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Обычные файлы качаются с докачкой, паузой/продолжением, проверкой MD5 и многопоточностью; папки обходятся рекурсивно, работают «Проверить новые файлы» и автопроверка. Документы Google (Документы, Таблицы, Презентации) и ярлыки пропускаются; если корень ссылки — такой документ или ярлык, задача завершится понятной ошибкой."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("«API-ключ Google не принят» — проверьте, что ключ скопирован целиком, Google Drive API включён в этом же проекте и в «API restrictions» выбран Google Drive API. Ключ можно пересоздать: APIs & Services → Credentials → ваш ключ → удалить и создать новый."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("«Google временно ограничил скачивание этого файла (квота Google)» — это ограничение Google на конкретный популярный файл, ключ тут не поможет; попробуйте скачать позже (обычно в течение суток)."),
+            )
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Лимиты Google Drive API для одного пользователя с запасом покрывают обычное скачивание; ключ можно не ограничивать по IP/сайтам. Не публикуйте ключ и не пересылайте его посторонним — при утечке удалите ключ в консоли и создайте новый."),
+            );
+
+        let body = div()
+            .id("google-help-scroll")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_y_scroll()
+            .max_h(px(540.))
+            .text_xs()
+            .text_color(pal.text)
+            .child(sec1)
+            .child(sec2)
+            .child(sec3)
+            .child(sec4)
+            .child(sec5);
+
+        div()
+            .id("google-help-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.google_help_open = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("google-help-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(640.))
+                    .max_w(relative(0.92))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Как получить API-ключ Google Диска"),
+                            )
+                            .child(Button::new("google-help-close").label("Закрыть").on_click(
+                                cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                    this.google_help_open = false;
                                     cx.notify();
                                 }),
                             )),

@@ -13,16 +13,17 @@
 use crate::download;
 use crate::events::EngineEvent;
 use crate::limits::{PathLocks, SpeedLimiter, TransferLimiter, TransferPermit};
+use crate::queue::{QueueSnapshot, TaskQueue, TaskSlot};
 use crate::upload;
 use crate::verify;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
+use tokio::sync::broadcast;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use yd_api::{DiskClient, MailRuClient, PublicSource, detect_public_link};
+use yd_api::{DiskClient, GoogleDriveClient, MailRuClient, PublicSource, detect_public_link};
 use yd_core::{
     CoreError, CoreResult, FileEntry, FileStatus, HashAlgo, Store, Task, TaskId, TaskKind,
     TaskOptions, TaskSource, TaskStatus, fs_path, path_key,
@@ -36,9 +37,12 @@ const TICK_INTERVAL: Duration = Duration::from_millis(250);
 /// Интервал сохранения сводки задачи в базу.
 const TASK_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Сколько задач скачивания/выгрузки могут работать одновременно; остальные
-/// ждут в очереди (`Queued`). Общий лимит передач файлов — настройка `concurrency`.
+/// Сколько задач скачивания/выгрузки работают одновременно по умолчанию;
+/// остальные ждут в очереди (`Queued`). Настраивается `max_active_tasks`
+/// (1..=MAX_ACTIVE_TASKS_MAX). Общий лимит передач файлов — настройка `concurrency`.
 pub const MAX_ACTIVE_TASKS: usize = 2;
+/// Верхняя граница настройки одновременно активных задач.
+pub const MAX_ACTIVE_TASKS_MAX: usize = 8;
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -53,6 +57,50 @@ pub fn now_unix_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// Максимальный джиттер расписания автопроверки (секунды): ±10% от
+/// интервала, но не больше 5 минут. Разносит проверки задач по времени,
+/// чтобы они не стартовали все в одну секунду.
+pub const AUTO_RESCAN_MAX_JITTER_SECS: i64 = 300;
+
+/// Детерминированный джиттер в диапазоне `[-max_jitter, +max_jitter]`:
+/// зависит от id задачи и seed (времени), новых зависимостей не требует.
+fn auto_rescan_jitter_secs(task_id: &str, seed: i64, max_jitter: i64) -> i64 {
+    if max_jitter <= 0 {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in task_id.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    for b in seed.to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    let span = (max_jitter as u64) * 2 + 1;
+    (h % span) as i64 - max_jitter
+}
+
+/// Время следующей автопроверки (Unix, секунды): интервал + джиттер ±10%
+/// (не больше 5 минут). Для больших папок, обход которых идёт дольше
+/// половины интервала, добавляется адаптивная пауза: не чаще чем через
+/// удвоенное время обхода, чтобы задача не сканировалась непрерывно.
+pub(crate) fn auto_rescan_next_at(
+    task_id: &str,
+    now_sec: i64,
+    interval_minutes: u32,
+    scan_duration: Duration,
+) -> i64 {
+    let interval_secs = interval_minutes.max(1) as i64 * 60;
+    let scan_ms = scan_duration.as_millis().min(i64::MAX as u128) as i64;
+    let scan_secs = scan_ms.saturating_add(999) / 1000;
+    let base = interval_secs.max(scan_secs.saturating_mul(2));
+    let jitter_cap = (base / 10).min(AUTO_RESCAN_MAX_JITTER_SECS);
+    let seed = now_sec ^ scan_secs.wrapping_mul(1_000_003);
+    let jitter = auto_rescan_jitter_secs(task_id, seed, jitter_cap);
+    now_sec + base + jitter
 }
 
 /// Настройки движка на запуск.
@@ -73,6 +121,8 @@ pub struct EngineConfig {
     pub upload_chunk_bytes: u64,
     /// Общий лимит скорости скачивания/выгрузки, КБ/с (0 — без ограничения).
     pub speed_limit_kbps: u32,
+    /// Сколько задач скачивания/выгрузки одновременно активны (по умолчанию 2).
+    pub max_active_tasks: usize,
 }
 
 impl Default for EngineConfig {
@@ -86,6 +136,7 @@ impl Default for EngineConfig {
             retry_max_delay: Duration::from_secs(30),
             upload_chunk_bytes: 16 * 1024 * 1024,
             speed_limit_kbps: 0,
+            max_active_tasks: MAX_ACTIVE_TASKS,
         }
     }
 }
@@ -97,6 +148,7 @@ impl From<&yd_core::AppSettings> for EngineConfig {
             verify_after_download: s.verify_after_download,
             keep_part_on_cancel: s.keep_part_on_cancel,
             speed_limit_kbps: s.speed_limit_kbps,
+            max_active_tasks: s.max_active_tasks.clamp(1, MAX_ACTIVE_TASKS_MAX),
             ..Self::default()
         }
     }
@@ -311,7 +363,18 @@ pub struct TaskRuntime {
     auto_next_at: std::sync::atomic::AtomicI64,
     /// Задачу удаляют из списка: в базу больше не пишем.
     removed: AtomicBool,
+    /// Накопленное время активной передачи, мс (только статус Running).
+    active_ms: AtomicU64,
+    /// Начало текущей активной сессии (статус Running); `None` — не идёт.
+    /// Время считается секундомером, а не тиками, — задержки тикера на
+    /// записи чекпоинтов не влияют на среднюю скорость.
+    active_since: Mutex<Option<Instant>>,
+    /// Байты, реально переданные по сети (без старых `.part` на диске).
+    active_bytes: AtomicU64,
     pub cancel: CancellationToken,
+    /// Рантайм задачи полностью остановлен (`finish` вызван): удаление с
+    /// файлами ждёт этого, чтобы не удалять файл, который ещё открыт воркером.
+    pub(crate) done: CancellationToken,
     stop_reason: AtomicU8,
     pub slots: OnceLock<Arc<Vec<FileSlot>>>,
     touched: Mutex<Vec<u32>>,
@@ -337,7 +400,11 @@ impl TaskRuntime {
             auto_interval: std::sync::atomic::AtomicU32::new(task.auto_rescan_interval_minutes),
             auto_next_at: std::sync::atomic::AtomicI64::new(task.auto_rescan_next_at.unwrap_or(0)),
             removed: AtomicBool::new(false),
+            active_ms: AtomicU64::new(task.active_ms),
+            active_since: Mutex::new(None),
+            active_bytes: AtomicU64::new(task.active_bytes),
             cancel: CancellationToken::new(),
+            done: CancellationToken::new(),
             stop_reason: AtomicU8::new(StopReason::None as u8),
             slots: OnceLock::new(),
             touched: Mutex::new(Vec::new()),
@@ -378,17 +445,64 @@ impl TaskRuntime {
         t.auto_rescan_interval_minutes = self.auto_interval.load(Ordering::Relaxed);
         let next = self.auto_next_at.load(Ordering::Relaxed);
         t.auto_rescan_next_at = if next > 0 { Some(next) } else { None };
+        t.active_ms = self.active_ms_now();
+        t.active_bytes = self.active_bytes.load(Ordering::Relaxed);
         t.updated_at = now_ms();
         t
     }
 
+    /// Запустить секундомер активного времени (переход в Running).
+    fn start_active_timer(&self) {
+        let mut g = self.active_since.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            *g = Some(Instant::now());
+        }
+    }
+
+    /// Остановить секундомер и начислить прошедшее время в `active_ms`.
+    fn stop_active_timer(&self) {
+        let mut g = self.active_since.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(since) = g.take() {
+            let dt_ms = crate::engine::active_gap_ms(since.elapsed());
+            if dt_ms > 0 {
+                self.active_ms.fetch_add(dt_ms, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Периодическая фиксация времени (раз в 250 мс): накапливаем дельту и
+    /// сдвигаем точку отсчёта, чтобы сон/зависание (>30 с) не засчитались.
+    fn sample_active_timer(&self) {
+        let mut g = self.active_since.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(since) = *g {
+            let now = Instant::now();
+            let dt_ms = crate::engine::active_gap_ms(now.duration_since(since));
+            *g = Some(now);
+            if dt_ms > 0 {
+                self.active_ms.fetch_add(dt_ms, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Активное время прямо сейчас: накопленное + текущая сессия (если идёт).
+    fn active_ms_now(&self) -> u64 {
+        let base = self.active_ms.load(Ordering::Relaxed);
+        let g = self.active_since.lock().unwrap_or_else(|e| e.into_inner());
+        match *g {
+            Some(since) => base.saturating_add(crate::engine::active_gap_ms(since.elapsed())),
+            None => base,
+        }
+    }
+
     fn request_pause(&self) {
+        self.stop_active_timer();
         self.stop_reason
             .store(StopReason::Paused as u8, Ordering::Relaxed);
         self.cancel.cancel();
     }
 
     fn request_cancel(&self) {
+        self.stop_active_timer();
         self.stop_reason
             .store(StopReason::Canceled as u8, Ordering::Relaxed);
         self.cancel.cancel();
@@ -470,6 +584,13 @@ pub fn add_task_bytes(rt: &TaskRuntime, delta: i64) {
         });
 }
 
+/// Учесть байты, реально переданные по сети (для средней скорости).
+/// Вызывается только при чтении чанка из ответа/отправке тела, не при
+/// докачке уже лежащего на диске `.part`.
+pub fn add_task_active_bytes(rt: &TaskRuntime, n: u64) {
+    rt.active_bytes.fetch_add(n, Ordering::Relaxed);
+}
+
 /// Итог выполнения задачи.
 enum RunOutcome {
     Completed,
@@ -492,11 +613,13 @@ pub struct Engine {
     speed: Arc<SpeedLimiter>,
     /// Блокировки локальных путей (две задачи не пишут один файл/`.part`).
     path_locks: PathLocks,
-    /// Очередь активных задач: не больше `MAX_ACTIVE_TASKS` одновременно.
-    task_slots: Arc<Semaphore>,
+    /// Явная очередь активных задач: не больше `max_active_tasks` одновременно,
+    /// порядок ожидания хранится в `TaskQueue` (позиции, перестановка, запуск сейчас).
+    queue: Arc<TaskQueue>,
     pub(crate) store: Arc<Store>,
     pub(crate) api: DiskClient,
     pub(crate) mailru: MailRuClient,
+    pub(crate) google: GoogleDriveClient,
     tasks: RwLock<HashMap<TaskId, Arc<TaskRuntime>>>,
     /// Задачи, для которых сейчас идёт проверка новых файлов (защита от
     /// одновременных перепроверок одной задачи).
@@ -510,16 +633,29 @@ impl Engine {
     }
 
     /// Движок с явными клиентами (Облако Mail.ru — со своим базовым адресом,
-    /// например на мок-сервер в тестах).
+    /// например на мок-сервер в тестах). Google Диск — с настройками по умолчанию.
     pub fn with_clients(
         store: Arc<Store>,
         api: DiskClient,
         mailru: MailRuClient,
         config: EngineConfig,
     ) -> Self {
+        Self::with_providers(store, api, mailru, GoogleDriveClient::new(), config)
+    }
+
+    /// Движок со всеми клиентами провайдеров (Mail.ru и Google Диск — со
+    /// своими базовыми адресами для тестов/моков).
+    pub fn with_providers(
+        store: Arc<Store>,
+        api: DiskClient,
+        mailru: MailRuClient,
+        google: GoogleDriveClient,
+        config: EngineConfig,
+    ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let limit = config.concurrency.max(1);
         let speed_limit_kbps = config.speed_limit_kbps;
+        let max_active = config.max_active_tasks.max(1);
         let default_concurrency = std::sync::atomic::AtomicUsize::new(limit);
         Self {
             config,
@@ -527,10 +663,11 @@ impl Engine {
             transfer: TransferLimiter::new(limit),
             speed: Arc::new(SpeedLimiter::new(speed_limit_kbps)),
             path_locks: PathLocks::new(),
-            task_slots: Arc::new(Semaphore::new(MAX_ACTIVE_TASKS)),
+            queue: TaskQueue::new(max_active),
             store,
             api,
             mailru,
+            google,
             tasks: RwLock::new(HashMap::new()),
             rescanning: Mutex::new(HashSet::new()),
             events,
@@ -584,22 +721,152 @@ impl Engine {
         self.path_locks.lock_for(path)
     }
 
-    /// Занять слот активной задачи (очередь задач; остальные ждут в `Queued`).
-    async fn acquire_task_slot(&self, rt: &TaskRuntime) -> Option<OwnedSemaphorePermit> {
-        if rt.cancel.is_cancelled() {
-            return None;
+    /// Занять слот активной задачи (явная очередь: позиция, перестановка).
+    async fn acquire_task_slot(self: &Arc<Self>, rt: &TaskRuntime) -> Option<TaskSlot> {
+        self.queue
+            .acquire(rt.task_id(), &rt.cancel, self.events.clone())
+            .await
+    }
+
+    /// Максимум одновременно активных задач.
+    pub fn max_active_tasks(&self) -> usize {
+        self.queue.limit()
+    }
+
+    /// Задать максимум одновременно активных задач (1..=8); действует сразу:
+    /// при повышении лимита ожидающие сразу занимают освободившиеся слоты,
+    /// при понижении активные задачи не прерываются.
+    pub fn set_max_active_tasks(&self, n: usize) {
+        let changed = self.queue.set_limit(n.clamp(1, MAX_ACTIVE_TASKS_MAX));
+        self.emit_task_changes(&changed);
+    }
+
+    /// Снимок очереди: лимит, активные и ожидающие задачи (в порядке запуска).
+    pub fn queue_snapshot(&self) -> QueueSnapshot {
+        self.queue.snapshot()
+    }
+
+    /// Позиция ожидающей задачи в очереди (1 — следующая на запуск).
+    pub fn queue_position(&self, task_id: &str) -> Option<usize> {
+        self.queue.position(task_id)
+    }
+
+    /// Перенести ожидающую задачу в начало очереди.
+    pub fn queue_promote(&self, task_id: &str) -> CoreResult<bool> {
+        let moved = self.queue.promote(task_id);
+        if moved {
+            let snap = self.queue.snapshot();
+            let mut ids = snap.waiting;
+            ids.extend(snap.active);
+            self.emit_task_changes(&ids);
         }
-        let permit = tokio::select! {
-            p = self.task_slots.clone().acquire_owned() => match p {
-                Ok(p) => p,
-                Err(_) => return None,
-            },
-            _ = rt.cancel.cancelled() => return None,
+        Ok(moved)
+    }
+
+    /// Запустить ожидающую задачу немедленно. Если все слоты заняты,
+    /// приостанавливает активную задачу (`preempt_task_id` или последнюю
+    /// получившую слот) и ставит выбранную первой на очередь. Возвращает id
+    /// приостановленной задачи (None — слот был свободен).
+    pub fn start_now(
+        &self,
+        task_id: &str,
+        preempt_task_id: Option<&str>,
+    ) -> CoreResult<Option<String>> {
+        let snap = self.queue.snapshot();
+        if snap.active.iter().any(|id| id == task_id) {
+            return Ok(None);
+        }
+        if !snap.waiting.iter().any(|id| id == task_id) {
+            return Err(CoreError::InvalidInput("задача не в очереди".into()));
+        }
+        // Сначала в начало очереди, затем пытаемся выдать свободные слоты.
+        self.queue.promote(task_id);
+        let started = self.queue.pump();
+        if started.iter().any(|id| id == task_id) {
+            let snap = self.queue.snapshot();
+            let mut ids = snap.waiting;
+            ids.extend(snap.active);
+            self.emit_task_changes(&ids);
+            return Ok(None);
+        }
+        let preempt = match preempt_task_id {
+            Some(pid) => {
+                if pid == task_id {
+                    return Err(CoreError::InvalidInput(
+                        "нельзя приостановить саму запускаемую задачу".into(),
+                    ));
+                }
+                if !snap.active.iter().any(|id| id == pid) {
+                    return Err(CoreError::InvalidInput(
+                        "выбранная для приостановки задача не активна".into(),
+                    ));
+                }
+                pid.to_string()
+            }
+            None => snap.active.last().cloned().ok_or_else(|| {
+                CoreError::InvalidInput("нет активной задачи для приостановки".into())
+            })?,
         };
-        if rt.cancel.is_cancelled() {
-            return None;
+        self.pause(&preempt)?;
+        let snap = self.queue.snapshot();
+        let mut ids = snap.waiting;
+        ids.extend(snap.active);
+        self.emit_task_changes(&ids);
+        Ok(Some(preempt))
+    }
+
+    /// Поставить на паузу все активные и ожидающие задачи; вернуть сколько
+    /// затронуто. Ожидающие паузятся первыми, чтобы не стартовать слоты.
+    pub fn pause_all(&self) -> CoreResult<u32> {
+        let tasks = self.store.list_tasks()?;
+        let mut targets: Vec<(bool, String)> = tasks
+            .iter()
+            .filter_map(|t| {
+                let status = self
+                    .runtime(&t.id)
+                    .map(|rt| rt.status())
+                    .unwrap_or(t.status);
+                if status == TaskStatus::Queued || status.is_active() {
+                    Some((status == TaskStatus::Queued, t.id.clone()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        // Ожидающие — первыми (true < false), чтобы активные не успели
+        // поднять новую задачу из очереди во время паузы.
+        targets.sort_by_key(|(waiting, _)| !*waiting);
+        let mut n = 0u32;
+        for (_, id) in targets {
+            if self.pause(&id).is_ok() {
+                n += 1;
+            }
         }
-        Some(permit)
+        Ok(n)
+    }
+
+    /// Продолжить все задачи на паузе (в порядке создания, старые первыми).
+    pub async fn resume_all(self: &Arc<Self>) -> CoreResult<u32> {
+        let mut tasks = self.store.list_tasks()?;
+        tasks.reverse();
+        let mut n = 0u32;
+        for t in tasks {
+            if t.status != TaskStatus::Paused {
+                continue;
+            }
+            if self.start_dispatch(&t.id).await.is_ok() {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    fn emit_task_changes(&self, ids: &[String]) {
+        for id in ids {
+            self.emit(EngineEvent::TaskChanged {
+                task_id: id.clone(),
+            });
+        }
     }
 
     pub fn api(&self) -> &DiskClient {
@@ -609,6 +876,11 @@ impl Engine {
     /// Клиент публичного API Облака Mail.ru.
     pub fn mailru(&self) -> &MailRuClient {
         &self.mailru
+    }
+
+    /// Клиент Google Drive API (публичные ссылки, API-ключ пользователя).
+    pub fn google(&self) -> &GoogleDriveClient {
+        &self.google
     }
 
     pub fn store(&self) -> &Arc<Store> {
@@ -783,6 +1055,7 @@ impl Engine {
         let public_key = match detect_public_link(url) {
             Ok(PublicSource::Yandex { key }) => key,
             Ok(PublicSource::MailRu { weblink }) => weblink,
+            Ok(PublicSource::GoogleDrive { file_id }) => file_id,
             Err(e) => {
                 return Err(CoreError::InvalidInput(format!(
                     "ссылка не распознана: {e}"
@@ -817,6 +1090,8 @@ impl Engine {
             auto_rescan_enabled: false,
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
+            active_ms: 0,
+            active_bytes: 0,
         };
         self.store.upsert_task(&task)?;
         Ok(id)
@@ -853,20 +1128,22 @@ impl Engine {
                 ));
             }
         }
+        let scan_started = Instant::now();
         let res = self.rescan_download_inner(task_id).await;
+        let scan_duration = scan_started.elapsed();
         self.rescanning
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(task_id);
-        if res.is_ok() {
-            self.reschedule_auto_after_rescan(task_id);
-        }
+        // Пересчитываем и после ошибки: иначе при долгом неудачном обходе
+        // next_at остаётся в прошлом и следующий тик сразу повторит попытку.
+        self.reschedule_auto_after_rescan(task_id, scan_duration);
         res
     }
 
-    /// Запланировать следующую автопроверку после успешного обхода (ручного
-    /// или автоматического), если для задачи она включена.
-    fn reschedule_auto_after_rescan(&self, task_id: &str) {
+    /// Запланировать следующую автопроверку после обхода (ручного или
+    /// автоматического), если для задачи она включена.
+    fn reschedule_auto_after_rescan(&self, task_id: &str, scan_duration: Duration) {
         let Some(task) = self.store.get_task(task_id).ok().flatten() else {
             return;
         };
@@ -880,7 +1157,7 @@ impl Engine {
                 yd_core::AUTO_RESCAN_MAX_MINUTES,
             )
             .max(1);
-        let next = now_unix_secs() + interval as i64 * 60;
+        let next = auto_rescan_next_at(task_id, now_unix_secs(), interval, scan_duration);
         if let Err(e) = self.persist_task_auto(task_id, true, interval, Some(next)) {
             tracing::warn!(task = %task_id, error = %e, "не удалось перенести следующую автопроверку");
         }
@@ -962,7 +1239,12 @@ impl Engine {
             )));
         }
         let next_at = if enabled {
-            Some(now_unix_secs() + interval as i64 * 60)
+            Some(auto_rescan_next_at(
+                task_id,
+                now_unix_secs(),
+                interval,
+                Duration::ZERO,
+            ))
         } else {
             None
         };
@@ -1000,7 +1282,7 @@ impl Engine {
                     yd_core::AUTO_RESCAN_MAX_MINUTES,
                 )
                 .max(1);
-            let next = now_sec + interval as i64 * 60;
+            let next = auto_rescan_next_at(&t.id, now_sec, interval, Duration::ZERO);
             if self
                 .persist_task_auto(&t.id, true, interval, Some(next))
                 .is_err()
@@ -1104,6 +1386,18 @@ impl Engine {
                 download::scan_mailru(
                     self,
                     weblink,
+                    preserve_root,
+                    task_id,
+                    None,
+                    &cancel,
+                    |_, _| {},
+                )
+                .await
+            }
+            PublicSource::GoogleDrive { file_id } => {
+                download::scan_google(
+                    self,
+                    file_id,
                     preserve_root,
                     task_id,
                     None,
@@ -1283,6 +1577,8 @@ impl Engine {
             auto_rescan_enabled: false,
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
+            active_ms: 0,
+            active_bytes: 0,
         };
         self.store.upsert_task(&task)?;
         Ok(id)
@@ -1305,8 +1601,15 @@ impl Engine {
     }
 
     fn set_status(&self, rt: &Arc<TaskRuntime>, status: TaskStatus) -> CoreResult<()> {
+        let old = rt.status();
+        if old == TaskStatus::Running && status != TaskStatus::Running {
+            rt.stop_active_timer();
+        }
         rt.status
             .store(task_status_to_u8(status), Ordering::Relaxed);
+        if old != TaskStatus::Running && status == TaskStatus::Running {
+            rt.start_active_timer();
+        }
         if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
             tracing::warn!("не удалось сохранить статус задачи: {e}");
         }
@@ -1799,7 +2102,7 @@ impl Engine {
         if let Some(t) = self.store.get_task(task_id)? {
             let files = self.store.list_files(task_id)?;
             for f in files {
-                if f.status != FileStatus::Done {
+                if f.status != FileStatus::Done && f.status != FileStatus::Skipped {
                     let target = t.dest_dir.join(&f.local_rel);
                     let _ = std::fs::remove_file(fs_path(&verify::part_path(&target)));
                 }
@@ -1812,9 +2115,58 @@ impl Engine {
         Ok(())
     }
 
-    /// При старте приложения: активные задачи (Running/Scanning/Verifying)
-    /// переводятся в Paused, файлы `Downloading/Verifying` — в `Paused`.
-    /// Возвращает число затронутых задач.
+    /// Удалить задачу вместе со скачанными файлами: только для скачивания.
+    /// Останавливает рантайм и ждёт его завершения, затем удаляет только файлы,
+    /// записанные в задаче (готовые и `.part`), пустые папки под `dest_dir`
+    /// (саму папку скачивания не трогаем). Исходные файлы выгрузки не удаляются.
+    pub async fn remove_with_files(self: &Arc<Self>, task_id: &str) -> CoreResult<u64> {
+        let Some(task) = self.store.get_task(task_id)? else {
+            return Err(CoreError::NotFound(format!("задача {task_id}")));
+        };
+        if task.kind != TaskKind::Download {
+            return Err(CoreError::InvalidInput(
+                "удалить вместе с файлами можно только задачу скачивания".into(),
+            ));
+        }
+        let rt = self
+            .tasks
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(task_id);
+        if let Some(rt) = rt {
+            rt.request_remove();
+            let done = rt.done.clone();
+            if tokio::time::timeout(Duration::from_secs(30), done.cancelled())
+                .await
+                .is_err()
+            {
+                return Err(CoreError::InvalidInput(format!(
+                    "задача {task_id} не остановилась за 30 с — файлы не тронуты, повторите удаление позже"
+                )));
+            }
+        }
+        // Список файлов читаем после остановки рантайма: активный обход мог
+        // успеть добавить записи между первым чтением и отменой.
+        let files = self.store.list_files(task_id)?;
+        let dest = task.dest_dir.clone();
+        let removed_files =
+            tokio::task::spawn_blocking(move || delete_download_files(&dest, &files))
+                .await
+                .unwrap_or(0);
+        // Удаляем запись задачи и её файлы из Store (основные файлы уже удалены).
+        self.remove(task_id)?;
+        tracing::info!(
+            task = %task_id,
+            files = removed_files,
+            "задача удалена вместе с файлами"
+        );
+        Ok(removed_files)
+    }
+
+    /// При старте приложения: незавершённые задачи (Running/Scanning/Verifying,
+    /// а также ждущие слот Queued) переводятся в Paused, файлы
+    /// `Downloading/Verifying/Uploading` — в `Paused`. Возвращает число
+    /// затронутых задач.
     pub fn recover_on_startup(&self) -> CoreResult<usize> {
         let tasks = self.store.list_tasks()?;
         // Миграция: раньше у выгрузки конфликт 409 (файл уже на Диске) писался
@@ -1838,7 +2190,9 @@ impl Engine {
         }
         let mut n = 0usize;
         for mut t in tasks {
-            if !t.status.is_active() {
+            // Queued после перезапуска не имеет рантайма и сам никогда не
+            // стартует — переводим в Paused, как и активные задачи.
+            if !t.status.is_active() && t.status != TaskStatus::Queued {
                 continue;
             }
             let files = self.store.list_files(&t.id)?;
@@ -1866,6 +2220,19 @@ impl Engine {
     // ---------- Координатор загрузки ----------
 
     async fn run_download(self: Arc<Self>, rt: Arc<TaskRuntime>) {
+        // Название задачи — имя корня ссылки. Пока задача ждёт слот (или идёт
+        // обход), запрашиваем его отдельным лёгким запросом метаданных, чтобы
+        // в очереди и окне «Запустить сейчас» было имя, а не «Задача <id>».
+        let need_title = rt.slots.get().is_none()
+            && rt.title.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+            && rt.task_base().title.is_none();
+        if need_title {
+            let engine = self.clone();
+            let rt_title = rt.clone();
+            tokio::spawn(async move {
+                engine.prefetch_root_title(&rt_title).await;
+            });
+        }
         let Some(slot) = self.acquire_task_slot(&rt).await else {
             self.finish(&rt, stop_outcome(&rt)).await;
             return;
@@ -1873,6 +2240,64 @@ impl Engine {
         let outcome = self.download_coordinator(&rt).await;
         self.finish(&rt, outcome).await;
         drop(slot);
+    }
+
+    /// Имя корня публичной ссылки одним запросом метаданных (без обхода).
+    async fn fetch_public_root_title(&self, source: &PublicSource) -> Option<String> {
+        let name = match source {
+            PublicSource::Yandex { key } => self
+                .api
+                .public_meta(key, None, 1, 0)
+                .await
+                .ok()
+                .and_then(|r| r.name),
+            PublicSource::MailRu { weblink } => {
+                self.mailru.meta(weblink).await.ok().map(|m| m.name)
+            }
+            PublicSource::GoogleDrive { file_id } => {
+                self.google.meta(file_id).await.ok().map(|m| m.name)
+            }
+        }?;
+        let name = name.trim().to_string();
+        if name.is_empty() { None } else { Some(name) }
+    }
+
+    /// Подставить имя корня ссылки в название задачи, если его ещё нет:
+    /// пользователь не переименовал задачу и обход не успел задать своё.
+    async fn prefetch_root_title(&self, rt: &Arc<TaskRuntime>) {
+        let TaskSource::PublicLink { url, public_key } = &rt.task_base().source else {
+            return;
+        };
+        let source = detect_public_link(url).unwrap_or(PublicSource::Yandex {
+            key: public_key.clone(),
+        });
+        let Some(name) = self.fetch_public_root_title(&source).await else {
+            return;
+        };
+        if rt.is_removed() {
+            return;
+        }
+        let task_id = rt.task_id().to_string();
+        let current = self.runtime(&task_id).is_some_and(|r| Arc::ptr_eq(&r, rt));
+        let mut updated = false;
+        if current {
+            let mut title = rt.title.lock().unwrap_or_else(|e| e.into_inner());
+            if title.is_some() || rt.task_base().title.is_some() {
+                return;
+            }
+            *title = Some(name.clone());
+            updated = true;
+        }
+        // Только поле title отдельной транзакцией: параллельное завершение
+        // задачи не потеряет статус/счётчики и не вернёт «Scanning».
+        match self.store.set_task_title_if_empty(&task_id, &name) {
+            Ok(true) => updated = true,
+            Ok(false) => {}
+            Err(e) => tracing::warn!("не удалось сохранить название задачи: {e}"),
+        }
+        if updated {
+            self.emit(EngineEvent::TaskChanged { task_id });
+        }
     }
 
     async fn download_coordinator(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> RunOutcome {
@@ -1934,6 +2359,18 @@ impl Engine {
                     download::scan_mailru(
                         self,
                         weblink,
+                        preserve_root,
+                        &task_id,
+                        checkpoint,
+                        &rt.cancel,
+                        on_progress,
+                    )
+                    .await
+                }
+                PublicSource::GoogleDrive { file_id } => {
+                    download::scan_google(
+                        self,
+                        file_id,
                         preserve_root,
                         &task_id,
                         checkpoint,
@@ -2023,23 +2460,8 @@ impl Engine {
             let source = detect_public_link(url).unwrap_or(PublicSource::Yandex {
                 key: public_key.clone(),
             });
-            let name = match &source {
-                PublicSource::Yandex { key } => self
-                    .api
-                    .public_meta(key, None, 1, 0)
-                    .await
-                    .ok()
-                    .and_then(|r| r.name),
-                PublicSource::MailRu { weblink } => self
-                    .mailru
-                    .meta(weblink)
-                    .await
-                    .ok()
-                    .map(|m| m.name)
-                    .filter(|n| !n.trim().is_empty()),
-            };
-            if let Some(name) = name {
-                rt.set_title(Some(name.trim().to_string()));
+            if let Some(name) = self.fetch_public_root_title(&source).await {
+                rt.set_title(Some(name));
                 if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
                     tracing::warn!("не удалось сохранить название задачи: {e}");
                 }
@@ -2459,6 +2881,10 @@ impl Engine {
     }
 
     async fn finish(&self, rt: &Arc<TaskRuntime>, outcome: RunOutcome) {
+        // Воркеры уже завершены (join в координаторе) — файлы закрыты; будим
+        // тех, кто ждёт остановки перед удалением файлов задачи.
+        rt.stop_active_timer();
+        rt.done.cancel();
         if rt.is_removed() {
             // Задачу удалили из списка — в базу ничего не пишем (чекпоинт
             // обхода, если его успел сохранить обход, тоже убираем).
@@ -2561,14 +2987,122 @@ fn stop_outcome(rt: &TaskRuntime) -> RunOutcome {
     }
 }
 
+/// Удалить файлы задачи скачивания (готовые и `.part`) и опустевшие папки
+/// под `dest_dir`; сама папка скачивания и чужие файлы не трогаются.
+fn delete_download_files(dest_dir: &std::path::Path, files: &[FileEntry]) -> u64 {
+    let mut deleted = 0u64;
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for f in files {
+        // Только относительные пути внутри dest_dir — никаких `..`/корней.
+        if f.local_rel.as_os_str().is_empty()
+            || !f
+                .local_rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            continue;
+        }
+        if f.status == FileStatus::Skipped {
+            // Пользователь выбрал «не скачивать»: файл (и возможный чужой
+            // файл с тем же именем) не принадлежит задаче — не трогаем.
+            continue;
+        }
+        let target = dest_dir.join(&f.local_rel);
+        let part = verify::part_path(&target);
+        let mut touched = false;
+        // Готовый файл задачи удаляем только у Done. Для Skipped (пользователь
+        // выбрал «не скачивать») и недокачанных итогового файла нет — там может
+        // лежать чужой файл с тем же именем, его не трогаем.
+        if f.status == FileStatus::Done {
+            match std::fs::remove_file(fs_path(&target)) {
+                Ok(()) => {
+                    deleted += 1;
+                    touched = true;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!("не удалось удалить файл {}: {e}", target.display());
+                }
+            }
+        }
+        match std::fs::remove_file(fs_path(&part)) {
+            Ok(()) => touched = true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!("не удалось удалить файл {}: {e}", part.display());
+            }
+        }
+        if touched {
+            let mut cur = target.parent();
+            while let Some(dir) = cur {
+                if dir == dest_dir || !dir.starts_with(dest_dir) {
+                    break;
+                }
+                dirs.push(dir.to_path_buf());
+                cur = dir.parent();
+            }
+        }
+    }
+    // Сначала самые глубокие папки; непустые remove_dir просто не тронет.
+    dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    dirs.dedup();
+    for dir in dirs {
+        let _ = std::fs::remove_dir(fs_path(&dir));
+    }
+    deleted
+}
+
 /// Тикер: 4 раза в секунду шлёт прогресс, сбрасывает «грязные» файлы,
 /// раз в секунду сохраняет сводку задачи.
+/// Разрыв между замерами активного времени, который ещё считаем работой.
+/// Больше 30 секунд — сон/зависание, это время не начисляем.
+const MAX_ACTIVE_TICK_GAP: Duration = Duration::from_secs(30);
+
+/// Сколько миллисекунд активного времени начислить за интервал.
+fn active_gap_ms(dt: Duration) -> u64 {
+    if dt > MAX_ACTIVE_TICK_GAP {
+        0
+    } else {
+        dt.as_millis() as u64
+    }
+}
+
+/// Лёгкий таймер активного времени: только спит и накапливает дельты, без
+/// записи в базу. Отдельно от `ticker_loop`, чтобы fsync-чекпоинты не
+/// задерживали учёт времени.
+async fn active_timer_loop(rt: Arc<TaskRuntime>, stop: CancellationToken) {
+    let mut tick = tokio::time::interval(TICK_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            _ = tick.tick() => {
+                if rt.status() == TaskStatus::Running && !rt.cancel.is_cancelled() {
+                    rt.sample_active_timer();
+                }
+            }
+        }
+    }
+}
+
 async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: CancellationToken) {
     let mut tick = tokio::time::interval(TICK_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_bytes = rt.done_bytes.load(Ordering::Relaxed);
     let mut last_t = Instant::now();
     let mut last_persist = Instant::now();
+
+    // Активное время считает отдельный лёгкий таймер (секундомер в TaskRuntime):
+    // тикер может надолго застрять на записи чекпоинтов, но на среднюю скорость
+    // это больше не влияет.
+    let timer_stop = stop.child_token();
+    let timer = {
+        let rt = rt.clone();
+        let stop = timer_stop.clone();
+        tokio::spawn(async move {
+            active_timer_loop(rt, stop).await;
+        })
+    };
 
     loop {
         tokio::select! {
@@ -2579,7 +3113,8 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
                 }
                 let now = Instant::now();
                 let done_bytes = rt.done_bytes.load(Ordering::Relaxed);
-                let dt = now.duration_since(last_t).as_secs_f64().max(0.001);
+                let dt_dur = now.duration_since(last_t);
+                let dt = dt_dur.as_secs_f64().max(0.001);
                 let bps = ((done_bytes.saturating_sub(last_bytes) as f64) / dt) as u64;
                 let _ = engine.events.send(EngineEvent::Progress {
                     task_id: rt.task_id().to_string(),
@@ -2602,6 +3137,8 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
                     }
                 }
                 if now.duration_since(last_persist) >= TASK_PERSIST_INTERVAL {
+                    // active_ms должен попасть в базу не позже секундного
+                    // чекпоинта, даже если с прошлой записи изменилось только оно.
                     let eng = engine.clone();
                     let rt2 = rt.clone();
                     match tokio::task::spawn_blocking(move || {
@@ -2619,5 +3156,71 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
                 last_t = now;
             }
         }
+    }
+    timer_stop.cancel();
+    let _ = timer.await;
+}
+
+#[cfg(test)]
+mod auto_rescan_schedule_tests {
+    use super::*;
+
+    #[test]
+    fn jitter_is_deterministic_and_within_bounds() {
+        for id in ["a", "task-1", "task-2", "очень-длинный-id"] {
+            let j1 = auto_rescan_jitter_secs(id, 1_000, 30);
+            let j2 = auto_rescan_jitter_secs(id, 1_000, 30);
+            assert_eq!(j1, j2);
+            assert!((-30..=30).contains(&j1), "{id}: {j1}");
+        }
+        let values: std::collections::HashSet<i64> = (0..20)
+            .map(|i| auto_rescan_jitter_secs(&format!("task-{i}"), 1_000, 30))
+            .collect();
+        assert!(
+            values.len() > 1,
+            "джиттер должен различаться у разных задач"
+        );
+        assert_eq!(auto_rescan_jitter_secs("a", 1_000, 0), 0);
+    }
+
+    #[test]
+    fn active_gap_skips_sleep_and_counts_work() {
+        assert_eq!(active_gap_ms(Duration::from_millis(250)), 250);
+        assert_eq!(
+            active_gap_ms(Duration::from_millis(8_000)),
+            8_000,
+            "длинный рабочий интервал не должен терять активное время"
+        );
+        assert_eq!(active_gap_ms(Duration::from_secs(31)), 0, "сон больше 30 с");
+        assert_eq!(active_gap_ms(Duration::from_secs(30)), 30_000);
+    }
+
+    #[test]
+    fn next_at_uses_interval_and_jitter_for_short_scan() {
+        let now = 10_000;
+        let next = auto_rescan_next_at("task", now, 15, Duration::from_secs(1));
+        let delta = next - now;
+        assert!((810..=990).contains(&delta), "15 мин ±10%: {delta}");
+    }
+
+    #[test]
+    fn next_at_adds_adaptive_pause_for_long_scan() {
+        let now = 10_000;
+        // Интервал 1 мин, но обход шёл 90 с: следующая проверка не раньше
+        // чем через 180 с ± 10%, а не сразу после окончания.
+        let next = auto_rescan_next_at("big-folder", now, 1, Duration::from_secs(90));
+        let delta = next - now;
+        assert!((162..=198).contains(&delta), "адаптивная пауза: {delta}");
+    }
+
+    #[test]
+    fn next_at_caps_jitter_for_long_interval() {
+        let now = 10_000;
+        let next = auto_rescan_next_at("task", now, 1440, Duration::ZERO);
+        let delta = next - now;
+        assert!(
+            (86_100..=86_700).contains(&delta),
+            "сутки ± 5 минут: {delta}"
+        );
     }
 }

@@ -7,6 +7,11 @@ use crate::snapshot::*;
 use crate::theme::*;
 use crate::util::*;
 
+/// Подсказка у поля интервала автопроверки.
+const AUTO_RESCAN_HINT: &str = "1–2 мин — слишком часто: на большой папке риск ограничений Яндекса (429). Лучше 15 минут и больше.";
+/// Предупреждение под полем, когда выбран слишком частый интервал.
+const AUTO_RESCAN_FREQ_WARNING: &str = "Слишком частый интервал: на большой публичной папке программа будет почти непрерывно обходить список файлов и может получить ограничение частоты запросов (429). Для больших папок лучше 15 минут и больше.";
+
 impl Root {
     /// Перепроверить публичную ссылку задачи на новые файлы (в фоне).
     /// Активная задача на время обхода приостанавливается, затем продолжается.
@@ -250,6 +255,10 @@ impl Root {
                                     cx.stop_propagation()
                                 }),
                             )
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(AUTO_RESCAN_HINT)
+                                    .build(window, cx)
+                            })
                             .child(Input::new(&self.auto_min_input)),
                     )
                     .child("мин")
@@ -287,6 +296,16 @@ impl Root {
                         presets
                     }),
             )
+            .child(if interval <= 2 {
+                div()
+                    .text_xs()
+                    .text_color(pal.err)
+                    .whitespace_normal()
+                    .child(AUTO_RESCAN_FREQ_WARNING)
+                    .into_any_element()
+            } else {
+                div().into_any_element()
+            })
             .child(
                 div()
                     .text_xs()
@@ -333,6 +352,38 @@ impl Root {
                         this.act(ok, move |svc| async move {
                             svc.pause(&id).await.map_err(|e| e.to_string())
                         });
+                        cx.notify();
+                    })),
+            );
+        }
+        if status == TaskStatus::Queued {
+            let wait_pos = self.queue.waiting.iter().position(|x| x == id);
+            if matches!(wait_pos, Some(p) if p > 0) {
+                let id1 = id.to_string();
+                let name1 = name.clone();
+                row = row.child(
+                    Button::new("act-promote")
+                        .label("В начало очереди")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            let id1 = id1.clone();
+                            let name1 = name1.clone();
+                            this.act(
+                                format!("В начало очереди: {name1}"),
+                                move |svc| async move {
+                                    svc.promote_task(&id1).map_err(|e| e.to_string())
+                                },
+                            );
+                            cx.notify();
+                        })),
+                );
+            }
+            let id1 = id.to_string();
+            let name1 = name.clone();
+            row = row.child(
+                Button::new("act-start-now")
+                    .label("Запустить сейчас")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.confirm_start_now = Some((id1.clone(), name1.clone()));
                         cx.notify();
                     })),
             );
@@ -457,7 +508,7 @@ impl Root {
                 .danger()
                 .label("Удалить")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                    this.confirm_delete = Some((id.clone(), name.clone()));
+                    this.confirm_delete = Some((id.clone(), name.clone(), false));
                     cx.notify();
                 })),
         );
@@ -492,11 +543,14 @@ impl Root {
         let status = t.status;
         let sc = task_status_color(status, pal);
         let remaining = t.total_bytes.saturating_sub(t.done_bytes);
-        let speed_text = match self.speed_mbits() {
-            Some(v) if v >= 100.0 => format!("{v:.0} Мбит/с"),
-            Some(v) => format!("{v:.1} Мбит/с"),
-            None => "—".to_string(),
-        };
+        let speed_text = self
+            .speed_mbits()
+            .map(format_speed_mbps)
+            .unwrap_or_else(|| "—".to_string());
+        let avg_speed_text = t
+            .average_speed_bps()
+            .map(|bps| format_speed_mbps(bps * 8.0 / 1_000_000.0))
+            .unwrap_or_else(|| "—".to_string());
         let dest = t.dest_dir.clone();
         let link_url = task_url(t);
         let title_text = task_title(t);
@@ -517,6 +571,14 @@ impl Root {
             dest.display().to_string()
         };
         let is_upload = t.kind == yd_core::TaskKind::Upload;
+        let status_label = if status == TaskStatus::Queued {
+            match self.queue.waiting.iter().position(|id| id == &t.id) {
+                Some(pos) => format!("в очереди · {}-й", pos + 1),
+                None => "в очереди".to_string(),
+            }
+        } else {
+            task_status_text(status, is_upload).to_string()
+        };
 
         let mut col = div()
             .w_full()
@@ -561,7 +623,7 @@ impl Root {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .whitespace_nowrap()
                                             .text_color(sc)
-                                            .child(task_status_text(status, is_upload)),
+                                            .child(status_label),
                                     ),
                             )
                             .child(match &t.source {
@@ -708,7 +770,8 @@ impl Root {
                         format!("{} из {}", t.done_files, t.total_files),
                         "файлов скачано",
                     ))
-                    .child(stat(speed_text, "скорость")),
+                    .child(stat(speed_text, "скорость"))
+                    .child(stat(avg_speed_text, "средняя скорость")),
             )
             .child(
                 div()

@@ -113,6 +113,29 @@ impl Store {
         Ok(())
     }
 
+    /// Записать название задачи, только если оно ещё пустое (одна транзакция:
+    /// не перезаписывает статус/счётчики, изменённые параллельно завершением).
+    /// Возвращает `true`, если название записано.
+    pub fn set_task_title_if_empty(&self, id: &str, title: &str) -> CoreResult<bool> {
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(TASKS)?;
+            let raw = match table.get(id)? {
+                Some(v) => v.value().to_vec(),
+                None => return Ok(false),
+            };
+            let mut task: Task = serde_json::from_slice(&raw)?;
+            if task.title.is_some() {
+                return Ok(false);
+            }
+            task.title = Some(title.to_string());
+            let bytes = serde_json::to_vec(&task)?;
+            table.insert(id, bytes.as_slice())?;
+        }
+        write_txn.commit()?;
+        Ok(true)
+    }
+
     pub fn get_task(&self, id: &str) -> CoreResult<Option<Task>> {
         let read_txn = self.db.begin_read()?;
         let table = read_txn.open_table(TASKS)?;
@@ -426,6 +449,8 @@ mod tests {
             auto_rescan_enabled: false,
             auto_rescan_interval_minutes: crate::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
+            active_ms: 0,
+            active_bytes: 0,
         }
     }
 
@@ -531,6 +556,16 @@ mod tests {
         assert!(store.get_scan_checkpoint("t2").unwrap().is_some());
         store.delete_scan_checkpoint("t2").unwrap();
         assert!(store.get_scan_checkpoint("t2").unwrap().is_none());
+    }
+
+    #[test]
+    fn old_task_json_without_active_ms_loads_as_zero() {
+        let mut v = serde_json::to_value(sample_task("old", 1)).unwrap();
+        v.as_object_mut().unwrap().remove("active_ms");
+        v.as_object_mut().unwrap().remove("active_bytes");
+        let old: Task = serde_json::from_value(v).unwrap();
+        assert_eq!(old.active_ms, 0);
+        assert_eq!(old.active_bytes, 0);
     }
 
     #[test]

@@ -84,6 +84,9 @@ pub struct PublishResponse {
 pub struct SettingsPatch {
     #[serde(default)]
     pub concurrency: Option<usize>,
+    /// Максимум одновременно активных задач (1–8).
+    #[serde(default)]
+    pub max_active_tasks: Option<usize>,
     #[serde(default)]
     pub verify_after_download: Option<bool>,
     #[serde(default)]
@@ -92,6 +95,9 @@ pub struct SettingsPatch {
     pub preserve_root_folder: Option<bool>,
     #[serde(default)]
     pub overwrite_uploads: Option<bool>,
+    /// Показывать зону drag-n-drop в левой панели (выгрузка на Яндекс.Диск).
+    #[serde(default)]
+    pub show_drop_zone: Option<bool>,
     #[serde(default)]
     pub default_dest_dir: Option<PathBuf>,
     #[serde(default)]
@@ -109,6 +115,11 @@ pub struct SettingsPatch {
     /// Секрет приложения Яндекс OAuth (device flow); пустая строка — очистить.
     #[serde(default)]
     pub oauth_client_secret: Option<String>,
+    /// API-ключ Google Диска (для публичных ссылок drive.google.com); пустая
+    /// строка — очистить. Хранится в диспетчере учётных данных Windows, в
+    /// state.db и ответы API не попадает.
+    #[serde(default)]
+    pub google_api_key: Option<String>,
     /// Проверять обновления на GitHub при запуске программы.
     #[serde(default)]
     pub check_updates_on_start: Option<bool>,
@@ -216,6 +227,38 @@ pub struct OkResponse {
     pub ok: bool,
 }
 
+/// Очередь задач: лимит, активные (в порядке получения слота) и ожидающие
+/// (в порядке запуска; первая — следующая).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueueStatus {
+    pub limit: usize,
+    pub active: Vec<String>,
+    pub waiting: Vec<String>,
+}
+
+/// Запрос `POST /api/v1/tasks/{id}/start-now`: какую активную задачу
+/// приостановить, чтобы запустить выбранную немедленно (`None` — последнюю
+/// получившую слот).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct StartNowRequest {
+    #[serde(default)]
+    pub preempt_task_id: Option<String>,
+}
+
+/// Ответ `POST /api/v1/tasks/{id}/start-now`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct StartNowResponse {
+    /// id приостановленной активной задачи; `None` — слот был свободен.
+    #[serde(default)]
+    pub preempted_task_id: Option<String>,
+}
+
+/// Ответ `POST /api/v1/queue/pause-all` и `/resume-all`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct QueueActionResponse {
+    pub affected: u32,
+}
+
 /// Запрос `POST /api/v1/tasks/{id}/auto-rescan`: включить/выключить
 /// автопроверку новых файлов и задать интервал в минутах.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -250,6 +293,9 @@ pub struct SettingsResponse {
     /// ни в loopback API, ни в MCP-инструмент `yd_get_settings`).
     #[serde(default)]
     pub oauth_client_secret_set: bool,
+    /// Задан ли API-ключ Google Диска (само значение наружу не уходит).
+    #[serde(default)]
+    pub google_api_key_set: bool,
 }
 
 /// Результат проверки обновлений (`GET /api/v1/updates`).

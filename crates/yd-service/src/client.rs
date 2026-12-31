@@ -145,6 +145,56 @@ impl ControlClient {
         self.action(task_id, "verify").await
     }
 
+    /// Снимок очереди задач.
+    pub async fn queue(&self) -> Result<QueueStatus, ControlError> {
+        let resp = self
+            .req(reqwest::Method::GET, "/api/v1/queue")
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Перенести ожидающую задачу в начало очереди.
+    pub async fn promote_task(&self, task_id: &str) -> Result<(), ControlError> {
+        self.action(task_id, "promote").await
+    }
+
+    /// Запустить ожидающую задачу сейчас (при необходимости приостановив
+    /// активную `preempt_task_id` или последнюю получившую слот).
+    pub async fn start_now_task(
+        &self,
+        task_id: &str,
+        preempt_task_id: Option<String>,
+    ) -> Result<StartNowResponse, ControlError> {
+        let resp = self
+            .req(
+                reqwest::Method::POST,
+                &format!("/api/v1/tasks/{task_id}/start-now"),
+            )
+            .json(&StartNowRequest { preempt_task_id })
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Поставить на паузу все активные и ожидающие задачи.
+    pub async fn pause_all(&self) -> Result<QueueActionResponse, ControlError> {
+        let resp = self
+            .req(reqwest::Method::POST, "/api/v1/queue/pause-all")
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
+    /// Продолжить все задачи на паузе.
+    pub async fn resume_all(&self) -> Result<QueueActionResponse, ControlError> {
+        let resp = self
+            .req(reqwest::Method::POST, "/api/v1/queue/resume-all")
+            .send()
+            .await?;
+        Self::parse(resp).await
+    }
+
     /// Проверить публичную ссылку задачи на новые файлы (обход может идти
     /// долго на больших папках — таймаут запроса увеличен до часа).
     pub async fn rescan_task(&self, task_id: &str) -> Result<RescanResponse, ControlError> {

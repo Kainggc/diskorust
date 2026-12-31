@@ -149,12 +149,12 @@ pub(crate) fn mcp_connect_snippet() -> String {
 pub(crate) fn mcp_agent_skill(snippet: &str) -> String {
     const TEMPLATE: &str = r#"---
 name: diskorust
-description: Use when downloading public Yandex.Disk or Mail.ru Cloud links through Diskorust, uploading files to Yandex.Disk, publishing results or checking Diskorust tasks via its MCP server.
+description: Use when downloading public Yandex.Disk, Mail.ru Cloud or Google Drive links through Diskorust, uploading files to Yandex.Disk, publishing results or checking Diskorust tasks via its MCP server.
 ---
 
 # Diskorust MCP
 
-Diskorust — клиент Яндекс.Диска и Облака Mail.ru. MCP-сервер `__MCP_BIN__`
+Diskorust — клиент Яндекс.Диска, Облака Mail.ru и публичных ссылок Google Диска. MCP-сервер `__MCP_BIN__`
 управляет запущенным приложением Diskorust (окно `__APP_BIN__` должно быть открыто).
 Сервер работает локально по stdio и видит те же задачи, настройки и аккаунт, что и окно.
 
@@ -208,7 +208,7 @@ __MCP_SNIPPET__
   `yd_add_upload`, `yd_add_download`) без явной просьбы пользователя.
 - Не выходи за пределы разрешённых папок: передавай только абсолютные пути внутри них.
 - Если инструмент сообщает, что аккаунт не подключён или MCP выключен, попроси
-  пользователя включить это в Diskorust («Настройки» → «Аккаунт» / «MCP»).
+  пользователя включить это в Diskorust («Настройки» → «Подключение» / «MCP»).
 - Никаких фоновых действий: задачи запускаются только по явной команде.
 
 ## Частые запросы
@@ -271,6 +271,16 @@ pub(crate) enum SettingsTab {
 }
 
 // ---------- Экран (Root view) ----------
+
+/// Скорость в Мбит/с для карточек задачи: одна цифра после запятой,
+/// начиная со 100 — округление до целых.
+pub(crate) fn format_speed_mbps(v: f64) -> String {
+    if v >= 100.0 {
+        format!("{v:.0} Мбит/с")
+    } else {
+        format!("{v:.1} Мбит/с")
+    }
+}
 
 /// Сглаженная скорость выбранной задачи (байт/с): считается в GUI по
 /// приращению `done_bytes` между тиками обновления.
@@ -480,7 +490,7 @@ pub(crate) struct LogEntry {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileListRow, build_file_rows, mcp_connect_snippet_from_exe};
+    use super::{FileListRow, build_file_rows, format_speed_mbps, mcp_connect_snippet_from_exe};
     use crate::prelude::FileStatus;
     use std::collections::HashSet;
     use std::path::PathBuf;
@@ -543,6 +553,14 @@ mod tests {
         assert!(s.contains("<папка с Diskorust>"));
         assert!(s.ends_with(&format!("{}'", super::MCP_BIN_NAME)));
         assert!(!s.contains("current_exe"));
+    }
+
+    #[test]
+    fn speed_mbps_formatting() {
+        assert_eq!(format_speed_mbps(12.34), "12.3 Мбит/с");
+        assert_eq!(format_speed_mbps(99.99), "100.0 Мбит/с");
+        assert_eq!(format_speed_mbps(100.4), "100 Мбит/с");
+        assert_eq!(format_speed_mbps(0.0), "0.0 Мбит/с");
     }
 
     #[test]
