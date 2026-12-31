@@ -172,6 +172,8 @@ struct Root {
     /// Поля ClientID и Client secret приложения OAuth (вход по коду).
     oauth_id_input: Entity<InputState>,
     oauth_secret_input: Entity<InputState>,
+    /// Поле API-ключа Google Диска в «Настройках» → «Аккаунты».
+    google_key_input: Entity<InputState>,
     /// Вход по коду: состояние, флаги опроса и слоты фоновых запросов.
     device_state: Option<DeviceState>,
     device_polling: bool,
@@ -295,7 +297,7 @@ impl Root {
 
         let url_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Публичная ссылка: disk.yandex.ru/d/… или cloud.mail.ru/…")
+                .placeholder("Публичная ссылка (Яндекс.Диск, Mail.ru, Google Диск)")
         });
         // Enter в поле ссылки = нажать «Скачать».
         cx.subscribe_in(
@@ -380,6 +382,11 @@ impl Root {
                 .placeholder("Client secret (если включён в приложении)")
         });
         oauth_secret_input.update(cx, |st, cx| st.set_value(oauth_secret_val, window, cx));
+        let google_key_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("API-ключ Google Диска (AIza…)")
+        });
         let resizable_state = cx.new(|_| ResizableState::default());
         let selected_shared: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let window_shared: Arc<Mutex<u32>> = Arc::new(Mutex::new(DETAIL_WINDOW));
@@ -448,6 +455,7 @@ impl Root {
             token_input,
             oauth_id_input,
             oauth_secret_input,
+            google_key_input,
             device_state: None,
             device_polling: false,
             device_last_poll: None,

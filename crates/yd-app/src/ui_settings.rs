@@ -104,6 +104,65 @@ impl Root {
         cx.notify();
     }
 
+    /// Сохранить API-ключ Google Диска (в диспетчер учётных данных Windows).
+    pub(crate) fn on_save_google_key(
+        &mut self,
+        _ev: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = self.google_key_input.read(cx).value().trim().to_string();
+        if key.is_empty() {
+            self.push_log("Вставьте API-ключ Google Диска.");
+            cx.notify();
+            return;
+        }
+        if key.chars().any(char::is_whitespace) {
+            self.push_log("Ошибка: API-ключ Google не должен содержать пробелы.");
+            cx.notify();
+            return;
+        }
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                google_api_key: Some(key),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => "Google API-ключ сохранён.".to_string(),
+                Err(e) => format!("Ошибка: не удалось сохранить API-ключ Google: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        self.google_key_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Удалить сохранённый API-ключ Google Диска.
+    pub(crate) fn on_clear_google_key(
+        &mut self,
+        _ev: &ClickEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                google_api_key: Some(String::new()),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(_) => "Google API-ключ удалён.".to_string(),
+                Err(e) => format!("Ошибка: не удалось удалить API-ключ Google: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn on_logout(
         &mut self,
         _: &ClickEvent,
@@ -1603,7 +1662,7 @@ impl Root {
                 }))
             })
             .child({
-                let b = Button::new("settings-tab-account").label("Аккаунт");
+                let b = Button::new("settings-tab-account").label("Аккаунты");
                 let b = if active == SettingsTab::Account {
                     b.primary()
                 } else {
@@ -1787,7 +1846,7 @@ impl Root {
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .whitespace_normal()
-                                    .child("Портативный клиент для скачивания и выгрузки файлов Яндекс.Диска и Облака Mail.ru."),
+                                    .child("Портативный клиент для скачивания и выгрузки файлов Яндекс.Диска, Облака Mail.ru и публичных ссылок Google Диска."),
                             )
                             .child(
                                 div()
@@ -2357,7 +2416,8 @@ impl Root {
             .into_any_element()
     }
 
-    /// Вкладка «Аккаунт»: вход по коду, токен вручную, отключение.
+    /// Вкладка «Аккаунты»: Яндекс.Диск (вход по коду / токен вручную) и
+    /// Google Диск (API-ключ для публичных ссылок).
     pub(crate) fn render_settings_account(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = active_theme();
         let dark = theme.is_dark();
@@ -2725,6 +2785,99 @@ impl Root {
             .border_color(pal.card_border)
             .rounded(px(8.))
             .child(account_section);
+        // Секция «Google Диск» — под Яндексом, отдельной карточкой.
+        let google_set = self.svc.google_api_key_set();
+        let google_section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(if dark { pal.panel } else { pal.card })
+            .border_1()
+            .border_color(pal.card_border)
+            .rounded(px(8.))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text)
+                    .child("Google Диск"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Скачивание по публичным ссылкам drive.google.com: обычные файлы и папки. Нужен свой API-ключ Google (бесплатно, Google Drive API). Документы Google (Документы, Таблицы, Презентации) и ярлыки пропускаются."),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if google_set { pal.ok } else { pal.warn })
+                    .child(if google_set {
+                        "API-ключ сохранён"
+                    } else {
+                        "API-ключ не задан"
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("google-key-wrap")
+                            .flex_1()
+                            .min_w_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _: &MouseDownEvent, _w, cx| cx.stop_propagation()),
+                            )
+                            .child(Input::new(&self.google_key_input)),
+                    )
+                    .child(
+                        Button::new("google-key-save")
+                            .label("Сохранить")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_save_google_key(ev, window, cx)
+                            })),
+                    )
+                    .child(if google_set {
+                        Button::new("google-key-clear")
+                            .label("Удалить")
+                            .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                this.on_clear_google_key(ev, window, cx)
+                            }))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("1. В Google Cloud Console включите Google Drive API. 2. В разделе Credentials создайте API-ключ. 3. Вставьте его сюда и нажмите «Сохранить». Ключ хранится в диспетчере учётных данных Windows, не в state.db."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_wrap()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .child("Google Cloud Console:")
+                    .child(link(
+                        "google-cloud-console",
+                        "console.cloud.google.com/apis/credentials",
+                        "https://console.cloud.google.com/apis/credentials",
+                    )),
+            );
         div()
             .id("settings-backdrop")
             .absolute()
@@ -2813,7 +2966,8 @@ impl Root {
                             ),
                     )
                     .child(self.render_settings_tabs(SettingsTab::Account, cx))
-                    .child(account_section),
+                    .child(account_section)
+                    .child(google_section),
             )
             .into_any_element()
     }

@@ -129,12 +129,12 @@ pub(crate) fn mcp_connect_snippet() -> String {
 pub(crate) fn mcp_agent_skill(snippet: &str) -> String {
     const TEMPLATE: &str = r#"---
 name: diskorust
-description: Use when downloading public Yandex.Disk or Mail.ru Cloud links through Diskorust, uploading files to Yandex.Disk, publishing results or checking Diskorust tasks via its MCP server.
+description: Use when downloading public Yandex.Disk, Mail.ru Cloud or Google Drive links through Diskorust, uploading files to Yandex.Disk, publishing results or checking Diskorust tasks via its MCP server.
 ---
 
 # Diskorust MCP
 
-Diskorust — портативный клиент Яндекс.Диска и Облака Mail.ru. MCP-сервер `diskorust-mcp.exe`
+Diskorust — портативный клиент Яндекс.Диска, Облака Mail.ru и публичных ссылок Google Диска. MCP-сервер `diskorust-mcp.exe`
 управляет запущенным приложением Diskorust (окно `diskorust.exe` должно быть открыто).
 Сервер работает локально по stdio и видит те же задачи, настройки и аккаунт, что и окно.
 
