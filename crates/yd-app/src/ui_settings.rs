@@ -2576,20 +2576,10 @@ impl Root {
         } else {
             None
         };
-        let (method_short, method_chip, code_active, token_active) = match auth_method.as_deref() {
-            Some("code") => (
-                "вход по коду (вариант 1)",
-                "Вход по коду · Вариант 1",
-                true,
-                false,
-            ),
-            Some("token") => (
-                "токен вручную (вариант 2)",
-                "Токен вручную · Вариант 2",
-                false,
-                true,
-            ),
-            _ => ("способ не указан", "Способ не указан", false, false),
+        let (method_short, code_active, token_active) = match auth_method.as_deref() {
+            Some("code") => ("вход по коду (вариант 1)", true, false),
+            Some("token") => ("токен вручную (вариант 2)", false, true),
+            _ => ("способ не указан", false, false),
         };
         let login = if self.privacy_mode {
             PRIVACY_ACCOUNT.to_string()
@@ -2747,21 +2737,6 @@ impl Root {
                                 }),
                             )),
                     );
-                col = col.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(pal.muted)
-                                .child("Способ подключения"),
-                        )
-                        .child(pill(method_chip, code_active || token_active)),
-                );
             } else if let Some(e) = &self.account_err {
                 col = col.child(
                     div()
