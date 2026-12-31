@@ -153,11 +153,37 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart("v")
           $zip = "${{ steps.package.outputs.zip }}"
+          # Заголовок и описание релиза — из раздела CHANGELOG.md для этой версии,
+          # а не из README и не общая строка.
+          $lines = Get-Content -LiteralPath "CHANGELOG.md" -Encoding UTF8
+          $start = $null
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match "^##\s+$([regex]::Escape($ver))(?:\s|$)") { $start = $i; break }
+          }
+          $title = "Diskorust $ver"
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          if ($null -ne $start) {
+            $parts = $lines[$start] -split "·", 2
+            if ($parts.Count -eq 2 -and -not [string]::IsNullOrWhiteSpace($parts[1])) {
+              $title = "Diskorust $ver — $($parts[1].Trim())"
+            }
+            $notes = New-Object System.Collections.Generic.List[string]
+            for ($i = $start + 1; $i -lt $lines.Count; $i++) {
+              if ($lines[$i] -match "^##\s") { break }
+              $notes.Add($lines[$i])
+            }
+            (($notes -join "`n").Trim() + "`n") | Set-Content -LiteralPath $notesFile -Encoding UTF8
+          } else {
+            "Сборка Diskorust $ver для Windows x64. Проверка целостности: SHA256SUMS.txt и GitHub artifact attestation.`n" | Set-Content -LiteralPath $notesFile -Encoding UTF8
+          }
           $exists = $false
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) { $exists = $true }
           if (-not $exists) {
-            gh release create $tag --title "Diskorust $($tag.TrimStart('v'))" --notes "Сборка Diskorust $($tag.TrimStart('v')) для Windows x64. Проверка целостности: SHA256SUMS.txt и GitHub artifact attestation." --verify-tag
+            gh release create $tag --title $title --notes-file $notesFile --verify-tag
+          } else {
+            gh release edit $tag --title $title --notes-file $notesFile
           }
           gh release upload $tag $zip SHA256SUMS.txt sbom-app.cdx.json sbom-cli.cdx.json sbom-mcp.cdx.json --clobber

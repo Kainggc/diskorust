@@ -7,6 +7,7 @@
 - Тексты: «Подключение» вместо «Аккаунты» и «Интерфейс» вместо «Оформление» в ошибках, README, specs и docs; README CLI дополнен `queue`, `promote`, `start-now`, `pause-all`, `resume-all`.
 - Проверка: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` — зелёные.
 - Версия 1.1.0: записан `CHANGELOG.md`, `Cargo.toml` (`workspace.package.version`) и `Cargo.lock` подняты до 1.1.0.
+- Релиз 1.1.0 опубликован на GitHub (tag `v1.1.0`): заголовок — «Diskorust 1.1.0 — Google Диск, управляемая очередь и точная средняя скорость», описание — раздел 1.1.0 из `CHANGELOG.md`; `.github/workflows/release.yml` теперь сам берёт заголовок и описание из `CHANGELOG.md`.
 
 ## 01.01.2027 — Журнал: названия задач вместо только id
 - GUI `on_add`: после создания задачи до ~1,5 с ждём `prefetch_root_title` и пишем «Задача создана: «Название» (id) (проверка хэшей вкл/выкл)»; если название не пришло — как раньше с id.
