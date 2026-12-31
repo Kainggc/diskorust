@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 01.01.2027 — Средняя скорость: только сетевые байты + секундомер; журнал с названиями
+- Причина завышения (480 Мбит/с при 100 Мбит/с): в `done_bytes` попадали байты, уже лежащие на диске (старые `.part` при докачке/новом запуске), а `active_ms` зависел от задержек тикера.
+- `Task.active_bytes` (`#[serde(default)]`, без подъёма схемы): байты, реально полученные/отправленные по сети; `add_task_active_bytes` вызывается только в `stream_body` (скачивание) и `progress_stream` (выгрузка), не при чтении `.part`. `Task::average_speed_bps()` = `active_bytes / active_ms`, порог показа: `active_ms >= 5 с` и `active_bytes >= 1 МБ` (`AVERAGE_SPEED_MIN_ACTIVE_MS`, `AVERAGE_SPEED_MIN_BYTES`).
+- `active_ms` считается секундомером в `TaskRuntime` (`active_since`, старт/стоп по переходу в/из `Running`, `snapshot()` добавляет текущее время), отдельный лёгкий `active_timer_loop` раз в 250 мс фиксирует дельты и пропускает сон >30 с (`active_gap_ms`); `ticker_loop` больше не начисляет время и не держит учёт на fsync-записях.
+- Тесты: `model::tests::average_speed_uses_only_network_bytes_and_waits_for_threshold`, `resume_from_part_uses_range_and_verifies` (active_bytes = только докачанные байты), `active_gap_skips_sleep_and_counts_work`, `old_task_json_without_active_ms_loads_as_zero` (active_bytes=0).
+
 ## 31.12.2026 — Средняя скорость: активное время считается без потерь на задержках тикера
 - Причина заоблачных значений (145–2200 Мбит/с, потом «спадает»): в `ticker_loop` каждый тик ограничивался 1 секундой (`clamp(1, 1000)`), а сам тикер раз в 250 мс ждёт `spawn_blocking(flush_dirty)` (запись чекпоинтов в redb/fsync). При задержке тикера на 2–10 с активное время недосчитывалось, и средняя `done_bytes / active_ms` завышалась; особенно заметно у только что стартовавшей задачи или из очереди.
 - Теперь начисляется фактический разрыв между тиками (`active_tick_ms`, до 30 с; больше — сон/зависание, пропуск); при остановке тикера досчитывается хвост после последнего тика. Тест `active_tick_counts_delayed_ticks_and_skips_sleep`.

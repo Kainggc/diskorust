@@ -450,6 +450,7 @@ mod tests {
             auto_rescan_interval_minutes: crate::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
             active_ms: 0,
+            active_bytes: 0,
         }
     }
 
@@ -561,8 +562,10 @@ mod tests {
     fn old_task_json_without_active_ms_loads_as_zero() {
         let mut v = serde_json::to_value(sample_task("old", 1)).unwrap();
         v.as_object_mut().unwrap().remove("active_ms");
+        v.as_object_mut().unwrap().remove("active_bytes");
         let old: Task = serde_json::from_value(v).unwrap();
         assert_eq!(old.active_ms, 0);
+        assert_eq!(old.active_bytes, 0);
     }
 
     #[test]

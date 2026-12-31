@@ -365,6 +365,12 @@ pub struct TaskRuntime {
     removed: AtomicBool,
     /// Накопленное время активной передачи, мс (только статус Running).
     active_ms: AtomicU64,
+    /// Начало текущей активной сессии (статус Running); `None` — не идёт.
+    /// Время считается секундомером, а не тиками, — задержки тикера на
+    /// записи чекпоинтов не влияют на среднюю скорость.
+    active_since: Mutex<Option<Instant>>,
+    /// Байты, реально переданные по сети (без старых `.part` на диске).
+    active_bytes: AtomicU64,
     pub cancel: CancellationToken,
     /// Рантайм задачи полностью остановлен (`finish` вызван): удаление с
     /// файлами ждёт этого, чтобы не удалять файл, который ещё открыт воркером.
@@ -395,6 +401,8 @@ impl TaskRuntime {
             auto_next_at: std::sync::atomic::AtomicI64::new(task.auto_rescan_next_at.unwrap_or(0)),
             removed: AtomicBool::new(false),
             active_ms: AtomicU64::new(task.active_ms),
+            active_since: Mutex::new(None),
+            active_bytes: AtomicU64::new(task.active_bytes),
             cancel: CancellationToken::new(),
             done: CancellationToken::new(),
             stop_reason: AtomicU8::new(StopReason::None as u8),
@@ -437,18 +445,64 @@ impl TaskRuntime {
         t.auto_rescan_interval_minutes = self.auto_interval.load(Ordering::Relaxed);
         let next = self.auto_next_at.load(Ordering::Relaxed);
         t.auto_rescan_next_at = if next > 0 { Some(next) } else { None };
-        t.active_ms = self.active_ms.load(Ordering::Relaxed);
+        t.active_ms = self.active_ms_now();
+        t.active_bytes = self.active_bytes.load(Ordering::Relaxed);
         t.updated_at = now_ms();
         t
     }
 
+    /// Запустить секундомер активного времени (переход в Running).
+    fn start_active_timer(&self) {
+        let mut g = self.active_since.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            *g = Some(Instant::now());
+        }
+    }
+
+    /// Остановить секундомер и начислить прошедшее время в `active_ms`.
+    fn stop_active_timer(&self) {
+        let mut g = self.active_since.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(since) = g.take() {
+            let dt_ms = crate::engine::active_gap_ms(since.elapsed());
+            if dt_ms > 0 {
+                self.active_ms.fetch_add(dt_ms, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Периодическая фиксация времени (раз в 250 мс): накапливаем дельту и
+    /// сдвигаем точку отсчёта, чтобы сон/зависание (>30 с) не засчитались.
+    fn sample_active_timer(&self) {
+        let mut g = self.active_since.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(since) = *g {
+            let now = Instant::now();
+            let dt_ms = crate::engine::active_gap_ms(now.duration_since(since));
+            *g = Some(now);
+            if dt_ms > 0 {
+                self.active_ms.fetch_add(dt_ms, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Активное время прямо сейчас: накопленное + текущая сессия (если идёт).
+    fn active_ms_now(&self) -> u64 {
+        let base = self.active_ms.load(Ordering::Relaxed);
+        let g = self.active_since.lock().unwrap_or_else(|e| e.into_inner());
+        match *g {
+            Some(since) => base.saturating_add(crate::engine::active_gap_ms(since.elapsed())),
+            None => base,
+        }
+    }
+
     fn request_pause(&self) {
+        self.stop_active_timer();
         self.stop_reason
             .store(StopReason::Paused as u8, Ordering::Relaxed);
         self.cancel.cancel();
     }
 
     fn request_cancel(&self) {
+        self.stop_active_timer();
         self.stop_reason
             .store(StopReason::Canceled as u8, Ordering::Relaxed);
         self.cancel.cancel();
@@ -528,6 +582,13 @@ pub fn add_task_bytes(rt: &TaskRuntime, delta: i64) {
                 v.saturating_sub(delta.unsigned_abs())
             })
         });
+}
+
+/// Учесть байты, реально переданные по сети (для средней скорости).
+/// Вызывается только при чтении чанка из ответа/отправке тела, не при
+/// докачке уже лежащего на диске `.part`.
+pub fn add_task_active_bytes(rt: &TaskRuntime, n: u64) {
+    rt.active_bytes.fetch_add(n, Ordering::Relaxed);
 }
 
 /// Итог выполнения задачи.
@@ -1030,6 +1091,7 @@ impl Engine {
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
             active_ms: 0,
+            active_bytes: 0,
         };
         self.store.upsert_task(&task)?;
         Ok(id)
@@ -1516,6 +1578,7 @@ impl Engine {
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
             active_ms: 0,
+            active_bytes: 0,
         };
         self.store.upsert_task(&task)?;
         Ok(id)
@@ -1538,8 +1601,15 @@ impl Engine {
     }
 
     fn set_status(&self, rt: &Arc<TaskRuntime>, status: TaskStatus) -> CoreResult<()> {
+        let old = rt.status();
+        if old == TaskStatus::Running && status != TaskStatus::Running {
+            rt.stop_active_timer();
+        }
         rt.status
             .store(task_status_to_u8(status), Ordering::Relaxed);
+        if old != TaskStatus::Running && status == TaskStatus::Running {
+            rt.start_active_timer();
+        }
         if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
             tracing::warn!("не удалось сохранить статус задачи: {e}");
         }
@@ -2804,6 +2874,7 @@ impl Engine {
     async fn finish(&self, rt: &Arc<TaskRuntime>, outcome: RunOutcome) {
         // Воркеры уже завершены (join в координаторе) — файлы закрыты; будим
         // тех, кто ждёт остановки перед удалением файлов задачи.
+        rt.stop_active_timer();
         rt.done.cancel();
         if rt.is_removed() {
             // Задачу удалили из списка — в базу ничего не пишем (чекпоинт
@@ -2957,20 +3028,34 @@ fn delete_download_files(dest_dir: &std::path::Path, files: &[FileEntry]) -> u64
 
 /// Тикер: 4 раза в секунду шлёт прогресс, сбрасывает «грязные» файлы,
 /// раз в секунду сохраняет сводку задачи.
-/// Максимальный разрыв между тиками, который ещё считаем активным временем.
-/// Тикер раз в 250 мс сам пишет чекпоинты в Store (fsync в blocking-пуле), и
-/// при тяжёлой записи может проснуться позже; раньше каждый тик ограничивали
-/// 1 секундой, из-за чего активное время недосчитывалось, а средняя скорость
-/// завышалась (особенно у только что стартовавшей задачи). Больше 30 секунд —
-/// считаем сном/зависанием и время не начисляем.
+/// Разрыв между замерами активного времени, который ещё считаем работой.
+/// Больше 30 секунд — сон/зависание, это время не начисляем.
 const MAX_ACTIVE_TICK_GAP: Duration = Duration::from_secs(30);
 
-/// Сколько миллисекунд активного времени начислить за тик.
-fn active_tick_ms(dt: Duration) -> u64 {
+/// Сколько миллисекунд активного времени начислить за интервал.
+fn active_gap_ms(dt: Duration) -> u64 {
     if dt > MAX_ACTIVE_TICK_GAP {
         0
     } else {
-        (dt.as_millis() as u64).max(1)
+        dt.as_millis() as u64
+    }
+}
+
+/// Лёгкий таймер активного времени: только спит и накапливает дельты, без
+/// записи в базу. Отдельно от `ticker_loop`, чтобы fsync-чекпоинты не
+/// задерживали учёт времени.
+async fn active_timer_loop(rt: Arc<TaskRuntime>, stop: CancellationToken) {
+    let mut tick = tokio::time::interval(TICK_INTERVAL);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = stop.cancelled() => break,
+            _ = tick.tick() => {
+                if rt.status() == TaskStatus::Running && !rt.cancel.is_cancelled() {
+                    rt.sample_active_timer();
+                }
+            }
+        }
     }
 }
 
@@ -2981,18 +3066,21 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
     let mut last_t = Instant::now();
     let mut last_persist = Instant::now();
 
+    // Активное время считает отдельный лёгкий таймер (секундомер в TaskRuntime):
+    // тикер может надолго застрять на записи чекпоинтов, но на среднюю скорость
+    // это больше не влияет.
+    let timer_stop = stop.child_token();
+    let timer = {
+        let rt = rt.clone();
+        let stop = timer_stop.clone();
+        tokio::spawn(async move {
+            active_timer_loop(rt, stop).await;
+        })
+    };
+
     loop {
         tokio::select! {
-            _ = stop.cancelled() => {
-                // Досчитываем хвост активного времени после последнего тика.
-                if rt.status() == TaskStatus::Running && !rt.cancel.is_cancelled() {
-                    let dt_ms = active_tick_ms(last_t.elapsed());
-                    if dt_ms > 0 {
-                        rt.active_ms.fetch_add(dt_ms, Ordering::Relaxed);
-                    }
-                }
-                break;
-            }
+            _ = stop.cancelled() => break,
             _ = tick.tick() => {
                 if rt.is_removed() {
                     break;
@@ -3001,16 +3089,6 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
                 let done_bytes = rt.done_bytes.load(Ordering::Relaxed);
                 let dt_dur = now.duration_since(last_t);
                 let dt = dt_dur.as_secs_f64().max(0.001);
-                // Активное время передачи: только пока задача реально качает
-                // или выгружает (Running) и её не остановили. Начисляем
-                // фактический разрыв между тиками (тикер может задержаться на
-                // fsync-чекпоинте); сон/зависание больше 30 с не считаем.
-                if rt.status() == TaskStatus::Running && !rt.cancel.is_cancelled() {
-                    let dt_ms = active_tick_ms(dt_dur);
-                    if dt_ms > 0 {
-                        rt.active_ms.fetch_add(dt_ms, Ordering::Relaxed);
-                    }
-                }
                 let bps = ((done_bytes.saturating_sub(last_bytes) as f64) / dt) as u64;
                 let _ = engine.events.send(EngineEvent::Progress {
                     task_id: rt.task_id().to_string(),
@@ -3053,6 +3131,8 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
             }
         }
     }
+    timer_stop.cancel();
+    let _ = timer.await;
 }
 
 #[cfg(test)]
@@ -3078,19 +3158,15 @@ mod auto_rescan_schedule_tests {
     }
 
     #[test]
-    fn active_tick_counts_delayed_ticks_and_skips_sleep() {
-        assert_eq!(active_tick_ms(Duration::from_millis(250)), 250);
+    fn active_gap_skips_sleep_and_counts_work() {
+        assert_eq!(active_gap_ms(Duration::from_millis(250)), 250);
         assert_eq!(
-            active_tick_ms(Duration::from_millis(8_000)),
+            active_gap_ms(Duration::from_millis(8_000)),
             8_000,
-            "задержка тикера из-за fsync не должна терять активное время"
+            "длинный рабочий интервал не должен терять активное время"
         );
-        assert_eq!(active_tick_ms(Duration::ZERO), 1);
-        assert_eq!(
-            active_tick_ms(Duration::from_secs(31)),
-            0,
-            "сон/зависание больше 30 с не считается"
-        );
+        assert_eq!(active_gap_ms(Duration::from_secs(31)), 0, "сон больше 30 с");
+        assert_eq!(active_gap_ms(Duration::from_secs(30)), 30_000);
     }
 
     #[test]

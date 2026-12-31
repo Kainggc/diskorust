@@ -1090,6 +1090,12 @@ async fn resume_from_part_uses_range_and_verifies() {
     assert_eq!(ranges.len(), 1);
     assert_eq!(ranges[0].1.as_deref(), Some("bytes=150000-"));
     assert_eq!(mock.served(), (full.len() - 150_000) as u64);
+    // Старые байты `.part` входят в прогресс, но не в среднюю скорость:
+    // по сети передано только то, что докачано.
+    let done = engine.snapshot_task(&id).unwrap().unwrap();
+    assert_eq!(done.done_bytes, full.len() as u64);
+    assert_eq!(done.active_bytes, (full.len() - 150_000) as u64);
+    assert!(done.active_bytes < done.done_bytes);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1173,9 +1179,11 @@ async fn pause_and_resume_continues_from_part() {
     match done.average_speed_bps() {
         Some(bps) => assert!(bps > 0.0, "средняя скорость должна быть положительной"),
         None => assert!(
-            done.active_ms < 1_000,
-            "для короткой задачи ({} мс) средняя скорость — прочерк",
-            done.active_ms
+            done.active_ms < yd_core::AVERAGE_SPEED_MIN_ACTIVE_MS
+                || done.active_bytes < yd_core::AVERAGE_SPEED_MIN_BYTES,
+            "средней нет только до порога показа ({} мс, {} байт)",
+            done.active_ms,
+            done.active_bytes
         ),
     }
 }
@@ -1390,6 +1398,7 @@ async fn recover_on_startup_marks_active_paused_and_resumes_from_part() {
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
             active_ms: 0,
+            active_bytes: 0,
         };
         store.upsert_task(&task).unwrap();
         let entry = FileEntry {
@@ -1468,6 +1477,7 @@ async fn recover_on_startup_marks_queued_tasks_paused_and_resume_starts_them() {
             auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
             auto_rescan_next_at: None,
             active_ms: 0,
+            active_bytes: 0,
         })
         .unwrap();
 
@@ -1876,6 +1886,7 @@ async fn task_queue_limits_active_tasks() {
     // У ожидающей задачи нет активного времени и средней скорости.
     let queued = engine.snapshot_task(&ids[2]).unwrap().unwrap();
     assert_eq!(queued.active_ms, 0, "ожидание в очереди не активное время");
+    assert_eq!(queued.active_bytes, 0, "в очереди ничего не передаётся");
     assert!(
         queued.average_speed_bps().is_none(),
         "у только что добавленной задачи в очереди не должно быть средней скорости"

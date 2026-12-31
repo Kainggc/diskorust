@@ -366,6 +366,7 @@ fn progress_stream(
                         slot.bytes_done.fetch_add(n as u64, Ordering::Relaxed);
                     }
                     add_task_bytes(&rt, n as i64);
+                    crate::engine::add_task_active_bytes(&rt, n as u64);
                     remaining -= n as u64;
                     Some((
                         Ok(bytes::Bytes::copy_from_slice(&buf[..n])),

@@ -1065,6 +1065,7 @@ async fn stream_body(
                     *offset += n;
                     slot.bytes_done.fetch_add(n, Ordering::Relaxed);
                     crate::engine::add_task_bytes(rt, n as i64);
+                    crate::engine::add_task_active_bytes(rt, n);
                     buf.extend_from_slice(&bytes);
                     if buf.len() >= WRITE_BUFFER_BYTES {
                         if let Err(e) = file.write_all(&buf).await {
