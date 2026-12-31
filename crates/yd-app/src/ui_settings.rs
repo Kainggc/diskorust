@@ -2079,7 +2079,7 @@ impl Root {
             .into_any_element()
     }
 
-    /// Вкладка «Оформление»: тема, единицы измерения, звуки уведомлений
+    /// Вкладка «Интерфейс»: тема, единицы измерения, звуки уведомлений
     /// и режим конфиденциальности.
     pub(crate) fn render_settings_appearance(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = active_theme();

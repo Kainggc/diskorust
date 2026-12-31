@@ -182,7 +182,7 @@ struct Root {
     /// Поля ClientID и Client secret приложения OAuth (вход по коду).
     oauth_id_input: Entity<InputState>,
     oauth_secret_input: Entity<InputState>,
-    /// Поле API-ключа Google Диска в «Настройках» → «Аккаунты».
+    /// Поле API-ключа Google Диска в «Настройках» → «Подключение».
     google_key_input: Entity<InputState>,
     /// Вход по коду: состояние, флаги опроса и слоты фоновых запросов.
     device_state: Option<DeviceState>,
