@@ -1,5 +1,12 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 30.12.2026 — Google Диск (публичные ссылки, API-ключ) и вкладка «Аккаунты» (сеанс 9)
+- `yd-api`: `GoogleDriveClient` (Drive API v3, ключ в заголовке `X-Goog-Api-Key`, метаданные, листинг папок с `nextPageToken`, `files.get?alt=media` с `Range`, понятные ошибки, MD5); `link`: `PublicSource::GoogleDrive {file_id}` для `drive.google.com/file/d|folders`, `open?id`, `uc?id`, `drive.usercontent.google.com/download?id`, `docs.google.com/.../d`; `ApiError::Google`.
+- `yd-engine`: `scan_google` (BFS, чекпоинт с `page_token`, пропуск Google-документов и ярлыков, уникальные имена), диспетчеризация в старте/рескане/заголовке, скачивание напрямую по Google ID с Range/MD5, ретраи; тесты `tests/google.rs` (дерево с пагинацией, докачка, квота, документ, нет ключа).
+- API-ключ Google: `account::{load,save,delete}_google_api_key` (диспетчер учётных данных, запись `google-drive-api-key`), `SettingsPatch.google_api_key`, `SettingsResponse.google_api_key_set`, `AppService::google_api_key_set`; CLI `settings --google-api-key-stdin` / `--clear-google-api-key`; наружу ключ не отдаётся.
+- GUI: вкладка «Аккаунт» → «Аккаунты»; под карточкой Яндекса — карточка «Google Диск» (masked-поле, «Сохранить», «Удалить», статус, инструкция и ссылка на Google Cloud Console); placeholder ссылки, «О программе», окно «Возможности без подключения» и навык MCP упоминают Google Диск. Спеки D-18, S-5/S-18, A-6, UI-3/UI-7; `CHANGELOG` — черновик в чате (не записан).
+- Проверки: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, локальная тестовая сборка.
+
 ## 30.12.2026 — MCP: порядок блоков подключения и галка «Разрешать все папки» (сеанс 8, доп. 141)
 - Навык агента теперь идёт первым как основной способ, ниже — «Подключение агента вручную» с пояснением «запасной способ, если агент не смог настроить MCP по навыку» (коммит b6bd6a2).
 - `mcp_allow_all_paths: bool` (по умолчанию false) в `AppSettings`/`SettingsPatch`/CLI `--mcp-allow-all-paths`; `yd-mcp::allowed_roots` возвращает None при включённой галке, `check_local_path` пропускает любой абсолютный путь без «..»; в «Настройки» → «MCP» галка «Разрешать все папки» с пояснением, что агент сможет читать любые локальные файлы и скачивать в любую папку, а список ниже не используется. Тест `local_paths_are_limited_to_allowed_roots` дополнен; спеки S-17, M-10.
