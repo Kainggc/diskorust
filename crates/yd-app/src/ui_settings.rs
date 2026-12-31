@@ -771,6 +771,42 @@ impl Root {
         cx.notify();
     }
 
+    /// Применить максимум одновременно активных задач (1–8).
+    pub(crate) fn apply_max_active_tasks(&mut self, cx: &mut Context<Self>) {
+        let raw = self.max_tasks_input.read(cx).value().trim().to_string();
+        let n = match raw.parse::<usize>() {
+            Ok(n) => n,
+            Err(_) => {
+                self.push_log("Одновременно активных задач: впишите целое число от 1 до 8.");
+                cx.notify();
+                return;
+            }
+        };
+        if !(1..=yd_core::settings::MAX_ACTIVE_TASKS_LIMIT).contains(&n) {
+            self.push_log("Одновременно активных задач: допустимо от 1 до 8.");
+            cx.notify();
+            return;
+        }
+        self.max_tasks_setting = n;
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let res = svc.update_settings(&SettingsPatch {
+                max_active_tasks: Some(n),
+                ..Default::default()
+            });
+            let m = match res {
+                Ok(r) => format!(
+                    "Одновременно активных задач: {} (действует сразу).",
+                    r.settings.max_active_tasks
+                ),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn on_save_default_dir(
         &mut self,
         _: &ClickEvent,
@@ -1029,11 +1065,67 @@ impl Root {
                                             .text_xs()
                                             .text_color(pal.text)
                                             .whitespace_normal()
-                                            .child("Один поток — отдельное соединение на файл. 16 (по умолчанию) — общий лимит одновременных передач файлов по всем задачам: оптимально для быстрого интернета и SSD/NVMe, после ~16 прироста почти нет — упираешься в сервер и лимиты соединений. 4–8 — если качаете на HDD (16 параллельных записей замедляют диск) или ловите таймауты/ответы 429. Больше 16 смысла нет. Одновременно работают не больше 2 задач (скачивание/выгрузка), остальные ждут в очереди; две задачи в одну папку не мешают друг другу. Изменение действует сразу на все задачи: новые передачи берут новый лимит, идущие не прерываются.")
+                                            .child("Один поток — отдельное соединение на файл. 16 (по умолчанию) — общий лимит одновременных передач файлов по всем задачам: оптимально для быстрого интернета и SSD/NVMe, после ~16 прироста почти нет — упираешься в сервер и лимиты соединений. 4–8 — если качаете на HDD (16 параллельных записей замедляют диск) или ловите таймауты/ответы 429. Больше 16 смысла нет. Одновременно работают не больше настроенного числа активных задач (по умолчанию 2), остальные ждут в очереди; две задачи в одну папку не мешают друг другу. Изменение действует сразу на все задачи: новые передачи берут новый лимит, идущие не прерываются.")
                                             .into_any_element()
                                     } else {
                                         div().into_any_element()
                                     }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Одновременно активных задач"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("max-tasks-wrap")
+                                            .w(px(96.))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|_, _: &MouseDownEvent, _w, cx| {
+                                                    cx.stop_propagation()
+                                                }),
+                                            )
+                                            .child(Input::new(&self.max_tasks_input)),
+                                    )
+                                    .child(
+                                        Button::new("settings-save-max-active")
+                                            .label("Сохранить")
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, _w, cx| {
+                                                    this.apply_max_active_tasks(cx)
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.muted)
+                                            .child(format!(
+                                                "сейчас: {} (допустимо 1–8)",
+                                                self.max_tasks_setting
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child("Остальные задачи ждут в очереди. 1 — для HDD/слабого интернета, 2 — по умолчанию, 3–4 — для быстрого SSD."),
                             ),
                     )
                     .child(

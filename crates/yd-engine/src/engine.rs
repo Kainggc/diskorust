@@ -148,6 +148,7 @@ impl From<&yd_core::AppSettings> for EngineConfig {
             verify_after_download: s.verify_after_download,
             keep_part_on_cancel: s.keep_part_on_cancel,
             speed_limit_kbps: s.speed_limit_kbps,
+            max_active_tasks: s.max_active_tasks.clamp(1, MAX_ACTIVE_TASKS_MAX),
             ..Self::default()
         }
     }

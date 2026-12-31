@@ -352,6 +352,15 @@ impl AppService {
             }
             cur.concurrency = c;
         }
+        if let Some(n) = patch.max_active_tasks {
+            if n == 0 || n > yd_core::settings::MAX_ACTIVE_TASKS_LIMIT {
+                return Err(CoreError::InvalidInput(format!(
+                    "max_active_tasks должно быть от 1 до {}, получено {n}",
+                    yd_core::settings::MAX_ACTIVE_TASKS_LIMIT
+                )));
+            }
+            cur.max_active_tasks = n;
+        }
         if let Some(v) = patch.verify_after_download {
             cur.verify_after_download = v;
         }
@@ -488,6 +497,7 @@ impl AppService {
         self.store.set_setting(SETTINGS_KEY, &json)?;
         // Число одновременных загрузок меняется на лету (новые/возобновлённые задачи).
         self.engine.set_concurrency(cur.concurrency);
+        self.engine.set_max_active_tasks(cur.max_active_tasks);
         self.engine.set_speed_limit_kbps(cur.speed_limit_kbps);
         let snapshot = cur.clone();
         drop(cur);
@@ -1449,11 +1459,17 @@ mod tests {
             svc.settings().concurrency,
             yd_core::settings::DEFAULT_CONCURRENCY
         );
+        assert_eq!(
+            svc.settings().max_active_tasks,
+            yd_core::settings::DEFAULT_MAX_ACTIVE_TASKS
+        );
+        assert_eq!(svc.engine().max_active_tasks(), 2);
 
         let custom = dir.path().join("Мои загрузки");
         let resp = svc
             .update_settings(&SettingsPatch {
                 concurrency: Some(4),
+                max_active_tasks: Some(3),
                 default_dest_dir: Some(custom.clone()),
                 overwrite_uploads: Some(true),
                 theme: Some(yd_core::ThemePreference::Dark),
@@ -1461,11 +1477,13 @@ mod tests {
             })
             .unwrap();
         assert_eq!(resp.settings.concurrency, 4);
+        assert_eq!(resp.settings.max_active_tasks, 3);
         assert_eq!(resp.default_dest_dir, custom);
         assert!(resp.settings.overwrite_uploads);
         assert!(resp.settings.show_drop_zone);
         assert_eq!(resp.settings.theme, yd_core::ThemePreference::Dark);
         assert_eq!(svc.engine().concurrency(), 4);
+        assert_eq!(svc.engine().max_active_tasks(), 3);
 
         let resp = svc
             .update_settings(&SettingsPatch {
@@ -1478,6 +1496,8 @@ mod tests {
         drop(svc);
         let svc2 = AppService::new(paths).unwrap();
         assert_eq!(svc2.settings().concurrency, 4);
+        assert_eq!(svc2.settings().max_active_tasks, 3);
+        assert_eq!(svc2.engine().max_active_tasks(), 3);
         assert!(svc2.settings().overwrite_uploads);
         assert!(!svc2.settings().show_drop_zone);
         assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Dark);
@@ -1491,6 +1511,15 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, CoreError::InvalidInput(_)));
+        for bad in [0, 9] {
+            let err = svc2
+                .update_settings(&SettingsPatch {
+                    max_active_tasks: Some(bad),
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert!(matches!(err, CoreError::InvalidInput(_)));
+        }
     }
 
     #[test]

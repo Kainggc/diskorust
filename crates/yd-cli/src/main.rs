@@ -107,6 +107,9 @@ enum Cmd {
         /// Число одновременных загрузок (1..=128).
         #[arg(long)]
         concurrency: Option<usize>,
+        /// Максимум одновременно активных задач (1..=8; по умолчанию 2).
+        #[arg(long)]
+        max_active_tasks: Option<usize>,
         /// Единицы общего счётчика: gb или mb.
         #[arg(long, value_parser = ["gb", "mb"])]
         total_format: Option<String>,
@@ -500,6 +503,7 @@ async fn main() -> Result<()> {
         Cmd::Settings {
             default_dest,
             concurrency,
+            max_active_tasks,
             total_format,
             files_format,
             theme,
@@ -529,6 +533,7 @@ async fn main() -> Result<()> {
         } => {
             if default_dest.is_none()
                 && concurrency.is_none()
+                && max_active_tasks.is_none()
                 && total_format.is_none()
                 && files_format.is_none()
                 && theme.is_none()
@@ -558,6 +563,10 @@ async fn main() -> Result<()> {
             {
                 let s = client.get_settings().await?;
                 println!("одновременных загрузок: {}", s.settings.concurrency);
+                println!(
+                    "одновременно активных задач: {} (допустимо 1–8)",
+                    s.settings.max_active_tasks
+                );
                 println!(
                     "проверять хэши: {}",
                     if s.settings.verify_after_download {
@@ -795,6 +804,7 @@ async fn main() -> Result<()> {
                     .patch_settings(&SettingsPatch {
                         default_dest_dir: default_dest,
                         concurrency,
+                        max_active_tasks,
                         total_format,
                         files_format,
                         theme,

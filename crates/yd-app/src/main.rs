@@ -95,6 +95,8 @@ struct Root {
     conc_hover: bool,
     /// Текущее значение настройки «одновременных загрузок» (из AppSettings).
     concurrency_setting: usize,
+    /// Максимум одновременно активных задач (из AppSettings).
+    max_tasks_setting: usize,
     /// Курсор над строкой переключателя проверки хэшей (для подсказки).
     verify_hover: bool,
     tasks: Vec<Task>,
@@ -155,6 +157,8 @@ struct Root {
     settings_dir_input: Entity<InputState>,
     /// Поле «Одновременных загрузок» в настройках.
     conc_input: Entity<InputState>,
+    /// Поле «Одновременно активных задач» в настройках.
+    max_tasks_input: Entity<InputState>,
     /// Поле «каждые N минут» автопроверки в детали задачи.
     auto_min_input: Entity<InputState>,
     /// Для какой задачи сейчас в поле введён интервал автопроверки.
@@ -284,6 +288,7 @@ impl Root {
         let total_fmt = settings.total_format;
         let files_fmt = settings.files_format;
         let concurrency_setting = settings.concurrency;
+        let max_tasks_setting = settings.max_active_tasks;
         let updates_on_start = settings.check_updates_on_start;
         let mcp_enabled_setting = settings.mcp_enabled;
         let mcp_allow_write_setting = settings.mcp_allow_write;
@@ -326,6 +331,7 @@ impl Root {
                 .placeholder("Полный путь к папке, например D:\\Диск\\Загрузки")
         });
         let conc_input = cx.new(|cx| InputState::new(window, cx).placeholder("от 1 до 128"));
+        let max_tasks_input = cx.new(|cx| InputState::new(window, cx).placeholder("от 1 до 8"));
         let speed_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("0 — без ограничения"));
         let speed_initial = yd_core::settings::speed_limit_mbps(speed_limit_setting);
@@ -358,6 +364,9 @@ impl Root {
         conc_input.update(cx, |st, cx| {
             st.set_value(settings.concurrency.to_string(), window, cx)
         });
+        max_tasks_input.update(cx, |st, cx| {
+            st.set_value(settings.max_active_tasks.to_string(), window, cx)
+        });
         // Enter в поле «Одновременных загрузок» = нажать «Сохранить».
         cx.subscribe_in(
             &conc_input,
@@ -365,6 +374,16 @@ impl Root {
             |this, _input, ev: &InputEvent, _w, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.apply_concurrency(cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &max_tasks_input,
+            window,
+            |this, _input, ev: &InputEvent, _w, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.apply_max_active_tasks(cx);
                 }
             },
         )
@@ -415,6 +434,7 @@ impl Root {
             privacy_mode,
             conc_hover: false,
             concurrency_setting,
+            max_tasks_setting,
             verify_hover: false,
             tasks: Vec::new(),
             selected: None,
@@ -449,6 +469,7 @@ impl Root {
             settings_dragged: false,
             settings_dir_input,
             conc_input,
+            max_tasks_input,
             auto_min_input,
             auto_min_task: None,
             mcp_enabled_setting,
@@ -733,6 +754,7 @@ impl Root {
         self.show_ip.set(st.show_ip);
         self.privacy_mode = st.privacy_mode;
         self.concurrency_setting = st.concurrency;
+        self.max_tasks_setting = st.max_active_tasks;
         self.speed_limit_setting = st.speed_limit_kbps;
         let saved_w = st.ui_window_width.unwrap_or(0);
         let saved_h = st.ui_window_height.unwrap_or(0);

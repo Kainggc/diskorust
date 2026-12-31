@@ -84,6 +84,9 @@ pub struct PublishResponse {
 pub struct SettingsPatch {
     #[serde(default)]
     pub concurrency: Option<usize>,
+    /// Максимум одновременно активных задач (1–8).
+    #[serde(default)]
+    pub max_active_tasks: Option<usize>,
     #[serde(default)]
     pub verify_after_download: Option<bool>,
     #[serde(default)]

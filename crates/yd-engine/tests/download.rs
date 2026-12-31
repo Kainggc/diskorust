@@ -1886,6 +1886,16 @@ async fn queue_reports_positions_and_promotes_waiting_task() {
     assert_eq!(engine.queue_position(&ids[3]), Some(1));
     assert_eq!(engine.queue_position(&ids[2]), Some(2));
 
+    // Освобождаем один слот (пауза первой задачи): первой должна стартовать
+    // перенесённая в начало ids[3], а ids[2] остаётся ждать.
+    engine.handle(Command::Pause(ids[0].clone())).await.unwrap();
+    wait_status(
+        &engine,
+        &ids[0],
+        TaskStatus::Paused,
+        Duration::from_secs(10),
+    )
+    .await;
     wait_status(
         &engine,
         &ids[3],
@@ -1894,7 +1904,7 @@ async fn queue_reports_positions_and_promotes_waiting_task() {
     )
     .await;
     assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
-    for id in &ids {
+    for id in [&ids[1], &ids[2], &ids[3]] {
         assert_eq!(
             wait_terminal(&engine, id, Duration::from_secs(30)).await,
             TaskStatus::Completed
