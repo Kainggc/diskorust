@@ -6,6 +6,7 @@
 - Google Диск: ссылка на файл/папку в корзине — понятная ошибка «в корзине Google Диска».
 - Тексты: «Подключение» вместо «Аккаунты» и «Интерфейс» вместо «Оформление» в ошибках, README, specs и docs; README CLI дополнен `queue`, `promote`, `start-now`, `pause-all`, `resume-all`.
 - Проверка: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` — зелёные.
+- Версия 1.1.0: записан `CHANGELOG.md`, `Cargo.toml` (`workspace.package.version`) и `Cargo.lock` подняты до 1.1.0.
 
 ## 01.01.2027 — Журнал: названия задач вместо только id
 - GUI `on_add`: после создания задачи до ~1,5 с ждём `prefetch_root_title` и пишем «Задача создана: «Название» (id) (проверка хэшей вкл/выкл)»; если название не пришло — как раньше с id.
