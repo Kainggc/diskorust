@@ -987,7 +987,12 @@ async fn auto_rescan_tick_runs_due_and_schedules_next() {
     assert!(after.auto_rescan_enabled);
     assert_eq!(after.auto_rescan_interval_minutes, 5);
     let next = after.auto_rescan_next_at.unwrap();
-    assert!(next >= yd_engine::engine::now_unix_secs() + 290);
+    let now_after = yd_engine::engine::now_unix_secs();
+    assert!(
+        next >= now_after + 270 && next <= now_after + 330,
+        "интервал 5 минут с джиттером ±10%: next-now={}",
+        next - now_after
+    );
 
     // Выключение сбрасывает расписание, но сохраняет интервал.
     let off = engine.set_auto_rescan(&id, false, None).unwrap();

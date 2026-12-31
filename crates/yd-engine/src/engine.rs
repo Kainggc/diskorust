@@ -55,6 +55,50 @@ pub fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// Максимальный джиттер расписания автопроверки (секунды): ±10% от
+/// интервала, но не больше 5 минут. Разносит проверки задач по времени,
+/// чтобы они не стартовали все в одну секунду.
+pub const AUTO_RESCAN_MAX_JITTER_SECS: i64 = 300;
+
+/// Детерминированный джиттер в диапазоне `[-max_jitter, +max_jitter]`:
+/// зависит от id задачи и seed (времени), новых зависимостей не требует.
+fn auto_rescan_jitter_secs(task_id: &str, seed: i64, max_jitter: i64) -> i64 {
+    if max_jitter <= 0 {
+        return 0;
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in task_id.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    for b in seed.to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    let span = (max_jitter as u64) * 2 + 1;
+    (h % span) as i64 - max_jitter
+}
+
+/// Время следующей автопроверки (Unix, секунды): интервал + джиттер ±10%
+/// (не больше 5 минут). Для больших папок, обход которых идёт дольше
+/// половины интервала, добавляется адаптивная пауза: не чаще чем через
+/// удвоенное время обхода, чтобы задача не сканировалась непрерывно.
+pub(crate) fn auto_rescan_next_at(
+    task_id: &str,
+    now_sec: i64,
+    interval_minutes: u32,
+    scan_duration: Duration,
+) -> i64 {
+    let interval_secs = interval_minutes.max(1) as i64 * 60;
+    let scan_ms = scan_duration.as_millis().min(i64::MAX as u128) as i64;
+    let scan_secs = scan_ms.saturating_add(999) / 1000;
+    let base = interval_secs.max(scan_secs.saturating_mul(2));
+    let jitter_cap = (base / 10).min(AUTO_RESCAN_MAX_JITTER_SECS);
+    let seed = now_sec ^ scan_secs.wrapping_mul(1_000_003);
+    let jitter = auto_rescan_jitter_secs(task_id, seed, jitter_cap);
+    now_sec + base + jitter
+}
+
 /// Настройки движка на запуск.
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
@@ -853,20 +897,22 @@ impl Engine {
                 ));
             }
         }
+        let scan_started = Instant::now();
         let res = self.rescan_download_inner(task_id).await;
+        let scan_duration = scan_started.elapsed();
         self.rescanning
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(task_id);
-        if res.is_ok() {
-            self.reschedule_auto_after_rescan(task_id);
-        }
+        // Пересчитываем и после ошибки: иначе при долгом неудачном обходе
+        // next_at остаётся в прошлом и следующий тик сразу повторит попытку.
+        self.reschedule_auto_after_rescan(task_id, scan_duration);
         res
     }
 
-    /// Запланировать следующую автопроверку после успешного обхода (ручного
-    /// или автоматического), если для задачи она включена.
-    fn reschedule_auto_after_rescan(&self, task_id: &str) {
+    /// Запланировать следующую автопроверку после обхода (ручного или
+    /// автоматического), если для задачи она включена.
+    fn reschedule_auto_after_rescan(&self, task_id: &str, scan_duration: Duration) {
         let Some(task) = self.store.get_task(task_id).ok().flatten() else {
             return;
         };
@@ -880,7 +926,7 @@ impl Engine {
                 yd_core::AUTO_RESCAN_MAX_MINUTES,
             )
             .max(1);
-        let next = now_unix_secs() + interval as i64 * 60;
+        let next = auto_rescan_next_at(task_id, now_unix_secs(), interval, scan_duration);
         if let Err(e) = self.persist_task_auto(task_id, true, interval, Some(next)) {
             tracing::warn!(task = %task_id, error = %e, "не удалось перенести следующую автопроверку");
         }
@@ -962,7 +1008,12 @@ impl Engine {
             )));
         }
         let next_at = if enabled {
-            Some(now_unix_secs() + interval as i64 * 60)
+            Some(auto_rescan_next_at(
+                task_id,
+                now_unix_secs(),
+                interval,
+                Duration::ZERO,
+            ))
         } else {
             None
         };
@@ -1000,7 +1051,7 @@ impl Engine {
                     yd_core::AUTO_RESCAN_MAX_MINUTES,
                 )
                 .max(1);
-            let next = now_sec + interval as i64 * 60;
+            let next = auto_rescan_next_at(&t.id, now_sec, interval, Duration::ZERO);
             if self
                 .persist_task_auto(&t.id, true, interval, Some(next))
                 .is_err()
@@ -2619,5 +2670,57 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
                 last_t = now;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod auto_rescan_schedule_tests {
+    use super::*;
+
+    #[test]
+    fn jitter_is_deterministic_and_within_bounds() {
+        for id in ["a", "task-1", "task-2", "очень-длинный-id"] {
+            let j1 = auto_rescan_jitter_secs(id, 1_000, 30);
+            let j2 = auto_rescan_jitter_secs(id, 1_000, 30);
+            assert_eq!(j1, j2);
+            assert!((-30..=30).contains(&j1), "{id}: {j1}");
+        }
+        let values: std::collections::HashSet<i64> = (0..20)
+            .map(|i| auto_rescan_jitter_secs(&format!("task-{i}"), 1_000, 30))
+            .collect();
+        assert!(
+            values.len() > 1,
+            "джиттер должен различаться у разных задач"
+        );
+        assert_eq!(auto_rescan_jitter_secs("a", 1_000, 0), 0);
+    }
+
+    #[test]
+    fn next_at_uses_interval_and_jitter_for_short_scan() {
+        let now = 10_000;
+        let next = auto_rescan_next_at("task", now, 15, Duration::from_secs(1));
+        let delta = next - now;
+        assert!((810..=990).contains(&delta), "15 мин ±10%: {delta}");
+    }
+
+    #[test]
+    fn next_at_adds_adaptive_pause_for_long_scan() {
+        let now = 10_000;
+        // Интервал 1 мин, но обход шёл 90 с: следующая проверка не раньше
+        // чем через 180 с ± 10%, а не сразу после окончания.
+        let next = auto_rescan_next_at("big-folder", now, 1, Duration::from_secs(90));
+        let delta = next - now;
+        assert!((162..=198).contains(&delta), "адаптивная пауза: {delta}");
+    }
+
+    #[test]
+    fn next_at_caps_jitter_for_long_interval() {
+        let now = 10_000;
+        let next = auto_rescan_next_at("task", now, 1440, Duration::ZERO);
+        let delta = next - now;
+        assert!(
+            (86_100..=86_700).contains(&delta),
+            "сутки ± 5 минут: {delta}"
+        );
     }
 }
