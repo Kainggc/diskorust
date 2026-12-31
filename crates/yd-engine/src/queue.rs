@@ -235,13 +235,22 @@ impl TaskQueue {
 
     fn cancel_waiting(&self, token: u64, task_id: &str) -> Vec<String> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = Vec::new();
+        // Задачу могли успеть поднять из waiting в active прямо перед
+        // отменой — тогда слот тоже надо вернуть в очередь.
+        if let Some(pos) = st.active.iter().position(|e| e.token == token) {
+            st.active.remove(pos);
+            changed.push(task_id.to_string());
+            let started = Self::pump_locked(&mut st);
+            changed.extend(started.into_iter().map(|e| e.task_id));
+        }
         st.waiting.retain(|e| e.token != token);
-        let started = Self::pump_locked(&mut st);
-        let mut changed: Vec<String> = started.into_iter().map(|e| e.task_id).collect();
         changed.extend(st.waiting.iter().map(|e| e.task_id.clone()));
         if changed.is_empty() {
             changed.push(task_id.to_string());
         }
+        drop(st);
+        self.notify.notify_waiters();
         changed
     }
 
