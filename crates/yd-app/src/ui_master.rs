@@ -5,6 +5,62 @@ use crate::prelude::*;
 use crate::theme::*;
 use crate::util::*;
 
+/// Круглая кнопка управления всеми задачами — в стиле кнопок карточек.
+fn queue_round_button(
+    id: &'static str,
+    aria: &'static str,
+    tip: &'static str,
+    icon_svg: &'static [u8],
+    pal: &Pal,
+    dark: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let (btn_bg, btn_border, icon_fg, hover_bg, hover_border) = if dark {
+        (
+            pal.accent,
+            pal.accent,
+            pal.accent_fg,
+            pal.accent.opacity(0.85),
+            pal.accent,
+        )
+    } else {
+        (
+            pal.button_bg,
+            pal.field_border,
+            pal.text,
+            pal.button_hover,
+            pal.accent_text,
+        )
+    };
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(aria)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx)
+        })
+        .cursor_pointer()
+        .flex_none()
+        .w(px(30.))
+        .h(px(30.))
+        .rounded_full()
+        .border_1()
+        .border_color(btn_border)
+        .bg(btn_bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+        .child(
+            Icon::default()
+                .data(icon_svg)
+                .with_size(px(15.))
+                .text_color(icon_fg),
+        )
+        .on_click(on_click)
+        .into_any_element()
+}
+
 impl Root {
     pub(crate) fn render_master(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = active_theme();
@@ -485,11 +541,23 @@ impl Root {
                         move |_, _w, cx: &mut App| {
                             let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
                             e1.update(cx, |this, cx| {
-                                this.confirm_delete = Some((id1, name1));
+                                this.confirm_delete = Some((id1, name1, false));
                                 cx.notify();
                             });
                         },
                     ));
+                    if !m_upload {
+                        let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
+                        menu = menu.item(PopupMenuItem::new("Удалить вместе с файлами").on_click(
+                            move |_, _w, cx: &mut App| {
+                                let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
+                                e1.update(cx, |this, cx| {
+                                    this.confirm_delete = Some((id1, name1, true));
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
                     menu
                 })
             };
@@ -553,41 +621,7 @@ impl Root {
                                 },
                             ),
                     )
-                    .child({
-                        let has_running =
-                            !self.queue.active.is_empty() || !self.queue.waiting.is_empty();
-                        let has_paused = self.tasks.iter().any(|t| t.status == TaskStatus::Paused);
-                        let mut controls = div().flex().flex_row().items_center().gap_3();
-                        if has_running {
-                            controls = controls.child(
-                                div()
-                                    .id("queue-pause-all")
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .text_color(pal.accent_text)
-                                    .hover(|s| s.underline())
-                                    .child("Пауза всех")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                        this.pause_all_tasks(cx)
-                                    })),
-                            );
-                        }
-                        if has_paused {
-                            controls = controls.child(
-                                div()
-                                    .id("queue-resume-all")
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .text_color(pal.accent_text)
-                                    .hover(|s| s.underline())
-                                    .child("Продолжить все")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                        this.resume_all_tasks(cx)
-                                    })),
-                            );
-                        }
-                        controls.into_any_element()
-                    }),
+                    .child(self.render_queue_all_controls(cx)),
             )
             .child(tasks_wrap);
         if show_drop {
@@ -639,5 +673,48 @@ impl Root {
             );
         }
         panel.into_any_element()
+    }
+
+    /// Круглые кнопки «пауза / продолжить» для всех задач — в том же стиле,
+    /// что и у карточек, с подписью «для всех задач» рядом.
+    fn render_queue_all_controls(&self, cx: &mut Context<Self>) -> AnyElement {
+        let has_running = !self.queue.active.is_empty() || !self.queue.waiting.is_empty();
+        let has_paused = self.tasks.iter().any(|t| t.status == TaskStatus::Paused);
+        if !has_running && !has_paused {
+            return div().into_any_element();
+        }
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
+        let mut row = div().flex().flex_row().items_center().gap_2().flex_wrap();
+        if has_running {
+            row = row.child(queue_round_button(
+                "queue-pause-all",
+                "Пауза для всех задач",
+                "Пауза всех: остановить активные и ожидающие задачи (недокачанные файлы сохранятся)",
+                ICON_PAUSE_SVG,
+                &pal,
+                dark,
+                cx.listener(|this, _: &ClickEvent, _w, cx| this.pause_all_tasks(cx)),
+            ));
+        }
+        if has_paused {
+            row = row.child(queue_round_button(
+                "queue-resume-all",
+                "Продолжить для всех задач",
+                "Продолжить все: запустить все задачи, стоящие на паузе",
+                ICON_PLAY_SVG,
+                &pal,
+                dark,
+                cx.listener(|this, _: &ClickEvent, _w, cx| this.resume_all_tasks(cx)),
+            ));
+        }
+        row = row.child(
+            div()
+                .text_xs()
+                .text_color(pal.muted)
+                .child("для всех задач"),
+        );
+        row.into_any_element()
     }
 }

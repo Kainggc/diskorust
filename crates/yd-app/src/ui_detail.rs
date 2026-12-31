@@ -508,7 +508,7 @@ impl Root {
                 .danger()
                 .label("Удалить")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                    this.confirm_delete = Some((id.clone(), name.clone()));
+                    this.confirm_delete = Some((id.clone(), name.clone(), false));
                     cx.notify();
                 })),
         );

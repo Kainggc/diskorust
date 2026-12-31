@@ -107,8 +107,8 @@ struct Root {
     speed: Option<SpeedCalc>,
     /// Скорости активных файлов выбранной задачи (idx → скорость).
     file_speed: HashMap<u32, FileSpeed>,
-    /// Подтверждение удаления: (id задачи, название) — показывается модалка.
-    confirm_delete: Option<(String, String)>,
+    /// Подтверждение удаления: (id задачи, название, удалить ли файлы) — модалка.
+    confirm_delete: Option<(String, String, bool)>,
     /// Подтверждение «Запустить сейчас» для задачи из очереди: (id, название).
     confirm_start_now: Option<(String, String)>,
     /// Журнал действий (новые записи сверху).

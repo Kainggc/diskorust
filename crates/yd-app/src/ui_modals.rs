@@ -13,13 +13,42 @@ impl Root {
         let dark = theme.is_dark();
         let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
-        let Some((id, name)) = self.confirm_delete.clone() else {
+        let Some((id, name, with_files)) = self.confirm_delete.clone() else {
             return div().into_any_element();
         };
         let display_name = if self.privacy_mode {
             self.privacy_task_label(&id)
         } else {
             name
+        };
+        let delete_info = if with_files {
+            let task = self.tasks.iter().find(|t| t.id == id);
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(t) = task {
+                if t.status.is_active() || t.status == TaskStatus::Queued {
+                    parts.push(
+                        "Задача сейчас выполняется или ждёт в очереди — она будет остановлена."
+                            .to_string(),
+                    );
+                }
+                parts.push(format!(
+                    "С диска будут удалены файлы этой задачи: {} файлов, {}. Недокачанные .part-файлы тоже удаляются.",
+                    t.total_files,
+                    fmt_gb(t.total_bytes)
+                ));
+            } else {
+                parts.push(
+                    "Скачанные файлы этой задачи и недокачанные .part-файлы будут удалены с диска."
+                        .to_string(),
+                );
+            }
+            parts.push(
+                "Другие файлы и сама папка скачивания не затрагиваются. Действие необратимо."
+                    .to_string(),
+            );
+            parts.join(" ")
+        } else {
+            "Скачанные файлы останутся на диске — удаляется только задача из списка. Недокачанные .part-файлы этой задачи будут удалены.".to_string()
         };
         div()
             .id("confirm-backdrop")
@@ -55,21 +84,31 @@ impl Root {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::BOLD)
-                            .child("Удалить задачу?"),
+                            .child(if with_files {
+                                "Удалить задачу вместе с файлами?"
+                            } else {
+                                "Удалить задачу?"
+                            }),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(pal.text)
                             .whitespace_normal()
-                            .child(format!("Точно удалить задачу «{display_name}»?")),
+                            .child(if with_files {
+                                format!(
+                                    "Точно удалить задачу «{display_name}» вместе со скачанными файлами?"
+                                )
+                            } else {
+                                format!("Точно удалить задачу «{display_name}»?")
+                            }),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(pal.muted)
                             .whitespace_normal()
-                            .child("Скачанные файлы останутся на диске — удаляется только задача из списка. Недокачанные .part-файлы этой задачи будут удалены."),
+                            .child(delete_info),
                     )
                     .child(
                         div()
@@ -89,15 +128,34 @@ impl Root {
                             .child(
                                 Button::new("confirm-remove")
                                     .danger()
-                                    .label("Удалить")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                        if let Some((id, name)) = this.confirm_delete.take() {
-                                            let ok = format!(
-                                                "Удалено из списка: {name} — скачанные файлы остались на диске"
-                                            );
-                                            this.act(ok, move |svc| async move {
-                                                svc.remove(&id).await.map_err(|e| e.to_string())
-                                            });
+                                    .label(if with_files {
+                                        "Удалить с файлами"
+                                    } else {
+                                        "Удалить"
+                                    })
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                                        if let Some((id, name, with_files)) =
+                                            this.confirm_delete.take()
+                                        {
+                                            if with_files {
+                                                let ok =
+                                                    format!("Удалено вместе с файлами: {name}");
+                                                this.act(ok, move |svc| async move {
+                                                    svc.remove_with_files(&id)
+                                                        .await
+                                                        .map(|_| ())
+                                                        .map_err(|e| e.to_string())
+                                                });
+                                            } else {
+                                                let ok = format!(
+                                                    "Удалено из списка: {name} — скачанные файлы остались на диске"
+                                                );
+                                                this.act(ok, move |svc| async move {
+                                                    svc.remove(&id)
+                                                        .await
+                                                        .map_err(|e| e.to_string())
+                                                });
+                                            }
                                         }
                                         cx.notify();
                                     })),
