@@ -15,6 +15,7 @@ pub(crate) struct TaskFlags {
 /// Снимок состояния для GUI, подготовленный вне UI-потока.
 pub(crate) struct UiSnapshot {
     pub(crate) tasks: Vec<Task>,
+    pub(crate) queue: QueueStatus,
     /// Выбор, для которого прочитана деталь.
     pub(crate) selected: Option<String>,
     pub(crate) detail: Option<TaskDetail>,
@@ -105,6 +106,7 @@ pub(crate) fn snapshot_loop(
             );
         }
         *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(UiSnapshot {
+            queue: svc.queue_status(),
             tasks,
             selected,
             detail,

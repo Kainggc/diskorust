@@ -4,6 +4,7 @@
 use crate::Root;
 use crate::prelude::*;
 use crate::theme::*;
+use crate::util::*;
 
 impl Root {
     /// Модалка подтверждения удаления задачи.
@@ -102,6 +103,164 @@ impl Root {
                                     })),
                             ),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// Подтверждение «Запустить сейчас»: выбрать активную задачу для паузы,
+    /// чтобы освободить слот (или запустить сразу, если слот свободен).
+    pub(crate) fn render_start_now_confirm(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = active_theme();
+        let dark = theme.is_dark();
+        let pal = palette(theme);
+        let panel_bg = if dark { pal.card } else { pal.detail };
+        let Some((task_id, name)) = self.confirm_start_now.clone() else {
+            return div().into_any_element();
+        };
+        let display_name = if self.privacy_mode {
+            self.privacy_task_label(&task_id)
+        } else {
+            name.clone()
+        };
+        let active_titles: Vec<(String, String)> = self
+            .queue
+            .active
+            .iter()
+            .map(|aid| {
+                let tname = self
+                    .tasks
+                    .iter()
+                    .find(|t| &t.id == aid)
+                    .map(|t| {
+                        if self.privacy_mode {
+                            self.privacy_task_label(aid)
+                        } else {
+                            task_title(t)
+                        }
+                    })
+                    .unwrap_or_else(|| format!("Задача {}", &aid[..aid.len().min(8)]));
+                (aid.clone(), tname)
+            })
+            .collect();
+        let mut buttons = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_end()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                Button::new("start-now-cancel")
+                    .label("Отмена")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                        this.confirm_start_now = None;
+                        cx.notify();
+                    })),
+            );
+        if active_titles.is_empty() {
+            let id1 = task_id.clone();
+            let ok = format!("Запущено сейчас: {display_name}");
+            buttons = buttons.child(
+                Button::new("start-now-run")
+                    .primary()
+                    .label("Запустить сейчас")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.confirm_start_now = None;
+                        let id1 = id1.clone();
+                        this.act(ok.clone(), move |svc| async move {
+                            svc.start_now_task(&id1, None)
+                                .map(|_| ())
+                                .map_err(|e| e.to_string())
+                        });
+                        cx.notify();
+                    })),
+            );
+        } else {
+            for (aid, atitle) in active_titles {
+                let id1 = task_id.clone();
+                let preempt = Some(aid.clone());
+                let ok = format!("Запущено сейчас: {display_name} (приостановлена: {atitle})");
+                let short_title = if atitle.chars().count() > 32 {
+                    format!("{}…", atitle.chars().take(31).collect::<String>())
+                } else {
+                    atitle.clone()
+                };
+                let btn_id = SharedString::from(format!("start-now-preempt-{aid}"));
+                buttons = buttons.child(
+                    Button::new(btn_id)
+                        .primary()
+                        .label(format!("Приостановить «{short_title}»"))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            this.confirm_start_now = None;
+                            let id1 = id1.clone();
+                            let preempt = preempt.clone();
+                            let ok = ok.clone();
+                            this.act(ok, move |svc| async move {
+                                svc.start_now_task(&id1, preempt.as_deref())
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string())
+                            });
+                            cx.notify();
+                        })),
+                );
+            }
+        }
+        let hint = if self.queue.active.is_empty() {
+            "Свободный слот есть — задача запустится сразу.".to_string()
+        } else {
+            "Чтобы запустить её немедленно, выберите активную задачу, которую приостановить (её можно будет продолжить позже).".to_string()
+        };
+        div()
+            .id("start-now-backdrop")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_full()
+            .bg(hsla(0., 0., 0., 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.confirm_start_now = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("start-now-panel")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| cx.stop_propagation()))
+                    .w(px(520.))
+                    .max_w(relative(0.92))
+                    .bg(panel_bg)
+                    .text_color(pal.text)
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(pal.border)
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child("Запустить задачу сейчас?"),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(pal.text)
+                            .whitespace_normal()
+                            .child(format!("Задача «{display_name}» стоит в очереди.")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.muted)
+                            .whitespace_normal()
+                            .child(hint),
+                    )
+                    .child(buttons),
             )
             .into_any_element()
     }

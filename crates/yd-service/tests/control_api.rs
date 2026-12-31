@@ -359,6 +359,15 @@ async fn client_download_default_folder_and_settings() {
     assert!(tasks.iter().any(|t| t.id == id));
     let st = client.status().await.unwrap();
     assert_eq!(st.active_tasks, 0);
+    // 3б) Очередь через API: лимит, пустые списки после завершения.
+    let q = client.queue().await.unwrap();
+    assert_eq!(q.limit, 2);
+    assert!(q.active.is_empty());
+    assert!(q.waiting.is_empty());
+    let pa = client.pause_all().await.unwrap();
+    assert_eq!(pa.affected, 0);
+    let ra = client.resume_all().await.unwrap();
+    assert_eq!(ra.affected, 0);
 
     // 4) Другая папка — явный выбор dest_dir.
     let other_dir = dir.path().join("Другая папка");

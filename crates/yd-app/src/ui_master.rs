@@ -83,6 +83,14 @@ impl Root {
             // Строка 1: текст статуса — только там, где он не читается по кнопке
             // (у «качается» и «паузы» состояние показывает иконка ⏸/▶).
             let show_status = !matches!(status, TaskStatus::Running | TaskStatus::Paused);
+            let status_label = if status == TaskStatus::Queued {
+                match self.queue.waiting.iter().position(|id| id == &t.id) {
+                    Some(pos) => format!("в очереди · {}-й", pos + 1),
+                    None => "в очереди".to_string(),
+                }
+            } else {
+                task_status_text(status, t.kind == yd_core::TaskKind::Upload).to_string()
+            };
             let mut line = div().flex().flex_row().items_center().gap_2().child(badge);
             if show_status {
                 line = line.child(
@@ -91,10 +99,7 @@ impl Root {
                         .font_weight(FontWeight::SEMIBOLD)
                         .whitespace_nowrap()
                         .text_color(sc)
-                        .child(task_status_text(
-                            status,
-                            t.kind == yd_core::TaskKind::Upload,
-                        )),
+                        .child(status_label),
                 );
             }
             line = line.child(
@@ -305,10 +310,41 @@ impl Root {
                 let m_dir = t.dest_dir.clone();
                 let m_flags = self.task_flags.get(&t.id).copied().unwrap_or_default();
                 let m_status = status;
+                let m_waiting_pos = self.queue.waiting.iter().position(|id| id == &t.id);
                 row.context_menu(move |mut menu, _, _| {
                     let e = menu_ent.clone();
                     let id = m_id.clone();
                     let name = m_title.clone();
+                    if m_status == TaskStatus::Queued {
+                        if matches!(m_waiting_pos, Some(p) if p > 0) {
+                            let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
+                            menu = menu.item(PopupMenuItem::new("В начало очереди").on_click(
+                                move |_, _w, cx: &mut App| {
+                                    let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
+                                    e1.update(cx, |this, cx| {
+                                        this.act(
+                                            format!("В начало очереди: {name1}"),
+                                            move |svc| async move {
+                                                svc.promote_task(&id1)
+                                                    .map_err(|err| err.to_string())
+                                            },
+                                        );
+                                        cx.notify();
+                                    });
+                                },
+                            ));
+                        }
+                        let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
+                        menu = menu.item(PopupMenuItem::new("Запустить сейчас").on_click(
+                            move |_, _w, cx: &mut App| {
+                                let (e1, id1, name1) = (e1.clone(), id1.clone(), name1.clone());
+                                e1.update(cx, |this, cx| {
+                                    this.confirm_start_now = Some((id1, name1));
+                                    cx.notify();
+                                });
+                            },
+                        ));
+                    }
                     if m_status.is_active() {
                         let (e1, id1, name1) = (e.clone(), id.clone(), name.clone());
                         menu = menu.item(PopupMenuItem::new("Пауза").on_click(
@@ -483,10 +519,75 @@ impl Root {
                     .px_4()
                     .pt_3()
                     .pb_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.muted)
-                    .child(format!("ЗАДАЧИ · {}", self.tasks.len())),
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.muted)
+                                    .child(format!("ЗАДАЧИ · {}", self.tasks.len())),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                if !self.queue.active.is_empty() || !self.queue.waiting.is_empty() {
+                                    div()
+                                        .text_xs()
+                                        .text_color(pal.muted)
+                                        .child(format!(
+                                            "в работе {} · в очереди {}",
+                                            self.queue.active.len(),
+                                            self.queue.waiting.len()
+                                        ))
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                },
+                            ),
+                    )
+                    .child({
+                        let has_running =
+                            !self.queue.active.is_empty() || !self.queue.waiting.is_empty();
+                        let has_paused = self.tasks.iter().any(|t| t.status == TaskStatus::Paused);
+                        let mut controls = div().flex().flex_row().items_center().gap_3();
+                        if has_running {
+                            controls = controls.child(
+                                div()
+                                    .id("queue-pause-all")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(pal.accent_text)
+                                    .hover(|s| s.underline())
+                                    .child("Пауза всех")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.pause_all_tasks(cx)
+                                    })),
+                            );
+                        }
+                        if has_paused {
+                            controls = controls.child(
+                                div()
+                                    .id("queue-resume-all")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(pal.accent_text)
+                                    .hover(|s| s.underline())
+                                    .child("Продолжить все")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.resume_all_tasks(cx)
+                                    })),
+                            );
+                        }
+                        controls.into_any_element()
+                    }),
             )
             .child(tasks_wrap);
         if show_drop {

@@ -356,6 +356,38 @@ impl Root {
                     })),
             );
         }
+        if status == TaskStatus::Queued {
+            let wait_pos = self.queue.waiting.iter().position(|x| x == id);
+            if matches!(wait_pos, Some(p) if p > 0) {
+                let id1 = id.to_string();
+                let name1 = name.clone();
+                row = row.child(
+                    Button::new("act-promote")
+                        .label("В начало очереди")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                            let id1 = id1.clone();
+                            let name1 = name1.clone();
+                            this.act(
+                                format!("В начало очереди: {name1}"),
+                                move |svc| async move {
+                                    svc.promote_task(&id1).map_err(|e| e.to_string())
+                                },
+                            );
+                            cx.notify();
+                        })),
+                );
+            }
+            let id1 = id.to_string();
+            let name1 = name.clone();
+            row = row.child(
+                Button::new("act-start-now")
+                    .label("Запустить сейчас")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.confirm_start_now = Some((id1.clone(), name1.clone()));
+                        cx.notify();
+                    })),
+            );
+        }
         if (status == TaskStatus::Paused || status == TaskStatus::Failed || can_resume) && !active {
             let id = id.to_string();
             let name = name.clone();
@@ -539,6 +571,14 @@ impl Root {
             dest.display().to_string()
         };
         let is_upload = t.kind == yd_core::TaskKind::Upload;
+        let status_label = if status == TaskStatus::Queued {
+            match self.queue.waiting.iter().position(|id| id == &t.id) {
+                Some(pos) => format!("в очереди · {}-й", pos + 1),
+                None => "в очереди".to_string(),
+            }
+        } else {
+            task_status_text(status, is_upload).to_string()
+        };
 
         let mut col = div()
             .w_full()
@@ -583,7 +623,7 @@ impl Root {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .whitespace_nowrap()
                                             .text_color(sc)
-                                            .child(task_status_text(status, is_upload)),
+                                            .child(status_label),
                                     ),
                             )
                             .child(match &t.source {

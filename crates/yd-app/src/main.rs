@@ -47,7 +47,7 @@ mod prelude {
     };
     pub(crate) use yd_service::{
         AppService, ControlServer, CreateDownloadRequest, CreateUploadRequest, DeviceState,
-        PublicLink, SettingsPatch, TaskDetail, UpdateStatus,
+        PublicLink, QueueStatus, SettingsPatch, TaskDetail, UpdateStatus,
     };
 }
 
@@ -100,6 +100,8 @@ struct Root {
     /// Курсор над строкой переключателя проверки хэшей (для подсказки).
     verify_hover: bool,
     tasks: Vec<Task>,
+    /// Снимок очереди: лимит, активные и ожидающие задачи.
+    queue: QueueStatus,
     selected: Option<String>,
     detail: Option<TaskDetail>,
     speed: Option<SpeedCalc>,
@@ -107,6 +109,8 @@ struct Root {
     file_speed: HashMap<u32, FileSpeed>,
     /// Подтверждение удаления: (id задачи, название) — показывается модалка.
     confirm_delete: Option<(String, String)>,
+    /// Подтверждение «Запустить сейчас» для задачи из очереди: (id, название).
+    confirm_start_now: Option<(String, String)>,
     /// Журнал действий (новые записи сверху).
     log: Vec<LogEntry>,
     /// Развёрнут ли журнал внизу окна.
@@ -437,11 +441,13 @@ impl Root {
             max_tasks_setting,
             verify_hover: false,
             tasks: Vec::new(),
+            queue: QueueStatus::default(),
             selected: None,
             detail: None,
             speed: None,
             file_speed: HashMap::new(),
             confirm_delete: None,
+            confirm_start_now: None,
             log: Vec::new(),
             log_open,
             rename_open: false,
@@ -716,6 +722,7 @@ impl Root {
             }
             self.task_status_seen = seen;
             self.tasks = s.tasks;
+            self.queue = s.queue;
             self.task_flags = s.flags;
             if s.selected == self.selected {
                 self.detail = s.detail;
@@ -1357,6 +1364,38 @@ impl Root {
         let _ = self.snap_tx.send(());
     }
 
+    /// Поставить на паузу все активные и ожидающие задачи.
+    pub(crate) fn pause_all_tasks(&mut self, cx: &mut Context<Self>) {
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let m = match svc.pause_all_tasks() {
+                Ok(r) if r.affected == 0 => "Пауза всех: активных и ожидающих задач нет.".into(),
+                Ok(r) => format!("Пауза всех: поставлено на паузу задач — {}.", r.affected),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        let _ = self.snap_tx.send(());
+        cx.notify();
+    }
+
+    /// Продолжить все задачи на паузе (в очередь, старые первыми).
+    pub(crate) fn resume_all_tasks(&mut self, cx: &mut Context<Self>) {
+        let svc = self.svc.clone();
+        let pending = self.pending_msg.clone();
+        self.rt.spawn(async move {
+            let m = match svc.resume_all_tasks().await {
+                Ok(r) if r.affected == 0 => "Продолжить все: задач на паузе нет.".into(),
+                Ok(r) => format!("Продолжить все: запущено задач — {}.", r.affected),
+                Err(e) => format!("Ошибка: {e}"),
+            };
+            pending.lock().unwrap().push(m);
+        });
+        let _ = self.snap_tx.send(());
+        cx.notify();
+    }
+
     /// Свернуть/развернуть журнал и запомнить состояние (в настройках).
     pub(crate) fn toggle_log(&mut self, cx: &mut Context<Self>) {
         self.log_open = !self.log_open;
@@ -1557,6 +1596,9 @@ impl Render for Root {
         }
         if self.confirm_delete.is_some() {
             root = root.child(self.render_confirm(cx));
+        }
+        if self.confirm_start_now.is_some() {
+            root = root.child(self.render_start_now_confirm(cx));
         }
         if self.upload_open {
             root = root.child(self.render_upload(cx));
