@@ -2157,35 +2157,25 @@ impl Engine {
         }
         let task_id = rt.task_id().to_string();
         let current = self.runtime(&task_id).is_some_and(|r| Arc::ptr_eq(&r, rt));
+        let mut updated = false;
         if current {
-            {
-                let mut title = rt.title.lock().unwrap_or_else(|e| e.into_inner());
-                if title.is_some() || rt.task_base().title.is_some() {
-                    return;
-                }
-                *title = Some(name);
-            }
-            if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
-                tracing::warn!("не удалось сохранить название задачи: {e}");
+            let mut title = rt.title.lock().unwrap_or_else(|e| e.into_inner());
+            if title.is_some() || rt.task_base().title.is_some() {
                 return;
             }
-        } else {
-            // Задача уже на паузе/завершилась, рантайм мог быть убран из
-            // реестра — обновляем только название в базе, статус не трогаем.
-            let Ok(Some(mut task)) = self.store.get_task(&task_id) else {
-                return;
-            };
-            if task.title.is_some() || rt.task_base().title.is_some() {
-                return;
-            }
-            task.title = Some(name);
-            task.updated_at = now_ms();
-            if let Err(e) = self.store.upsert_task(&task) {
-                tracing::warn!("не удалось сохранить название задачи: {e}");
-                return;
-            }
+            *title = Some(name.clone());
+            updated = true;
         }
-        self.emit(EngineEvent::TaskChanged { task_id });
+        // Только поле title отдельной транзакцией: параллельное завершение
+        // задачи не потеряет статус/счётчики и не вернёт «Scanning».
+        match self.store.set_task_title_if_empty(&task_id, &name) {
+            Ok(true) => updated = true,
+            Ok(false) => {}
+            Err(e) => tracing::warn!("не удалось сохранить название задачи: {e}"),
+        }
+        if updated {
+            self.emit(EngineEvent::TaskChanged { task_id });
+        }
     }
 
     async fn download_coordinator(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> RunOutcome {
