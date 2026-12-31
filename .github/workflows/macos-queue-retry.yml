@@ -1,0 +1,67 @@
+name: macOS Queue Retry
+
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry-macos-queue:
+    if: >-
+      github.event.workflow_run.run_attempt < 3 &&
+      (github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Check failed jobs and rerun macOS queue timeouts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          set -euo pipefail
+
+          jobs_json="$(gh api --paginate "/repos/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs" \
+            | jq -s '[.[].jobs[] | {name, status, conclusion, steps_count: ((.steps // []) | length)}]')"
+
+          echo "Evaluated jobs for ${WORKFLOW_NAME} run ${RUN_ID} (attempt ${RUN_ATTEMPT}, conclusion=${WORKFLOW_CONCLUSION}):"
+          echo "$jobs_json" | jq -c '.[]'
+
+          bad_count="$(echo "$jobs_json" | jq '[.[] | select(.conclusion == "cancelled" or .conclusion == "failure")] | length')"
+          if [ "$bad_count" -eq 0 ]; then
+            echo "Skipping rerun: no cancelled or failed jobs found."
+            echo "Skipped rerun for run ${RUN_ID} (attempt ${RUN_ATTEMPT}): no cancelled or failed jobs found." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          other_failed="$(echo "$jobs_json" | jq -r '[.[] | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral" and .conclusion != "cancelled" and .conclusion != "failure") | "\(.name) (\(.conclusion), steps=\(.steps_count))"] | join(", ")')"
+          if [ -n "$other_failed" ]; then
+            echo "Skipping rerun: unexpected non-success job conclusion(s): ${other_failed}."
+            echo "Skipped rerun for run ${RUN_ID} (attempt ${RUN_ATTEMPT}): unexpected non-success job(s): ${other_failed}." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          steps_nonzero="$(echo "$jobs_json" | jq -r '[.[] | select((.conclusion == "cancelled" or .conclusion == "failure") and .steps_count > 0) | "\(.name) (\(.conclusion), steps=\(.steps_count))"] | join(", ")')"
+          if [ -n "$steps_nonzero" ]; then
+            echo "Skipping rerun: job(s) failed or were cancelled after starting steps: ${steps_nonzero}."
+            echo "Skipped rerun for run ${RUN_ID} (attempt ${RUN_ATTEMPT}): real failure/cancellation with steps > 0 (${steps_nonzero})." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          non_macos="$(echo "$jobs_json" | jq -r '[.[] | select((.conclusion == "cancelled" or .conclusion == "failure") and ((.name | ascii_downcase | contains("macos")) | not)) | "\(.name) (\(.conclusion))"] | join(", ")')"
+          if [ -n "$non_macos" ]; then
+            echo "Skipping rerun: non-macOS job(s) failed or were cancelled: ${non_macos}."
+            echo "Skipped rerun for run ${RUN_ID} (attempt ${RUN_ATTEMPT}): non-macOS failure/cancellation (${non_macos})." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          macos_jobs="$(echo "$jobs_json" | jq -r '[.[] | select(.conclusion == "cancelled" or .conclusion == "failure") | .name] | join(", ")')"
+          echo "All failed/cancelled jobs are macOS jobs with 0 steps (${macos_jobs}). Rerunning failed jobs for run ${RUN_ID}..."
+          gh run rerun "${RUN_ID}" --repo "${REPO}" --failed
+          echo "Reran failed jobs for ${WORKFLOW_NAME} run ${RUN_ID} (attempt ${RUN_ATTEMPT}): ${macos_jobs} failed/cancelled with 0 steps." >> "$GITHUB_STEP_SUMMARY"
