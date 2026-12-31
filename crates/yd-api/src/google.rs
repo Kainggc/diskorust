@@ -84,7 +84,7 @@ impl GoogleDriveClient {
             .ok_or_else(|| ApiError::Google {
                 status: 0,
                 reason: "no_key".into(),
-                message: "не задан Google API-ключ (Настройки → Аккаунты → Google Диск)".into(),
+                message: "не задан Google API-ключ (Настройки → Подключение → Google Диск)".into(),
                 retry_after: None,
             })
     }

@@ -613,6 +613,11 @@ pub async fn scan_google(
                     "ярлыки Google Диска не скачиваются — откройте исходный файл по его ссылке",
                 ));
             }
+            if root.trashed == Some(true) {
+                return Err(google_not_supported(
+                    "файл или папка находятся в корзине Google Диска — восстановите их или откройте другую ссылку",
+                ));
+            }
             if root.is_native_google_doc() {
                 return Err(google_not_supported(
                     "документы Google (Документы, Таблицы, Презентации) не скачиваются — поддерживаются только обычные файлы и папки",
