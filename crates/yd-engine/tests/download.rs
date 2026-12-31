@@ -1431,6 +1431,65 @@ async fn recover_on_startup_marks_active_paused_and_resumes_from_part() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recover_on_startup_marks_queued_tasks_paused_and_resume_starts_them() {
+    use yd_core::{Task, TaskKind, TaskSource};
+    let data = gen_data(16_000, 12);
+    let mock = MockBuilder::new("share")
+        .file("/queued.bin", data.clone())
+        .start()
+        .await;
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, store) = make_engine(&mock, tmp.path(), 2);
+    let task_id = "queued-task".to_string();
+    let now = yd_engine::engine::now_ms();
+    store
+        .upsert_task(&Task {
+            id: task_id.clone(),
+            kind: TaskKind::Download,
+            status: TaskStatus::Queued,
+            source: TaskSource::PublicLink {
+                url: "https://disk.yandex.ru/d/K".into(),
+                public_key: "K".into(),
+            },
+            title: None,
+            dest_dir: dest.clone(),
+            total_files: 0,
+            done_files: 0,
+            total_bytes: 0,
+            done_bytes: 0,
+            skipped_files: 0,
+            skipped_bytes: 0,
+            error: None,
+            created_at: now,
+            updated_at: now,
+            options: TaskOptions::default(),
+            auto_rescan_enabled: false,
+            auto_rescan_interval_minutes: yd_core::AUTO_RESCAN_DEFAULT_MINUTES,
+            auto_rescan_next_at: None,
+            active_ms: 0,
+        })
+        .unwrap();
+
+    // После перезапуска задача из очереди не должна оставаться в Queued навсегда.
+    assert_eq!(engine.recover_on_startup().unwrap(), 1);
+    assert_eq!(
+        store.get_task(&task_id).unwrap().unwrap().status,
+        TaskStatus::Paused
+    );
+    // «Продолжить» после восстановления реально запускает её.
+    engine
+        .handle(Command::Resume(task_id.clone()))
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &task_id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    assert_eq!(std::fs::read(dest.join("share/queued.bin")).unwrap(), data);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancel_without_keep_part_removes_part_file() {
     let full = gen_data(512 * 1024, 11);
     let mock = MockBuilder::new("share")

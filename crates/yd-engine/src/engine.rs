@@ -1901,9 +1901,10 @@ impl Engine {
         Ok(())
     }
 
-    /// При старте приложения: активные задачи (Running/Scanning/Verifying)
-    /// переводятся в Paused, файлы `Downloading/Verifying` — в `Paused`.
-    /// Возвращает число затронутых задач.
+    /// При старте приложения: незавершённые задачи (Running/Scanning/Verifying,
+    /// а также ждущие слот Queued) переводятся в Paused, файлы
+    /// `Downloading/Verifying/Uploading` — в `Paused`. Возвращает число
+    /// затронутых задач.
     pub fn recover_on_startup(&self) -> CoreResult<usize> {
         let tasks = self.store.list_tasks()?;
         // Миграция: раньше у выгрузки конфликт 409 (файл уже на Диске) писался
@@ -1927,7 +1928,9 @@ impl Engine {
         }
         let mut n = 0usize;
         for mut t in tasks {
-            if !t.status.is_active() {
+            // Queued после перезапуска не имеет рантайма и сам никогда не
+            // стартует — переводим в Paused, как и активные задачи.
+            if !t.status.is_active() && t.status != TaskStatus::Queued {
                 continue;
             }
             let files = self.store.list_files(&t.id)?;
