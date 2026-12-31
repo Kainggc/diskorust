@@ -2471,13 +2471,141 @@ impl Root {
             .into_any_element()
     }
 
-    /// Вкладка «Аккаунты»: Яндекс.Диск (вход по коду / токен вручную) и
+    /// Вкладка «Подключение»: Яндекс.Диск (вход по коду / токен вручную) и
     /// Google Диск (API-ключ для публичных ссылок).
     pub(crate) fn render_settings_account(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = active_theme();
         let dark = theme.is_dark();
         let pal = palette(theme);
         let panel_bg = if dark { pal.card } else { pal.detail };
+        let google_set = self.svc.google_api_key_set();
+        let auth_method = if self.account_connected {
+            self.svc.settings().account_auth_method.clone()
+        } else {
+            None
+        };
+        let (method_short, method_chip, code_active, token_active) = match auth_method.as_deref() {
+            Some("code") => (
+                "вход по коду (вариант 1)",
+                "Вход по коду · Вариант 1",
+                true,
+                false,
+            ),
+            Some("token") => (
+                "токен вручную (вариант 2)",
+                "Токен вручную · Вариант 2",
+                false,
+                true,
+            ),
+            _ => ("способ не указан", "Способ не указан", false, false),
+        };
+        let login = if self.privacy_mode {
+            PRIVACY_ACCOUNT.to_string()
+        } else {
+            self.account_info
+                .as_ref()
+                .map(account_login)
+                .unwrap_or_else(|| "аккаунт".into())
+        };
+        let usage = self
+            .account_info
+            .as_ref()
+            .map(|i| {
+                format!(
+                    "занято {} из {}",
+                    human_bytes(i.used_space),
+                    human_bytes(i.total_space)
+                )
+            })
+            .unwrap_or_default();
+        let account_line = if usage.is_empty() {
+            login.clone()
+        } else {
+            format!("{login} · {usage}")
+        };
+        // Маленькая статусная плашка (зелёная — подключено/сохранено, серая — нет).
+        let pill = |label: &str, positive: bool| -> AnyElement {
+            let mut p = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .pt(px(1.))
+                .pb(px(1.))
+                .rounded_full()
+                .border_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if positive { pal.ok } else { pal.muted });
+            if positive {
+                p = p
+                    .bg(pal.ok.opacity(0.12))
+                    .border_color(pal.ok.opacity(0.45))
+                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(pal.ok));
+            } else {
+                p = p.bg(pal.muted.opacity(0.10)).border_color(pal.border);
+            }
+            p.child(label.to_string()).into_any_element()
+        };
+        let summary_row =
+            |positive: bool, title: &str, status: AnyElement, sub: String| -> AnyElement {
+                let check = div()
+                    .flex_none()
+                    .w(px(18.))
+                    .h(px(18.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .bg(if positive {
+                        pal.ok
+                    } else {
+                        pal.muted.opacity(0.20)
+                    })
+                    .text_color(if positive { pal.accent_fg } else { pal.muted })
+                    .child(if positive { "✓" } else { "—" });
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_2()
+                    .child(check)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text)
+                                            .child(title.to_string()),
+                                    )
+                                    .child(status),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .whitespace_normal()
+                                    .child(sub),
+                            ),
+                    )
+                    .into_any_element()
+            };
         // Ссылка: клик — открыть в браузере, ПКМ — скопировать в буфер.
         let link = |id: &'static str, text: &'static str, url: &'static str| {
             div()
@@ -2507,31 +2635,6 @@ impl Root {
                     .child("Аккаунт Яндекс.Диска"),
             );
             if self.account_connected {
-                // Каким способом подключён аккаунт (вход по коду / токен вручную).
-                let method_note = match self.svc.settings().account_auth_method.as_deref() {
-                    Some("code") => " · подключено по коду",
-                    Some("token") => " · подключено токеном вручную",
-                    _ => "",
-                };
-                let login = if self.privacy_mode {
-                    PRIVACY_ACCOUNT.to_string()
-                } else {
-                    self.account_info
-                        .as_ref()
-                        .map(account_login)
-                        .unwrap_or_else(|| "аккаунт".into())
-                };
-                let usage = self
-                    .account_info
-                    .as_ref()
-                    .map(|i| {
-                        format!(
-                            "занято {} из {}",
-                            human_bytes(i.used_space),
-                            human_bytes(i.total_space)
-                        )
-                    })
-                    .unwrap_or_default();
                 col =
                     col.child(
                         div()
@@ -2544,7 +2647,7 @@ impl Root {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .child(format!("{login} · {usage}{method_note}")),
+                                    .child(account_line.clone()),
                             )
                             .child(Button::new("account-logout").label("Выйти").on_click(
                                 cx.listener(|this, ev: &ClickEvent, window, cx| {
@@ -2552,6 +2655,21 @@ impl Root {
                                 }),
                             )),
                     );
+                col = col.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.muted)
+                                .child("Способ подключения"),
+                        )
+                        .child(pill(method_chip, code_active || token_active)),
+                );
             } else if let Some(e) = &self.account_err {
                 col = col.child(
                     div()
@@ -2587,14 +2705,28 @@ impl Root {
                             })),
                     ),
             );
-            // Вариант 1 — вход по коду (device flow).
-            col = col.child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.text)
-                    .child("Вариант 1 — вход по коду (рекомендуется)"),
-            );
-            col = col.child(
+            // Вариант 1 — вход по коду (device flow). Активный способ
+            // подсвечивается рамкой и плашкой, неиспользуемый — приглушается.
+            let mut v1 = div().flex().flex_col().gap_2();
+            let mut v1_title = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child("Вариант 1 — вход по коду (рекомендуется)"),
+                );
+            if code_active {
+                v1_title = v1_title.child(pill("Активный способ", true));
+            } else if token_active {
+                v1_title = v1_title.child(pill("Не используется", false));
+            }
+            v1 = v1.child(v1_title);
+            v1 = v1.child(
                 div()
                     .flex()
                     .flex_row()
@@ -2630,7 +2762,7 @@ impl Root {
                             })),
                     ),
             );
-            col = col.child(
+            v1 = v1.child(
                 div()
                     .text_xs()
                     .text_color(pal.muted)
@@ -2751,16 +2883,44 @@ impl Root {
                     })
                     .into_any_element(),
             };
-            col = col.child(device_ui);
+            v1 = v1.child(device_ui);
+            let v1 = if code_active {
+                v1.p_2()
+                    .bg(pal.accent.opacity(0.08))
+                    .border_1()
+                    .border_color(pal.accent.opacity(0.7))
+                    .rounded(px(8.))
+            } else if token_active {
+                v1.p_2()
+                    .border_1()
+                    .border_color(pal.card_border)
+                    .rounded(px(8.))
+                    .opacity(0.85)
+            } else {
+                v1
+            };
+            col = col.child(v1);
             // Вариант 2 — токен вручную.
-            col = col.child(
-                div()
-                    .mt_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.text)
-                    .child("Вариант 2 — токен вручную (запасной)"),
-            );
-            col = col.child(
+            let mut v2 = div().flex().flex_col().gap_2();
+            let mut v2_title = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child("Вариант 2 — токен вручную (запасной)"),
+                );
+            if token_active {
+                v2_title = v2_title.child(pill("Активный способ", true));
+            } else if code_active {
+                v2_title = v2_title.child(pill("Не используется", false));
+            }
+            v2 = v2.child(v2_title);
+            v2 = v2.child(
                 div()
                     .flex()
                     .flex_row()
@@ -2786,6 +2946,22 @@ impl Root {
                             })),
                     ),
             );
+            let v2 = if token_active {
+                v2.p_2()
+                    .bg(pal.accent.opacity(0.08))
+                    .border_1()
+                    .border_color(pal.accent.opacity(0.7))
+                    .rounded(px(8.))
+            } else if code_active {
+                v2.p_2()
+                    .border_1()
+                    .border_color(pal.card_border)
+                    .rounded(px(8.))
+                    .opacity(0.85)
+            } else {
+                v2
+            };
+            col = col.child(v2);
             if self.account_token_present && !self.account_connected {
                 col = col.child(
                     div()
@@ -2832,8 +3008,66 @@ impl Root {
             .border_color(pal.card_border)
             .rounded(px(8.))
             .child(account_section);
+        // Сводка «Что подключено» над карточками (вариант B макета).
+        let ya_sub = if self.account_connected {
+            let mut parts = vec![login.clone()];
+            parts.push(method_short.to_string());
+            if !usage.is_empty() {
+                parts.push(usage.clone());
+            }
+            parts.join(" · ")
+        } else {
+            "Не подключён — войдите по коду или вставьте токен ниже".to_string()
+        };
+        let google_sub = if google_set {
+            "Скачивание публичных ссылок · только чтение".to_string()
+        } else {
+            "API-ключ не задан — добавьте ключ ниже, чтобы скачивать ссылки drive.google.com"
+                .to_string()
+        };
+        let summary_section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .bg(pal.accent.opacity(0.08))
+            .border_1()
+            .border_color(pal.accent.opacity(0.45))
+            .rounded(px(8.))
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.muted)
+                    .child("ЧТО ПОДКЛЮЧЕНО"),
+            )
+            .child(summary_row(
+                self.account_connected,
+                "Яндекс.Диск",
+                pill(
+                    if self.account_connected {
+                        "Подключён"
+                    } else {
+                        "Не подключён"
+                    },
+                    self.account_connected,
+                ),
+                ya_sub,
+            ))
+            .child(summary_row(
+                google_set,
+                "Google Диск",
+                pill(
+                    if google_set {
+                        "API-ключ сохранён"
+                    } else {
+                        "API-ключ не задан"
+                    },
+                    google_set,
+                ),
+                google_sub,
+            ));
         // Секция «Google Диск» — под Яндексом, отдельной карточкой.
-        let google_set = self.svc.google_api_key_set();
         let google_section = div()
             .flex()
             .flex_col()
@@ -2845,36 +3079,27 @@ impl Root {
             .rounded(px(8.))
             .child(
                 div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.text)
-                    .child("Google Диск"),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(pal.muted)
-                    .whitespace_normal()
-                    .child("Скачивание по публичным ссылкам drive.google.com: обычные файлы и папки. Нужен свой API-ключ Google Drive API (бесплатно). Документы Google (Документы, Таблицы, Презентации) и ярлыки пропускаются."),
-            )
-            .child(
-                div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_2()
+                    .flex_wrap()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(if google_set { pal.ok } else { pal.warn })
-                            .child(if google_set {
-                                "API-ключ сохранён"
-                            } else {
-                                "API-ключ не задан"
-                            }),
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child("Google Диск"),
                     )
+                    .child(pill(
+                        if google_set {
+                            "API-ключ сохранён"
+                        } else {
+                            "API-ключ не задан"
+                        },
+                        google_set,
+                    ))
+                    .child(div().flex_1())
                     .child(
                         Button::new("google-key-help")
                             .label("Как получить ключ?")
@@ -2883,6 +3108,13 @@ impl Root {
                                 cx.notify();
                             })),
                     ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(pal.muted)
+                    .whitespace_normal()
+                    .child("Скачивание по публичным ссылкам drive.google.com: обычные файлы и папки. Нужен свой API-ключ Google Drive API (бесплатно). Документы Google (Документы, Таблицы, Презентации) и ярлыки пропускаются."),
             )
             .child(
                 div()
@@ -3014,6 +3246,7 @@ impl Root {
                             ),
                     )
                     .child(self.render_settings_tabs(SettingsTab::Account, cx))
+                    .child(summary_section)
                     .child(account_section)
                     .child(google_section),
             )
