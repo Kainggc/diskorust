@@ -303,21 +303,94 @@ impl AppService {
             Some(p) => Some(check_wav(p, "звук ошибки")?),
             None => None,
         };
-        let mut cur = self.settings.write().expect("settings lock");
-        // API-ключ Google Диска: в диспетчер учётных данных Windows (при
-        // ошибке настройки не меняем), в state.db не пишется.
-        if let Some(v) = &patch.google_api_key {
-            let v = v.trim();
-            let next = if v.is_empty() {
-                None
-            } else {
-                if v.chars().any(char::is_whitespace) {
+        // Валидируем весь патч до изменений настроек и любых побочных эффектов
+        // (сохранение ключей в диспетчер учётных данных, запись в Store),
+        // иначе ошибка в одном поле оставляла бы применёнными другие.
+        let checked_concurrency = match patch.concurrency {
+            Some(c) if c == 0 || c > MAX_CONCURRENCY => {
+                return Err(CoreError::InvalidInput(format!(
+                    "concurrency должно быть от 1 до {MAX_CONCURRENCY}, получено {c}"
+                )));
+            }
+            other => other,
+        };
+        let checked_max_active_tasks = match patch.max_active_tasks {
+            Some(n) if n == 0 || n > yd_core::settings::MAX_ACTIVE_TASKS_LIMIT => {
+                return Err(CoreError::InvalidInput(format!(
+                    "max_active_tasks должно быть от 1 до {}, получено {n}",
+                    yd_core::settings::MAX_ACTIVE_TASKS_LIMIT
+                )));
+            }
+            other => other,
+        };
+        if let Some(v) = patch.speed_limit_kbps
+            && v > 10_000_000
+        {
+            return Err(CoreError::InvalidInput(
+                "лимит скорости должен быть не больше 10 000 Мбит/с".into(),
+            ));
+        }
+        if let Some(d) = &patch.default_dest_dir
+            && d.as_os_str().is_empty()
+        {
+            return Err(CoreError::InvalidInput(
+                "пустая папка скачивания по умолчанию".into(),
+            ));
+        }
+        let checked_mcp_paths: Option<Vec<std::path::PathBuf>> = match &patch.mcp_allowed_paths {
+            Some(paths) => {
+                let mut out: Vec<std::path::PathBuf> = Vec::new();
+                for p in paths {
+                    if p.as_os_str().to_string_lossy().trim().is_empty() {
+                        return Err(CoreError::InvalidInput(
+                            "пустая папка в списке разрешённых MCP".into(),
+                        ));
+                    }
+                    if !p.is_absolute() {
+                        return Err(CoreError::InvalidInput(format!(
+                            "папка MCP должна быть абсолютной: {}",
+                            p.display()
+                        )));
+                    }
+                    if p.components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                    {
+                        return Err(CoreError::InvalidInput(format!(
+                            "путь MCP не должен содержать «..»: {}",
+                            p.display()
+                        )));
+                    }
+                    let key = p.to_string_lossy().to_lowercase();
+                    if !out
+                        .iter()
+                        .any(|q| q.to_string_lossy().to_lowercase() == key)
+                    {
+                        out.push(p.clone());
+                    }
+                }
+                Some(out)
+            }
+            None => None,
+        };
+        let checked_google_key: Option<Option<String>> = match &patch.google_api_key {
+            Some(v) => {
+                let v = v.trim();
+                if v.is_empty() {
+                    Some(None)
+                } else if v.chars().any(char::is_whitespace) {
                     return Err(CoreError::InvalidInput(
                         "API-ключ Google не должен содержать пробелы".into(),
                     ));
+                } else {
+                    Some(Some(v.to_string()))
                 }
-                Some(v.to_string())
-            };
+            }
+            None => None,
+        };
+        let mut cur = self.settings.write().expect("settings lock");
+        // API-ключ Google Диска: в диспетчер учётных данных Windows (при
+        // ошибке настройки не меняем), в state.db не пишется.
+        if let Some(next) = checked_google_key {
             if self.persist_token {
                 match &next {
                     Some(key) => crate::account::save_google_api_key(key).map_err(|e| {
@@ -351,21 +424,10 @@ impl AppService {
             }
             cur.oauth_client_secret = next;
         }
-        if let Some(c) = patch.concurrency {
-            if c == 0 || c > MAX_CONCURRENCY {
-                return Err(CoreError::InvalidInput(format!(
-                    "concurrency должно быть от 1 до {MAX_CONCURRENCY}, получено {c}"
-                )));
-            }
+        if let Some(c) = checked_concurrency {
             cur.concurrency = c;
         }
-        if let Some(n) = patch.max_active_tasks {
-            if n == 0 || n > yd_core::settings::MAX_ACTIVE_TASKS_LIMIT {
-                return Err(CoreError::InvalidInput(format!(
-                    "max_active_tasks должно быть от 1 до {}, получено {n}",
-                    yd_core::settings::MAX_ACTIVE_TASKS_LIMIT
-                )));
-            }
+        if let Some(n) = checked_max_active_tasks {
             cur.max_active_tasks = n;
         }
         if let Some(v) = patch.verify_after_download {
@@ -438,11 +500,6 @@ impl AppService {
             cur.show_ip = v;
         }
         if let Some(v) = patch.speed_limit_kbps {
-            if v > 10_000_000 {
-                return Err(CoreError::InvalidInput(
-                    "лимит скорости должен быть не больше 10 000 Мбит/с".into(),
-                ));
-            }
             cur.speed_limit_kbps = v;
         }
         if let Some(v) = patch.ui_window_width {
@@ -460,44 +517,10 @@ impl AppService {
         if let Some(v) = patch.privacy_mode {
             cur.privacy_mode = v;
         }
-        if let Some(paths) = &patch.mcp_allowed_paths {
-            let mut out: Vec<std::path::PathBuf> = Vec::new();
-            for p in paths {
-                if p.as_os_str().to_string_lossy().trim().is_empty() {
-                    return Err(CoreError::InvalidInput(
-                        "пустая папка в списке разрешённых MCP".into(),
-                    ));
-                }
-                if !p.is_absolute() {
-                    return Err(CoreError::InvalidInput(format!(
-                        "папка MCP должна быть абсолютной: {}",
-                        p.display()
-                    )));
-                }
-                if p.components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-                {
-                    return Err(CoreError::InvalidInput(format!(
-                        "путь MCP не должен содержать «..»: {}",
-                        p.display()
-                    )));
-                }
-                let key = p.to_string_lossy().to_lowercase();
-                if !out
-                    .iter()
-                    .any(|q| q.to_string_lossy().to_lowercase() == key)
-                {
-                    out.push(p.clone());
-                }
-            }
-            cur.mcp_allowed_paths = out;
+        if let Some(paths) = checked_mcp_paths {
+            cur.mcp_allowed_paths = paths;
         }
         if let Some(d) = &patch.default_dest_dir {
-            if d.as_os_str().is_empty() {
-                return Err(CoreError::InvalidInput(
-                    "пустая папка скачивания по умолчанию".into(),
-                ));
-            }
             cur.default_dest_dir = Some(d.clone());
         }
         let json = serde_json::to_string(&*cur)?;
@@ -2060,5 +2083,43 @@ mod tests {
             .unwrap();
         assert!(!resp.google_api_key_set);
         assert!(!svc.google_api_key_set());
+
+        // Ошибка в другом поле патча не должна оставлять ключ применённым.
+        let err = svc
+            .update_settings(&SettingsPatch {
+                google_api_key: Some("AIzaShouldNotStick".into()),
+                max_active_tasks: Some(0),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("max_active_tasks"));
+        assert!(
+            !svc.google_api_key_set(),
+            "ключ Google сохранился при ошибке валидации патча"
+        );
+    }
+
+    #[test]
+    fn invalid_settings_patch_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::with_options(paths, None, false).unwrap();
+        let before_concurrency = svc.settings().concurrency;
+        let before_max = svc.settings().max_active_tasks;
+        let err = svc
+            .update_settings(&SettingsPatch {
+                concurrency: Some(4),
+                max_active_tasks: Some(99),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("max_active_tasks"));
+        assert_eq!(
+            svc.settings().concurrency,
+            before_concurrency,
+            "частично применённый патч изменил настройки в памяти"
+        );
+        assert_eq!(svc.settings().max_active_tasks, before_max);
+        assert_eq!(svc.engine().concurrency(), before_concurrency);
     }
 }
