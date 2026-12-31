@@ -7,6 +7,11 @@ use crate::prelude::*;
 use crate::theme::*;
 use crate::util::*;
 
+/// Основной репозиторий проекта.
+const GITHUB_PROJECT_URL: &str = "https://github.com/redgitor/diskorust";
+/// Форк с портом на macOS.
+const GITHUB_MACOS_FORK_URL: &str = "https://github.com/Kainggc/diskorust";
+
 impl Root {
     /// Начать вход по коду (device flow) из «Настроек».
     pub(crate) fn on_device_start(
@@ -1944,6 +1949,36 @@ impl Root {
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .child("Автор: Redgitor Petrov · лицензия GPL-3.0"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.muted)
+                                    .child("Исходный код"),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-github-project")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(pal.accent_text)
+                                    .hover(|s| s.text_color(pal.text))
+                                    .child(format!("GitHub проекта: {GITHUB_PROJECT_URL}"))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.open_url(GITHUB_PROJECT_URL.to_string(), cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-github-macos-fork")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(pal.accent_text)
+                                    .hover(|s| s.text_color(pal.text))
+                                    .child(format!("macOS-форк: {GITHUB_MACOS_FORK_URL}"))
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.open_url(GITHUB_MACOS_FORK_URL.to_string(), cx);
+                                    })),
                             ),
                     )
                     .child(
