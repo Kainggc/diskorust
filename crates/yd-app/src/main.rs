@@ -965,10 +965,7 @@ impl Root {
         };
         let id = d.task.id.clone();
         let bytes = d.task.done_bytes;
-        let active = matches!(
-            d.task.status,
-            TaskStatus::Running | TaskStatus::Scanning | TaskStatus::Verifying | TaskStatus::Queued
-        );
+        let active = d.task.status == TaskStatus::Running;
         let now = Instant::now();
         match &mut self.speed {
             Some(s) if s.task_id == id => {
@@ -1038,11 +1035,9 @@ impl Root {
     /// Текущая скорость выбранной задачи в Мбит/с; `None` — задача не качает.
     pub(crate) fn speed_mbits(&self) -> Option<f64> {
         let d = self.detail.as_ref()?;
-        let active = matches!(
-            d.task.status,
-            TaskStatus::Running | TaskStatus::Scanning | TaskStatus::Verifying | TaskStatus::Queued
-        );
-        if !active {
+        // Текущая скорость — только при реальной передаче (Running); в
+        // очереди, при обходе и проверке хэшей показываем «—».
+        if d.task.status != TaskStatus::Running {
             return None;
         }
         let s = self.speed.as_ref()?;

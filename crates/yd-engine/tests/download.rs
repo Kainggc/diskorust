@@ -1873,6 +1873,14 @@ async fn task_queue_limits_active_tasks() {
     }
     assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
 
+    // У ожидающей задачи нет активного времени и средней скорости.
+    let queued = engine.snapshot_task(&ids[2]).unwrap().unwrap();
+    assert_eq!(queued.active_ms, 0, "ожидание в очереди не активное время");
+    assert!(
+        queued.average_speed_bps().is_none(),
+        "у только что добавленной задачи в очереди не должно быть средней скорости"
+    );
+
     for id in &ids {
         assert_eq!(
             wait_terminal(&engine, id, Duration::from_secs(20)).await,

@@ -166,10 +166,10 @@ impl Task {
     }
 
     /// Средняя скорость активной передачи, байт/с. Для слишком коротких
-    /// задач (< 1 с активного времени) возвращает `None`: на таком отрезке
-    /// погрешность учёта времени (тик 250 мс) слишком велика.
+    /// задач (< 1 с активного времени) и для задачи в очереди возвращает
+    /// `None`: ожидание слота — не передача, показывать нечего.
     pub fn average_speed_bps(&self) -> Option<f64> {
-        if self.active_ms < 1_000 || self.done_bytes == 0 {
+        if self.status == TaskStatus::Queued || self.active_ms < 1_000 || self.done_bytes == 0 {
             return None;
         }
         Some(self.done_bytes as f64 * 1000.0 / self.active_ms as f64)
@@ -320,6 +320,10 @@ mod tests {
         t.active_ms = 1_000;
         let bps = t.average_speed_bps().unwrap();
         assert!((bps - 1_000_000.0).abs() < 1e-6, "{bps}");
+        // Задача в очереди (даже с прежним активным временем) — прочерк.
+        t.status = TaskStatus::Queued;
+        assert!(t.average_speed_bps().is_none());
+        t.status = TaskStatus::Completed;
         t.done_bytes = 0;
         assert!(t.average_speed_bps().is_none());
     }
