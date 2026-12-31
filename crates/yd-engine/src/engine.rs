@@ -2957,6 +2957,23 @@ fn delete_download_files(dest_dir: &std::path::Path, files: &[FileEntry]) -> u64
 
 /// Тикер: 4 раза в секунду шлёт прогресс, сбрасывает «грязные» файлы,
 /// раз в секунду сохраняет сводку задачи.
+/// Максимальный разрыв между тиками, который ещё считаем активным временем.
+/// Тикер раз в 250 мс сам пишет чекпоинты в Store (fsync в blocking-пуле), и
+/// при тяжёлой записи может проснуться позже; раньше каждый тик ограничивали
+/// 1 секундой, из-за чего активное время недосчитывалось, а средняя скорость
+/// завышалась (особенно у только что стартовавшей задачи). Больше 30 секунд —
+/// считаем сном/зависанием и время не начисляем.
+const MAX_ACTIVE_TICK_GAP: Duration = Duration::from_secs(30);
+
+/// Сколько миллисекунд активного времени начислить за тик.
+fn active_tick_ms(dt: Duration) -> u64 {
+    if dt > MAX_ACTIVE_TICK_GAP {
+        0
+    } else {
+        (dt.as_millis() as u64).max(1)
+    }
+}
+
 async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: CancellationToken) {
     let mut tick = tokio::time::interval(TICK_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2966,7 +2983,16 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
 
     loop {
         tokio::select! {
-            _ = stop.cancelled() => break,
+            _ = stop.cancelled() => {
+                // Досчитываем хвост активного времени после последнего тика.
+                if rt.status() == TaskStatus::Running && !rt.cancel.is_cancelled() {
+                    let dt_ms = active_tick_ms(last_t.elapsed());
+                    if dt_ms > 0 {
+                        rt.active_ms.fetch_add(dt_ms, Ordering::Relaxed);
+                    }
+                }
+                break;
+            }
             _ = tick.tick() => {
                 if rt.is_removed() {
                     break;
@@ -2976,12 +3002,14 @@ async fn ticker_loop(engine: Arc<Engine>, rt: Arc<TaskRuntime>, stop: Cancellati
                 let dt_dur = now.duration_since(last_t);
                 let dt = dt_dur.as_secs_f64().max(0.001);
                 // Активное время передачи: только пока задача реально качает
-                // или выгружает (Running) и её не остановили. Тик 250 мс, но
-                // если поток подвис/ПК уснул — больше секунды за один тик не
-                // начисляем, чтобы сон не считался активной работой.
+                // или выгружает (Running) и её не остановили. Начисляем
+                // фактический разрыв между тиками (тикер может задержаться на
+                // fsync-чекпоинте); сон/зависание больше 30 с не считаем.
                 if rt.status() == TaskStatus::Running && !rt.cancel.is_cancelled() {
-                    let dt_ms = dt_dur.as_millis().clamp(1, 1_000) as u64;
-                    rt.active_ms.fetch_add(dt_ms, Ordering::Relaxed);
+                    let dt_ms = active_tick_ms(dt_dur);
+                    if dt_ms > 0 {
+                        rt.active_ms.fetch_add(dt_ms, Ordering::Relaxed);
+                    }
                 }
                 let bps = ((done_bytes.saturating_sub(last_bytes) as f64) / dt) as u64;
                 let _ = engine.events.send(EngineEvent::Progress {
@@ -3047,6 +3075,22 @@ mod auto_rescan_schedule_tests {
             "джиттер должен различаться у разных задач"
         );
         assert_eq!(auto_rescan_jitter_secs("a", 1_000, 0), 0);
+    }
+
+    #[test]
+    fn active_tick_counts_delayed_ticks_and_skips_sleep() {
+        assert_eq!(active_tick_ms(Duration::from_millis(250)), 250);
+        assert_eq!(
+            active_tick_ms(Duration::from_millis(8_000)),
+            8_000,
+            "задержка тикера из-за fsync не должна терять активное время"
+        );
+        assert_eq!(active_tick_ms(Duration::ZERO), 1);
+        assert_eq!(
+            active_tick_ms(Duration::from_secs(31)),
+            0,
+            "сон/зависание больше 30 с не считается"
+        );
     }
 
     #[test]
