@@ -4,6 +4,39 @@
 const SERVICE: &str = "diskorust";
 const USER: &str = "yandex-disk-oauth-token";
 const SECRET_USER: &str = "yandex-oauth-client-secret";
+const GOOGLE_API_KEY_USER: &str = "google-drive-api-key";
+
+fn google_api_key_entry() -> Result<keyring::Entry, keyring::Error> {
+    keyring::Entry::new(SERVICE, GOOGLE_API_KEY_USER)
+}
+
+/// Прочитать сохранённый API-ключ Google Диска (None — не задан или
+/// хранилище недоступно).
+pub fn load_google_api_key() -> Option<String> {
+    let e = google_api_key_entry().ok()?;
+    match e.get_password() {
+        Ok(s) => {
+            let s = s.trim().to_string();
+            if s.is_empty() { None } else { Some(s) }
+        }
+        Err(_) => None,
+    }
+}
+
+/// Сохранить API-ключ Google Диска в диспетчер учётных данных.
+pub fn save_google_api_key(key: &str) -> Result<(), String> {
+    google_api_key_entry()
+        .map_err(|e| format!("keyring: {e}"))?
+        .set_password(key)
+        .map_err(|e| format!("keyring: {e}"))
+}
+
+/// Удалить API-ключ Google Диска (нет записи — не ошибка).
+pub fn delete_google_api_key() {
+    if let Ok(e) = google_api_key_entry() {
+        let _ = e.delete_credential();
+    }
+}
 
 fn secret_entry() -> Result<keyring::Entry, keyring::Error> {
     keyring::Entry::new(SERVICE, SECRET_USER)

@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use yd_api::netcheck::ConnectionInfo;
-use yd_api::{ApiError, DiskClient, DiskInfo, MailRuClient, PublicMeta};
+use yd_api::{ApiError, DiskClient, DiskInfo, GoogleDriveClient, MailRuClient, PublicMeta};
 use yd_core::{
     AppPaths, AppSettings, CoreError, CoreResult, FileStatus, Store, Task, TaskId, TaskOptions,
 };
@@ -169,10 +169,15 @@ impl AppService {
         } else {
             TokenMeta::default()
         };
-        let engine = Arc::new(Engine::with_clients(
+        let google = GoogleDriveClient::new();
+        if persist_token && let Some(key) = crate::account::load_google_api_key() {
+            google.set_key(Some(key));
+        }
+        let engine = Arc::new(Engine::with_providers(
             store.clone(),
             api.clone(),
             MailRuClient::new(),
+            google,
             EngineConfig::from(&settings),
         ));
         let recovered = engine.recover_on_startup()?;
@@ -226,12 +231,19 @@ impl AppService {
             .as_deref()
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false);
+        let google_set = self.engine.google().has_key();
         s.oauth_client_secret = None;
         SettingsResponse {
             settings: s,
             default_dest_dir,
             oauth_client_secret_set: secret_set,
+            google_api_key_set: google_set,
         }
+    }
+
+    /// Задан ли API-ключ Google Диска (без раскрытия значения).
+    pub fn google_api_key_set(&self) -> bool {
+        self.engine.google().has_key()
     }
 
     /// Применить частичное обновление настроек и сохранить в Store.
@@ -285,6 +297,32 @@ impl AppService {
             None => None,
         };
         let mut cur = self.settings.write().expect("settings lock");
+        // API-ключ Google Диска: в диспетчер учётных данных Windows (при
+        // ошибке настройки не меняем), в state.db не пишется.
+        if let Some(v) = &patch.google_api_key {
+            let v = v.trim();
+            let next = if v.is_empty() {
+                None
+            } else {
+                if v.chars().any(char::is_whitespace) {
+                    return Err(CoreError::InvalidInput(
+                        "API-ключ Google не должен содержать пробелы".into(),
+                    ));
+                }
+                Some(v.to_string())
+            };
+            if self.persist_token {
+                match &next {
+                    Some(key) => crate::account::save_google_api_key(key).map_err(|e| {
+                        CoreError::InvalidInput(format!(
+                            "не удалось сохранить API-ключ Google в диспетчере учётных данных Windows: {e}"
+                        ))
+                    })?,
+                    None => crate::account::delete_google_api_key(),
+                }
+            }
+            self.engine.google().set_key(next);
+        }
         // Client secret: сначала в диспетчер учётных данных Windows (при ошибке
         // настройки не меняем), в state.db он не пишется.
         if let Some(v) = &patch.oauth_client_secret {
@@ -1797,5 +1835,43 @@ mod tests {
             matches!(err, ApiError::Http(_)),
             "ожидали сетевую ошибку: {err}"
         );
+    }
+
+    #[test]
+    fn google_api_key_is_set_cleared_and_never_returned() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = AppService::with_options(paths, None, false).unwrap();
+        assert!(!svc.google_api_key_set());
+        assert!(!svc.settings_response().google_api_key_set);
+
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                google_api_key: Some("  AIzaTestKey123  ".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(resp.google_api_key_set);
+        assert!(svc.google_api_key_set());
+        let raw = serde_json::to_string(&resp).unwrap();
+        assert!(!raw.contains("AIzaTestKey123"), "ключ утёк в ответ API");
+
+        let err = svc
+            .update_settings(&SettingsPatch {
+                google_api_key: Some("bad key".into()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("пробелы"));
+        assert!(svc.google_api_key_set());
+
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                google_api_key: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!resp.google_api_key_set);
+        assert!(!svc.google_api_key_set());
     }
 }

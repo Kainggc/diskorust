@@ -130,6 +130,13 @@ enum Cmd {
         /// Удалить сохранённый Client secret приложения OAuth.
         #[arg(long)]
         clear_oauth_client_secret: bool,
+        /// API-ключ Google Диска читается из стандартного ввода (не из
+        /// аргументов); пустая строка очищает ключ.
+        #[arg(long)]
+        google_api_key_stdin: bool,
+        /// Удалить сохранённый API-ключ Google Диска.
+        #[arg(long)]
+        clear_google_api_key: bool,
         /// Проверять обновления при запуске: on или off.
         #[arg(long, value_parser = ["on", "off"])]
         check_updates: Option<String>,
@@ -497,6 +504,8 @@ async fn main() -> Result<()> {
             oauth_client_id,
             oauth_client_secret_stdin,
             clear_oauth_client_secret,
+            google_api_key_stdin,
+            clear_google_api_key,
             check_updates,
             netcheck_geo,
             mcp_enabled,
@@ -523,6 +532,8 @@ async fn main() -> Result<()> {
                 && oauth_client_id.is_none()
                 && !oauth_client_secret_stdin
                 && !clear_oauth_client_secret
+                && !google_api_key_stdin
+                && !clear_google_api_key
                 && check_updates.is_none()
                 && netcheck_geo.is_none()
                 && mcp_enabled.is_none()
@@ -595,6 +606,14 @@ async fn main() -> Result<()> {
                 println!(
                     "OAuth секрет: {}",
                     if s.oauth_client_secret_set {
+                        "задан"
+                    } else {
+                        "не задан"
+                    }
+                );
+                println!(
+                    "API-ключ Google Диска: {}",
+                    if s.google_api_key_set {
                         "задан"
                     } else {
                         "не задан"
@@ -700,6 +719,22 @@ async fn main() -> Result<()> {
                         "--oauth-client-secret-stdin и --clear-oauth-client-secret нельзя вместе"
                     );
                 }
+                if google_api_key_stdin && clear_google_api_key {
+                    anyhow::bail!("--google-api-key-stdin и --clear-google-api-key нельзя вместе");
+                }
+                let google_api_key: Option<String> = if clear_google_api_key {
+                    Some(String::new())
+                } else if google_api_key_stdin {
+                    use std::io::BufRead as _;
+                    let mut line = String::new();
+                    std::io::stdin()
+                        .lock()
+                        .read_line(&mut line)
+                        .map_err(|e| anyhow::anyhow!("чтение API-ключа Google из stdin: {e}"))?;
+                    Some(line.trim().to_string())
+                } else {
+                    None
+                };
                 let oauth_client_secret: Option<String> = if clear_oauth_client_secret {
                     Some(String::new())
                 } else if oauth_client_secret_stdin {
@@ -753,6 +788,7 @@ async fn main() -> Result<()> {
                         overwrite_uploads: overwrite_uploads.as_deref().map(|v| v == "on"),
                         oauth_client_id,
                         oauth_client_secret,
+                        google_api_key,
                         check_updates_on_start: check_updates.as_deref().map(|v| v == "on"),
                         netcheck_external_geo: netcheck_geo.as_deref().map(|v| v == "on"),
                         mcp_enabled: mcp_enabled.as_deref().map(|v| v == "on"),

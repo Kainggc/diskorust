@@ -109,6 +109,11 @@ pub struct SettingsPatch {
     /// Секрет приложения Яндекс OAuth (device flow); пустая строка — очистить.
     #[serde(default)]
     pub oauth_client_secret: Option<String>,
+    /// API-ключ Google Диска (для публичных ссылок drive.google.com); пустая
+    /// строка — очистить. Хранится в диспетчере учётных данных Windows, в
+    /// state.db и ответы API не попадает.
+    #[serde(default)]
+    pub google_api_key: Option<String>,
     /// Проверять обновления на GitHub при запуске программы.
     #[serde(default)]
     pub check_updates_on_start: Option<bool>,
@@ -250,6 +255,9 @@ pub struct SettingsResponse {
     /// ни в loopback API, ни в MCP-инструмент `yd_get_settings`).
     #[serde(default)]
     pub oauth_client_secret_set: bool,
+    /// Задан ли API-ключ Google Диска (само значение наружу не уходит).
+    #[serde(default)]
+    pub google_api_key_set: bool,
 }
 
 /// Результат проверки обновлений (`GET /api/v1/updates`).

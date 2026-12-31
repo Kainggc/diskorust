@@ -62,6 +62,10 @@ pub struct ScanFolder {
     /// Смещение следующей страницы внутри этой папки.
     #[serde(default)]
     pub offset: u32,
+    /// Токен следующей страницы Google Диска (`nextPageToken`); у Яндекса и
+    /// Mail.ru не используется.
+    #[serde(default)]
+    pub page_token: Option<String>,
 }
 
 /// Состояние обхода публичной ссылки. Сохраняется в `state.db` как чекпоинт,
@@ -266,6 +270,7 @@ pub async fn scan_public(
                 remote: None,
                 prefix: base_prefix,
                 offset: 0,
+                page_token: None,
             });
             ScanState {
                 root_title,
@@ -319,6 +324,7 @@ pub async fn scan_public(
                     remote: Some(child_remote),
                     prefix: front.prefix.join(name),
                     offset: 0,
+                    page_token: None,
                 });
             } else if item.is_file() {
                 let remote = item.path.clone().unwrap_or_default();
@@ -482,6 +488,7 @@ pub async fn scan_mailru(
                 remote: Some(weblink.to_string()),
                 prefix: base_prefix,
                 offset: 0,
+                page_token: None,
             });
             ScanState {
                 root_title,
@@ -531,6 +538,7 @@ pub async fn scan_mailru(
                     remote: Some(child_wl),
                     prefix: front.prefix.join(&name),
                     offset: 0,
+                    page_token: None,
                 });
             } else if item.is_file() {
                 let size = item.size.unwrap_or(0);
@@ -550,6 +558,178 @@ pub async fn scan_mailru(
             state.pending.pop_front();
         } else if let Some(cur) = state.pending.front_mut() {
             cur.offset = new_offset;
+        }
+        let (total_files, total_bytes) = state.totals();
+        on_progress(total_files, total_bytes);
+        if last_save.elapsed() >= CHECKPOINT_INTERVAL {
+            save_scan_checkpoint(engine, task_id, &state).await;
+            last_save = Instant::now();
+        }
+    }
+
+    Ok(ScanResult::Done {
+        root_name: state.root_title,
+        files: state.files,
+    })
+}
+
+fn google_not_supported(message: &str) -> ApiError {
+    ApiError::Google {
+        status: 400,
+        reason: "not_supported".into(),
+        message: message.to_string(),
+        retry_after: None,
+    }
+}
+
+/// Рекурсивный обход публичной ссылки Google Диска (файл или папка) через
+/// Drive API v3 с API-ключом пользователя. Папки обходятся BFS с
+/// `nextPageToken`, состояние сохраняется чекпоинтом. Документы Google
+/// (Docs/Таблицы/Презентации) и ярлыки пропускаются — `alt=media` для них
+/// недоступен. У файлов `remote_path` — Google ID (по нему идёт скачивание и
+/// проверка MD5).
+pub async fn scan_google(
+    engine: &Arc<Engine>,
+    file_id: &str,
+    preserve_root: bool,
+    task_id: &str,
+    checkpoint: Option<ScanState>,
+    cancel: &CancellationToken,
+    mut on_progress: impl FnMut(usize, u64),
+) -> Result<ScanResult, ApiError> {
+    let cfg = &engine.config;
+    let client = &engine.google;
+
+    let mut state = match checkpoint {
+        Some(cp) => cp,
+        None => {
+            let root = match retry_listing(cfg, cancel, || Box::pin(client.meta(file_id))).await {
+                RetryResult::Ok(r) => r,
+                RetryResult::Canceled => return Ok(ScanResult::Canceled),
+                RetryResult::Failed(e) => return Err(e),
+            };
+            if root.is_shortcut() {
+                return Err(google_not_supported(
+                    "ярлыки Google Диска не скачиваются — откройте исходный файл по его ссылке",
+                ));
+            }
+            if root.is_native_google_doc() {
+                return Err(google_not_supported(
+                    "документы Google (Документы, Таблицы, Презентации) не скачиваются — поддерживаются только обычные файлы и папки",
+                ));
+            }
+            let root_name = sanitize_name(root.display_name());
+            let root_title = {
+                let n = root.name.trim().to_string();
+                if n.is_empty() { None } else { Some(n) }
+            };
+
+            if !root.is_folder() {
+                let id = if root.id.trim().is_empty() {
+                    file_id.to_string()
+                } else {
+                    root.id.clone()
+                };
+                return Ok(ScanResult::Done {
+                    root_name: root_title,
+                    files: vec![RemoteFile {
+                        remote_path: id,
+                        local_rel: PathBuf::from(&root_name),
+                        size: root.size_bytes(),
+                        md5: root.md5_checksum.clone(),
+                        sha256: None,
+                        mrcloud_hash: None,
+                    }],
+                });
+            }
+
+            let base_prefix = if preserve_root {
+                PathBuf::from(&root_name)
+            } else {
+                PathBuf::new()
+            };
+            let folder_id = if root.id.trim().is_empty() {
+                file_id.to_string()
+            } else {
+                root.id.clone()
+            };
+            let mut pending = VecDeque::new();
+            pending.push_back(ScanFolder {
+                remote: Some(folder_id),
+                prefix: base_prefix,
+                offset: 0,
+                page_token: None,
+            });
+            ScanState {
+                root_title,
+                root_name,
+                pending,
+                files: Vec::new(),
+            }
+        }
+    };
+
+    let mut seen: HashSet<String> = state.seen();
+    let mut last_save = Instant::now();
+    while let Some(front) = state.pending.front().cloned() {
+        if cancel.is_cancelled() {
+            save_scan_checkpoint(engine, task_id, &state).await;
+            return Ok(ScanResult::Canceled);
+        }
+        let folder_id = front.remote.clone().unwrap_or_default();
+        let page = match retry_listing(cfg, cancel, || {
+            Box::pin(client.list_folder(&folder_id, front.page_token.as_deref(), PAGE_LIMIT))
+        })
+        .await
+        {
+            RetryResult::Ok(p) => p,
+            RetryResult::Canceled => {
+                save_scan_checkpoint(engine, task_id, &state).await;
+                return Ok(ScanResult::Canceled);
+            }
+            RetryResult::Failed(e) => {
+                save_scan_checkpoint(engine, task_id, &state).await;
+                return Err(e);
+            }
+        };
+        for item in &page.files {
+            if item.trashed == Some(true) {
+                continue;
+            }
+            let name = sanitize_name(item.display_name());
+            if item.is_folder() {
+                if item.id.trim().is_empty() {
+                    continue;
+                }
+                state.pending.push_back(ScanFolder {
+                    remote: Some(item.id.clone()),
+                    prefix: front.prefix.join(&name),
+                    offset: 0,
+                    page_token: None,
+                });
+            } else if item.is_shortcut() || item.is_native_google_doc() {
+                // Ярлыки и родные документы Google не скачиваются.
+                continue;
+            } else if !item.id.trim().is_empty() {
+                let local_rel = unique_local(&front.prefix, &name, &mut seen);
+                state.files.push(RemoteFile {
+                    remote_path: item.id.clone(),
+                    local_rel,
+                    size: item.size_bytes(),
+                    md5: item.md5_checksum.clone(),
+                    sha256: None,
+                    mrcloud_hash: None,
+                });
+            }
+        }
+        if let Some(token) = page.next_page_token.filter(|t| !t.trim().is_empty()) {
+            if let Some(cur) = state.pending.front_mut() {
+                // У Google ID папки хранится в remote; offset не нужен.
+                cur.remote = Some(folder_id);
+                cur.page_token = Some(token);
+            }
+        } else {
+            state.pending.pop_front();
         }
         let (total_files, total_bytes) = state.totals();
         on_progress(total_files, total_bytes);
@@ -1031,45 +1211,70 @@ async fn download_one(engine: &Arc<Engine>, rt: &Arc<TaskRuntime>, slot: &FileSl
         }
         attempts += 1;
 
-        // 1) Свежая ссылка перед каждой попыткой (href живёт ограниченно).
-        let href_res = match &source {
-            PublicSource::Yandex { key } => {
-                engine
-                    .api
-                    .public_download_href(key, path_param(&slot.remote_path))
-                    .await
-            }
-            // Облако Mail.ru: `remote_path` — полный weblink файла.
-            PublicSource::MailRu { .. } => engine.mailru().file_url(&slot.remote_path).await,
-        };
-        let href = match href_res {
-            Ok(h) => h,
-            Err(e) => {
-                last_err = format!("ссылка на скачивание: {e}");
-                if e.is_retryable() && attempts < max_attempts {
-                    if sleep_cancel(rt, backoff(cfg, attempts)).await {
-                        slot.set_status(FileStatus::Paused);
-                        return FileOutcome::Stopped;
+        // 1–2) Получить поток файла. Google качает напрямую по ID через
+        // Drive API (ключ в заголовке), Яндекс/Mail.ru — свежая ссылка + Range.
+        let resp = if matches!(source, PublicSource::GoogleDrive { .. }) {
+            match engine
+                .google()
+                .download_start(&slot.remote_path, offset)
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = format!("скачивание файла: {e}");
+                    if e.is_retryable() && attempts < max_attempts {
+                        let d = match e.retry_after() {
+                            Some(secs) => Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)),
+                            None => backoff(cfg, attempts),
+                        };
+                        if sleep_cancel(rt, d).await {
+                            slot.set_status(FileStatus::Paused);
+                            return FileOutcome::Stopped;
+                        }
+                        continue 'attempts;
                     }
-                    continue 'attempts;
+                    return FileOutcome::Failed(last_err);
                 }
-                return FileOutcome::Failed(last_err);
             }
-        };
-
-        // 2) Запрос файла с Range.
-        let resp = match engine.api.download_start(&href, offset).await {
-            Ok(r) => r,
-            Err(e) => {
-                last_err = format!("запрос файла: {e}");
-                if attempts < max_attempts {
-                    if sleep_cancel(rt, backoff(cfg, attempts)).await {
-                        slot.set_status(FileStatus::Paused);
-                        return FileOutcome::Stopped;
-                    }
-                    continue 'attempts;
+        } else {
+            let href_res = match &source {
+                PublicSource::Yandex { key } => {
+                    engine
+                        .api
+                        .public_download_href(key, path_param(&slot.remote_path))
+                        .await
                 }
-                return FileOutcome::Failed(last_err);
+                // Облако Mail.ru: `remote_path` — полный weblink файла.
+                PublicSource::MailRu { .. } => engine.mailru().file_url(&slot.remote_path).await,
+                PublicSource::GoogleDrive { .. } => unreachable!(),
+            };
+            let href = match href_res {
+                Ok(h) => h,
+                Err(e) => {
+                    last_err = format!("ссылка на скачивание: {e}");
+                    if e.is_retryable() && attempts < max_attempts {
+                        if sleep_cancel(rt, backoff(cfg, attempts)).await {
+                            slot.set_status(FileStatus::Paused);
+                            return FileOutcome::Stopped;
+                        }
+                        continue 'attempts;
+                    }
+                    return FileOutcome::Failed(last_err);
+                }
+            };
+            match engine.api.download_start(&href, offset).await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = format!("запрос файла: {e}");
+                    if attempts < max_attempts {
+                        if sleep_cancel(rt, backoff(cfg, attempts)).await {
+                            slot.set_status(FileStatus::Paused);
+                            return FileOutcome::Stopped;
+                        }
+                        continue 'attempts;
+                    }
+                    return FileOutcome::Failed(last_err);
+                }
             }
         };
         let status = resp.status().as_u16();

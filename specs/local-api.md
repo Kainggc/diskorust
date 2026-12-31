@@ -24,7 +24,7 @@
 | `GET/POST/DELETE /tasks/{id}/publish` | сохранённые ссылки; опубликовать (`PublishResponse {links}`); снять с публикации (U-6, U-7) |
 | `POST /downloads` | `CreateDownloadRequest {url, dest_dir?, concurrency?, verify?, …}` → `202 TaskAccepted {task_id}` |
 | `POST /uploads` | `CreateUploadRequest {paths, dest_dir, overwrite?, concurrency?}` → `202 TaskAccepted` |
-| `GET/PATCH /settings` | `SettingsResponse {settings, default_dest_dir, oauth_client_secret_set}` / `SettingsPatch` (S-2) |
+| `GET/PATCH /settings` | `SettingsResponse {settings, default_dest_dir, oauth_client_secret_set, google_api_key_set}` / `SettingsPatch` (S-2) |
 | `GET /connection` | `ConnectionInfo` (IP/страна/город/провайдер «глазами Яндекса») |
 | `GET /updates` | `UpdateStatus {current, latest, has_update, url, notes?, assets}` |
 | `GET/DELETE /account` | `AccountResponse {connected, token_present, account?, auth_error, error?}`: 401/403 от Яндекса → `connected=false, auth_error=true`; сеть/429/5xx → `connected=token_present=true, error=Some(...), account=null` (не «не подключён») / отключить аккаунт (удалить токен) |
@@ -35,5 +35,5 @@
   Проверка: `control_api::*`, `client::tests` в `yd-service`.
 - **A-5. Окно файлов (`TaskDetail`).** `total` — сколько файлов подходит под фильтр; `files` — окно `offset..offset+limit`; по умолчанию `limit=100` (`DEFAULT_TASK_FILES_LIMIT`, чтобы у 100-тысячной задачи не отдавать мегабайты JSON); `limit=0` — без ограничения (весь список); `offset` за пределами — пустой список. Клиент всегда передаёт `offset`/`limit` явно (`get_task_page`; `get_task` — `limit=0` для совместимости). Поля `total/offset/limit` имеют `serde(default)` (совместимость со старыми ответами).
   Проверка: `service::tests::task_detail_page_returns_window_and_total`.
-- **A-6. Секреты через API не уходят.** `GET/PATCH /settings` и MCP `yd_get_settings` всегда отдают `oauth_client_secret = null`; признак — `oauth_client_secret_set`. OAuth-токен через API не отдаётся никогда (только `token_present`/признак подключения).
+- **A-6. Секреты через API не уходят.** `GET/PATCH /settings` и MCP `yd_get_settings` всегда отдают `oauth_client_secret = null`, признак — `oauth_client_secret_set`; API-ключ Google в ответах отсутствует, признак — `google_api_key_set`. OAuth-токен через API не отдаётся никогда (только `token_present`/признак подключения).
   Проверка: `settings_api_does_not_leak_oauth_secret` (в т.ч. сырой JSON).

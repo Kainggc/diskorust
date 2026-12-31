@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
-use yd_api::{DiskClient, MailRuClient, PublicSource, detect_public_link};
+use yd_api::{DiskClient, GoogleDriveClient, MailRuClient, PublicSource, detect_public_link};
 use yd_core::{
     CoreError, CoreResult, FileEntry, FileStatus, HashAlgo, Store, Task, TaskId, TaskKind,
     TaskOptions, TaskSource, TaskStatus, fs_path, path_key,
@@ -545,6 +545,7 @@ pub struct Engine {
     pub(crate) store: Arc<Store>,
     pub(crate) api: DiskClient,
     pub(crate) mailru: MailRuClient,
+    pub(crate) google: GoogleDriveClient,
     tasks: RwLock<HashMap<TaskId, Arc<TaskRuntime>>>,
     /// Задачи, для которых сейчас идёт проверка новых файлов (защита от
     /// одновременных перепроверок одной задачи).
@@ -558,11 +559,23 @@ impl Engine {
     }
 
     /// Движок с явными клиентами (Облако Mail.ru — со своим базовым адресом,
-    /// например на мок-сервер в тестах).
+    /// например на мок-сервер в тестах). Google Диск — с настройками по умолчанию.
     pub fn with_clients(
         store: Arc<Store>,
         api: DiskClient,
         mailru: MailRuClient,
+        config: EngineConfig,
+    ) -> Self {
+        Self::with_providers(store, api, mailru, GoogleDriveClient::new(), config)
+    }
+
+    /// Движок со всеми клиентами провайдеров (Mail.ru и Google Диск — со
+    /// своими базовыми адресами для тестов/моков).
+    pub fn with_providers(
+        store: Arc<Store>,
+        api: DiskClient,
+        mailru: MailRuClient,
+        google: GoogleDriveClient,
         config: EngineConfig,
     ) -> Self {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
@@ -579,6 +592,7 @@ impl Engine {
             store,
             api,
             mailru,
+            google,
             tasks: RwLock::new(HashMap::new()),
             rescanning: Mutex::new(HashSet::new()),
             events,
@@ -657,6 +671,11 @@ impl Engine {
     /// Клиент публичного API Облака Mail.ru.
     pub fn mailru(&self) -> &MailRuClient {
         &self.mailru
+    }
+
+    /// Клиент Google Drive API (публичные ссылки, API-ключ пользователя).
+    pub fn google(&self) -> &GoogleDriveClient {
+        &self.google
     }
 
     pub fn store(&self) -> &Arc<Store> {
@@ -831,6 +850,7 @@ impl Engine {
         let public_key = match detect_public_link(url) {
             Ok(PublicSource::Yandex { key }) => key,
             Ok(PublicSource::MailRu { weblink }) => weblink,
+            Ok(PublicSource::GoogleDrive { file_id }) => file_id,
             Err(e) => {
                 return Err(CoreError::InvalidInput(format!(
                     "ссылка не распознана: {e}"
@@ -1160,6 +1180,18 @@ impl Engine {
                 download::scan_mailru(
                     self,
                     weblink,
+                    preserve_root,
+                    task_id,
+                    None,
+                    &cancel,
+                    |_, _| {},
+                )
+                .await
+            }
+            PublicSource::GoogleDrive { file_id } => {
+                download::scan_google(
+                    self,
+                    file_id,
                     preserve_root,
                     task_id,
                     None,
@@ -1999,6 +2031,18 @@ impl Engine {
                     )
                     .await
                 }
+                PublicSource::GoogleDrive { file_id } => {
+                    download::scan_google(
+                        self,
+                        file_id,
+                        preserve_root,
+                        &task_id,
+                        checkpoint,
+                        &rt.cancel,
+                        on_progress,
+                    )
+                    .await
+                }
             };
 
             let (root_name, remote) = match scan {
@@ -2090,6 +2134,13 @@ impl Engine {
                 PublicSource::MailRu { weblink } => self
                     .mailru
                     .meta(weblink)
+                    .await
+                    .ok()
+                    .map(|m| m.name)
+                    .filter(|n| !n.trim().is_empty()),
+                PublicSource::GoogleDrive { file_id } => self
+                    .google
+                    .meta(file_id)
                     .await
                     .ok()
                     .map(|m| m.name)
