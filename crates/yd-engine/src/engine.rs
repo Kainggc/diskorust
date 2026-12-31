@@ -2102,7 +2102,7 @@ impl Engine {
         if let Some(t) = self.store.get_task(task_id)? {
             let files = self.store.list_files(task_id)?;
             for f in files {
-                if f.status != FileStatus::Done {
+                if f.status != FileStatus::Done && f.status != FileStatus::Skipped {
                     let target = t.dest_dir.join(&f.local_rel);
                     let _ = std::fs::remove_file(fs_path(&verify::part_path(&target)));
                 }
@@ -2128,7 +2128,6 @@ impl Engine {
                 "удалить вместе с файлами можно только задачу скачивания".into(),
             ));
         }
-        let files = self.store.list_files(task_id)?;
         let rt = self
             .tasks
             .write()
@@ -2137,8 +2136,18 @@ impl Engine {
         if let Some(rt) = rt {
             rt.request_remove();
             let done = rt.done.clone();
-            let _ = tokio::time::timeout(Duration::from_secs(30), done.cancelled()).await;
+            if tokio::time::timeout(Duration::from_secs(30), done.cancelled())
+                .await
+                .is_err()
+            {
+                return Err(CoreError::InvalidInput(format!(
+                    "задача {task_id} не остановилась за 30 с — файлы не тронуты, повторите удаление позже"
+                )));
+            }
         }
+        // Список файлов читаем после остановки рантайма: активный обход мог
+        // успеть добавить записи между первым чтением и отменой.
+        let files = self.store.list_files(task_id)?;
         let dest = task.dest_dir.clone();
         let removed_files =
             tokio::task::spawn_blocking(move || delete_download_files(&dest, &files))
@@ -2993,28 +3002,45 @@ fn delete_download_files(dest_dir: &std::path::Path, files: &[FileEntry]) -> u64
         {
             continue;
         }
+        if f.status == FileStatus::Skipped {
+            // Пользователь выбрал «не скачивать»: файл (и возможный чужой
+            // файл с тем же именем) не принадлежит задаче — не трогаем.
+            continue;
+        }
         let target = dest_dir.join(&f.local_rel);
         let part = verify::part_path(&target);
-        for (path, is_main) in [(&target, true), (&part, false)] {
-            match std::fs::remove_file(fs_path(path)) {
+        let mut touched = false;
+        // Готовый файл задачи удаляем только у Done. Для Skipped (пользователь
+        // выбрал «не скачивать») и недокачанных итогового файла нет — там может
+        // лежать чужой файл с тем же именем, его не трогаем.
+        if f.status == FileStatus::Done {
+            match std::fs::remove_file(fs_path(&target)) {
                 Ok(()) => {
-                    if is_main {
-                        deleted += 1;
-                    }
+                    deleted += 1;
+                    touched = true;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
-                    tracing::warn!("не удалось удалить файл {}: {e}", path.display());
+                    tracing::warn!("не удалось удалить файл {}: {e}", target.display());
                 }
             }
         }
-        let mut cur = target.parent();
-        while let Some(dir) = cur {
-            if dir == dest_dir || !dir.starts_with(dest_dir) {
-                break;
+        match std::fs::remove_file(fs_path(&part)) {
+            Ok(()) => touched = true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!("не удалось удалить файл {}: {e}", part.display());
             }
-            dirs.push(dir.to_path_buf());
-            cur = dir.parent();
+        }
+        if touched {
+            let mut cur = target.parent();
+            while let Some(dir) = cur {
+                if dir == dest_dir || !dir.starts_with(dest_dir) {
+                    break;
+                }
+                dirs.push(dir.to_path_buf());
+                cur = dir.parent();
+            }
         }
     }
     // Сначала самые глубокие папки; непустые remove_dir просто не тронет.

@@ -1628,6 +1628,37 @@ async fn remove_with_files_deletes_download_files_and_rejects_upload() {
     assert!(store.get_task(&id).unwrap().is_none());
     assert!(store.list_files(&id).unwrap().is_empty());
 
+    // Тест: файлы со статусом Skipped не удаляются, даже если по их пути
+    // лежит файл пользователя.
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out");
+    let (engine, store) = make_engine(&mock, tmp.path(), 4);
+    let id = engine
+        .download_now(&mock.link("KEY1"), dest.clone(), TaskOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_terminal(&engine, &id, Duration::from_secs(20)).await,
+        TaskStatus::Completed
+    );
+    let b = dest.join("share/sub/b.bin");
+    let mut files = store.list_files(&id).unwrap();
+    for f in &mut files {
+        if f.local_rel.ends_with("b.bin") {
+            f.status = FileStatus::Skipped;
+        }
+    }
+    store.upsert_files(&files).unwrap();
+    std::fs::write(&b, b"user-file").unwrap();
+    let deleted = engine.remove_with_files(&id).await.unwrap();
+    assert_eq!(deleted, 1);
+    assert!(!dest.join("share/a.bin").exists());
+    assert_eq!(
+        std::fs::read(&b).unwrap(),
+        b"user-file",
+        "файл по пути Skipped не должен удаляться"
+    );
+
     // Выгрузка: удалять исходные локальные файлы нельзя.
     let src = tmp.path().join("upload-source.txt");
     std::fs::write(&src, b"source").unwrap();
