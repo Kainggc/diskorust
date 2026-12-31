@@ -249,6 +249,7 @@ impl Root {
             div()
                 .id(id)
                 .cursor_pointer()
+                .whitespace_normal()
                 .text_color(pal.accent_text)
                 .hover(|s| s.underline())
                 .child(text)
@@ -267,6 +268,7 @@ impl Root {
             div()
                 .id(id)
                 .cursor_pointer()
+                .whitespace_normal()
                 .text_color(pal.accent_text)
                 .hover(|s| s.underline())
                 .child(text)
@@ -562,6 +564,7 @@ impl Root {
             div()
                 .id(id)
                 .cursor_pointer()
+                .whitespace_normal()
                 .text_color(pal.accent_text)
                 .hover(|s| s.underline())
                 .child(text)
@@ -581,6 +584,7 @@ impl Root {
             div()
                 .id(id)
                 .cursor_pointer()
+                .whitespace_normal()
                 .text_color(pal.accent_text)
                 .hover(|s| s.underline())
                 .child(text)
@@ -632,19 +636,14 @@ impl Root {
         let sec1 = section("1. Создайте проект в Google Cloud (если его ещё нет)")
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .flex_wrap()
-                    .child("Откройте")
-                    .child(link(
-                        "google-help-credentials",
-                        "console.cloud.google.com/apis/credentials",
-                        "https://console.cloud.google.com/apis/credentials",
-                    ))
-                    .child("и войдите в свой Google-аккаунт."),
+                    .whitespace_normal()
+                    .child("Откройте страницу Credentials в Google Cloud Console и войдите в свой Google-аккаунт:"),
             )
+            .child(link(
+                "google-help-credentials",
+                "console.cloud.google.com/apis/credentials",
+                "https://console.cloud.google.com/apis/credentials",
+            ))
             .child(step(
                 "1",
                 "Нажмите синюю «Create project» (или сверху слева «Select a project» → «New project»). Название — любое, например diskorust → «Create».",
@@ -663,18 +662,18 @@ impl Root {
         let sec2 = section("2. Включите Google Drive API")
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .flex_wrap()
-                    .child("На странице проекта нажмите плитку «APIs & Services» (блок Quick access), затем слева «Library». Либо сразу откройте")
-                    .child(link(
-                        "google-help-library",
-                        "console.cloud.google.com/apis/library/drive.googleapis.com",
-                        "https://console.cloud.google.com/apis/library/drive.googleapis.com",
-                    ))
-                    .child("."),
+                    .whitespace_normal()
+                    .child("На странице проекта нажмите плитку «APIs & Services» (блок Quick access), затем слева «Library». Либо сразу откройте страницу Google Drive API:"),
+            )
+            .child(link(
+                "google-help-library",
+                "console.cloud.google.com/apis/library/drive.googleapis.com",
+                "https://console.cloud.google.com/apis/library/drive.googleapis.com",
+            ))
+            .child(
+                div()
+                    .whitespace_normal()
+                    .child("Если открыли Library вручную — введите в поиск:"),
             )
             .child(
                 div()
@@ -682,10 +681,14 @@ impl Root {
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .flex_wrap()
-                    .child("Если открыли Library вручную — введите в поиск")
                     .child(copy_value("google-help-drive-api", "Google Drive API"))
-                    .child(", откройте его и нажмите «Enable»."),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child("— откройте его и нажмите «Enable»."),
+                    ),
             )
             .child(
                 div()
@@ -697,19 +700,14 @@ impl Root {
         let sec3 = section("3. Создайте API-ключ")
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .flex_wrap()
-                    .child("Слева откройте")
-                    .child(link(
-                        "google-help-credentials-2",
-                        "Credentials",
-                        "https://console.cloud.google.com/apis/credentials",
-                    ))
-                    .child("→ вверху «+ Create credentials» → «API key»."),
+                    .whitespace_normal()
+                    .child("Слева откройте раздел Credentials, затем вверху «+ Create credentials» → «API key». Ссылка на Credentials:"),
             )
+            .child(link(
+                "google-help-credentials-2",
+                "console.cloud.google.com/apis/credentials",
+                "https://console.cloud.google.com/apis/credentials",
+            ))
             .child(
                 div()
                     .whitespace_normal()
@@ -719,16 +717,18 @@ impl Root {
                 "1",
                 "Name — любое (можно оставить «API key 1» или назвать diskorust).",
             ))
+            .child(step(
+                "2",
+                "«Select API restrictions»: нажмите на список «No APIs selected» и выберите Google Drive API — значение можно скопировать строкой ниже.",
+            ))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .flex_wrap()
-                    .child("2. «Select API restrictions»: нажмите на список «No APIs selected» и выберите")
-                    .child(copy_value("google-help-select-drive", "Google Drive API"))
-                    .child("."),
+                    .child("Скопировать:")
+                    .child(copy_value("google-help-select-drive", "Google Drive API")),
             )
             .child(
                 div()
