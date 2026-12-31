@@ -23,6 +23,20 @@ mcp_servers:
     command: C:\Diskorust\diskorust-mcp.exe
 ```
 
+Если нужно, чтобы MCP при своём старте сам запускал GUI (если его ещё нет),
+добавьте флаг `--start-app`:
+
+```yaml
+mcp_servers:
+  diskorust:
+    command: C:\Diskorust\diskorust-mcp.exe
+    args: ["--start-app"]
+```
+
+MCP запустит `diskorust.exe` из той же папки, дождётся появления `control.json`
+(до 20 секунд) и подключится. Без флага поведение прежнее: MCP не запускает
+приложение сам и сообщает, что оно не запущено.
+
 `yd_add_download.dest_dir` и `yd_add_upload.paths` должны быть абсолютными путями
 внутри разрешённых папок; иначе инструмент вернёт ошибку до создания задачи.
 
