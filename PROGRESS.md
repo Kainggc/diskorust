@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 01.01.2027 — MCP: мёртвый control.json не считается запущенным GUI
+- `yd-mcp`: `control_available` стала асинхронной и проверяет ответ `GET /api/v1/status` (таймаут 2 с, `CONTROL_PROBE_TIMEOUT`) через `ControlClient::discover`; `control.json`, оставшийся после аварийного завершения, больше не блокирует `--start-app` — MCP запускает `diskorust.exe` и ждёт живой `control.json`. Тесты обновлены (`control_available_requires_live_server`, `stale_control_json_does_not_skip_spawn`, живые серверы в `wait_for_control_*`/`ensure_app_started_*`); спека M-1.
+
 ## 01.01.2027 — control.json удаляется при штатном выходе
 - В `yd-app/src/main.rs` зарегистрирован `cx.on_app_quit`: перед закрытием окна/приложения забирает `ControlServer` из `ctrl`, его `Drop` останавливает сервер и удаляет `control.json` — CLI/MCP не стучатся в мёртвый файл. Спека A-2 обновлена.
 
