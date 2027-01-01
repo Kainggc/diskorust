@@ -1573,11 +1573,15 @@ mod tests {
         );
     }
 
+    fn test_service(paths: AppPaths) -> yd_core::CoreResult<Arc<AppService>> {
+        AppService::with_options(paths, None, false)
+    }
+
     #[test]
     fn settings_persist_and_default_dir_applies() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
-        let svc = AppService::new(paths.clone()).unwrap();
+        let svc = test_service(paths.clone()).unwrap();
         assert_eq!(
             svc.settings().concurrency,
             yd_core::settings::DEFAULT_CONCURRENCY
@@ -1617,7 +1621,7 @@ mod tests {
         assert!(!resp.settings.show_drop_zone);
 
         drop(svc);
-        let svc2 = AppService::new(paths).unwrap();
+        let svc2 = test_service(paths).unwrap();
         assert_eq!(svc2.settings().concurrency, 4);
         assert_eq!(svc2.settings().max_active_tasks, 3);
         assert_eq!(svc2.engine().max_active_tasks(), 3);
@@ -1649,7 +1653,7 @@ mod tests {
     fn mint_theme_persists() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
-        let svc = AppService::new(paths.clone()).unwrap();
+        let svc = test_service(paths.clone()).unwrap();
         let resp = svc
             .update_settings(&SettingsPatch {
                 theme: Some(yd_core::ThemePreference::Mint),
@@ -1658,7 +1662,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp.settings.theme, yd_core::ThemePreference::Mint);
         drop(svc);
-        let svc2 = AppService::new(paths).unwrap();
+        let svc2 = test_service(paths).unwrap();
         assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Mint);
         assert_eq!(svc2.settings().theme.label(), "светлая мята");
     }
@@ -1667,7 +1671,7 @@ mod tests {
     fn speed_limit_persists_and_validates() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
-        let svc = AppService::new(paths.clone()).unwrap();
+        let svc = test_service(paths.clone()).unwrap();
         assert_eq!(svc.settings().speed_limit_kbps, 0);
         let resp = svc
             .update_settings(&SettingsPatch {
@@ -1677,7 +1681,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp.settings.speed_limit_kbps, 5500);
         drop(svc);
-        let svc2 = AppService::new(paths).unwrap();
+        let svc2 = test_service(paths).unwrap();
         assert_eq!(svc2.settings().speed_limit_kbps, 5500);
         let err = svc2
             .update_settings(&SettingsPatch {
@@ -1692,7 +1696,7 @@ mod tests {
     fn privacy_mode_persists() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
-        let svc = AppService::new(paths.clone()).unwrap();
+        let svc = test_service(paths.clone()).unwrap();
         assert!(!svc.settings().privacy_mode);
         let resp = svc
             .update_settings(&SettingsPatch {
@@ -1702,7 +1706,7 @@ mod tests {
             .unwrap();
         assert!(resp.settings.privacy_mode);
         drop(svc);
-        let svc2 = AppService::new(paths).unwrap();
+        let svc2 = test_service(paths).unwrap();
         assert!(svc2.settings().privacy_mode);
     }
 
@@ -1710,7 +1714,7 @@ mod tests {
     fn neon_theme_persists() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
-        let svc = AppService::new(paths.clone()).unwrap();
+        let svc = test_service(paths.clone()).unwrap();
         let resp = svc
             .update_settings(&SettingsPatch {
                 theme: Some(yd_core::ThemePreference::Neon),
@@ -1719,7 +1723,7 @@ mod tests {
             .unwrap();
         assert_eq!(resp.settings.theme, yd_core::ThemePreference::Neon);
         drop(svc);
-        let svc2 = AppService::new(paths).unwrap();
+        let svc2 = test_service(paths).unwrap();
         assert_eq!(svc2.settings().theme, yd_core::ThemePreference::Neon);
         assert_eq!(svc2.settings().theme.label(), "тёмная неон");
     }
@@ -1728,7 +1732,7 @@ mod tests {
     fn notify_sound_settings_validate_and_persist() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
-        let svc = AppService::new(paths.clone()).unwrap();
+        let svc = test_service(paths.clone()).unwrap();
         let s = svc.settings();
         assert!(
             s.notify_sound_complete,
@@ -1795,7 +1799,7 @@ mod tests {
         );
 
         drop(svc);
-        let svc2 = AppService::new(paths).unwrap();
+        let svc2 = test_service(paths).unwrap();
         assert!(!svc2.settings().notify_sound_complete);
         assert!(svc2.settings().notify_sound_error);
         assert_eq!(
@@ -1817,7 +1821,7 @@ mod tests {
     fn mcp_settings_default_off_and_paths_validate() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
-        let svc = AppService::new(paths.clone()).unwrap();
+        let svc = test_service(paths.clone()).unwrap();
         let s = svc.settings_response();
         assert!(!s.settings.mcp_enabled, "MCP по умолчанию выключен");
         assert!(!s.settings.mcp_allow_write);
@@ -1855,7 +1859,7 @@ mod tests {
         assert_eq!(resp.settings.mcp_allowed_paths.len(), 1);
 
         drop(svc);
-        let svc2 = AppService::new(paths).unwrap();
+        let svc2 = test_service(paths).unwrap();
         let s2 = svc2.settings();
         assert!(s2.mcp_enabled);
         assert!(s2.mcp_allow_write);
@@ -1871,7 +1875,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
         {
-            let svc = AppService::new(paths.clone()).unwrap();
+            let svc = test_service(paths.clone()).unwrap();
             // Настройки «из будущей версии»: схема больше поддерживаемой.
             let mut s = svc.settings();
             s.schema_version = yd_core::settings::SETTINGS_SCHEMA_VERSION + 1;
@@ -1879,7 +1883,7 @@ mod tests {
                 .set_setting(SETTINGS_KEY, &serde_json::to_string(&s).unwrap())
                 .unwrap();
         }
-        let err = AppService::new(paths)
+        let err = test_service(paths)
             .err()
             .expect("новая схема настроек должна отклоняться");
         assert!(err.to_string().contains("более новой версией"), "{err}");
@@ -1889,7 +1893,7 @@ mod tests {
     fn task_detail_page_returns_window_and_total() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_data_dir(dir.path().join("data"));
-        let svc = AppService::new(paths).unwrap();
+        let svc = test_service(paths).unwrap();
         let task = Task {
             id: "pg1".into(),
             kind: yd_core::TaskKind::Download,

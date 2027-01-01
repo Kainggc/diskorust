@@ -254,7 +254,7 @@ async fn m_upload_put(
 async fn auth_required_and_status_ok() {
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths::with_data_dir(dir.path().join("data"));
-    let svc = AppService::new(paths.clone()).unwrap();
+    let svc = AppService::with_options(paths.clone(), None, false).unwrap();
     let server = svc.start_control().await.unwrap();
     let base = format!("http://127.0.0.1:{}", server.port());
     let http = reqwest::Client::new();
@@ -623,7 +623,7 @@ async fn update_check_via_control_api() {
 
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths::with_data_dir(dir.path().join("data"));
-    let svc = AppService::new(paths.clone()).unwrap();
+    let svc = AppService::with_options(paths.clone(), None, false).unwrap();
     svc.set_update_base(Some(format!("http://{addr}")));
     let server = svc.start_control().await.unwrap();
     let client = ControlClient::discover(&paths.control_json()).unwrap();
@@ -658,7 +658,7 @@ async fn update_check_via_control_api() {
 async fn settings_api_does_not_leak_oauth_secret() {
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths::with_data_dir(dir.path().join("data"));
-    let svc = AppService::new(paths.clone()).unwrap();
+    let svc = AppService::with_options(paths.clone(), None, false).unwrap();
     let server = svc.start_control().await.unwrap();
     let client = ControlClient::discover(&paths.control_json()).unwrap();
 
