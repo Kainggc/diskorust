@@ -1761,10 +1761,18 @@ fn main() {
     let saved_window = initial_settings
         .ui_window_width
         .zip(initial_settings.ui_window_height);
+    let ctrl_quit = ctrl.clone();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.on_app_quit(move |_cx| {
+                if let Ok(mut guard) = ctrl_quit.lock() {
+                    guard.take();
+                }
+                async {}
+            })
+            .detach();
             apply_theme(cx, initial_theme);
             let window_bounds = saved_window
                 .map(|(w, h)| WindowBounds::centered(None, size(px(w as f32), px(h as f32)), cx));

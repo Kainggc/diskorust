@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 01.01.2027 — control.json удаляется при штатном выходе
+- В `yd-app/src/main.rs` зарегистрирован `cx.on_app_quit`: перед закрытием окна/приложения забирает `ControlServer` из `ctrl`, его `Drop` останавливает сервер и удаляет `control.json` — CLI/MCP не стучатся в мёртвый файл. Спека A-2 обновлена.
+
 ## 01.01.2027 — Тесты yd-service изолированы от диспетчера учётных данных
 - Юнит-тесты `service.rs` переведены на хелпер `test_service` (`AppService::with_options(paths, None, false)` вместо `AppService::new` с `persist_token = true`); интеграционные тесты `control_api.rs` — на `with_options(..., None, false)`. Тесты больше не читают и не пишут реальный Windows Credential Manager (токен Яндекса/ключ Google не влияют на результат).
 
