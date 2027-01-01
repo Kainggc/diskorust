@@ -6,12 +6,16 @@
 //! содержимому файла. Если файл не задан, не открылся, не декодировался или
 //! аудиоустройство недоступно — системный `MessageBeep` (разный для успеха и
 //! ошибки).
+//!
+//! Во время воспроизведения своего файла состояние `PLAYING` публикуется в
+//! канал для GUI: по нему в шапке показывается кнопка «Выключить звук».
 
 use rodio::{Decoder, DeviceSinkBuilder, Player};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// Запрос на проигрывание: свой файл либо системный сигнал.
@@ -20,14 +24,25 @@ struct SoundRequest {
     path: Option<PathBuf>,
 }
 
+/// Команда фоновому потоку звука.
+enum SoundCommand {
+    Play(SoundRequest),
+    Stop,
+}
+
 /// Чем закончилось проигрывание файла в фоновом потоке.
 enum PlayOutcome {
     Finished,
     Interrupted(SoundRequest),
+    Stopped,
     Failed,
 }
 
-static SOUND_TX: OnceLock<Sender<SoundRequest>> = OnceLock::new();
+static SOUND_TX: OnceLock<Sender<SoundCommand>> = OnceLock::new();
+static PLAYING: AtomicBool = AtomicBool::new(false);
+/// Подписчики на смену состояния «звук играет» (GUI). Обычно один.
+static STATE_SUBSCRIBERS: OnceLock<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<bool>>>> =
+    OnceLock::new();
 
 #[cfg(windows)]
 fn beep(error: bool) {
@@ -40,6 +55,36 @@ fn beep(error: bool) {
 
 #[cfg(not(windows))]
 fn beep(_error: bool) {}
+
+/// Подписаться на изменение состояния «звук уведомления сейчас играет».
+pub(crate) fn subscribe() -> tokio::sync::mpsc::UnboundedReceiver<bool> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let current = PLAYING.load(Ordering::SeqCst);
+    STATE_SUBSCRIBERS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(tx.clone());
+    if current {
+        let _ = tx.send(true);
+    }
+    rx
+}
+
+fn set_playing(playing: bool) {
+    if PLAYING.swap(playing, Ordering::SeqCst) != playing
+        && let Some(subscribers) = STATE_SUBSCRIBERS.get()
+    {
+        let mut subscribers = subscribers.lock().unwrap_or_else(|e| e.into_inner());
+        subscribers.retain(|tx| tx.send(playing).is_ok());
+    }
+}
+
+/// Сейчас играет свой файл уведомления.
+#[cfg(test)]
+pub(crate) fn is_playing() -> bool {
+    PLAYING.load(Ordering::SeqCst)
+}
 
 /// Сыграть уведомление: свой файл, а при его отсутствии/ошибке — системный
 /// звук (разный для успеха и ошибки). Не блокирует вызывающий поток.
@@ -56,40 +101,67 @@ pub(crate) fn play_notification(error: bool, custom: Option<&Path>) {
             .spawn(move || sound_worker(rx));
         tx
     });
-    if sender.send(request).is_err() {
+    if sender.send(SoundCommand::Play(request)).is_err() {
+        set_playing(false);
         beep(error);
+    }
+}
+
+/// Остановить играющее уведомление (кнопка «Выключить звук» в шапке).
+pub(crate) fn stop_notification() {
+    let Some(sender) = SOUND_TX.get() else {
+        return;
+    };
+    if sender.send(SoundCommand::Stop).is_err() {
+        set_playing(false);
     }
 }
 
 /// Фоновый поток звука: последовательно выполняет запросы; новый запрос во
 /// время долгого звука прерывает предыдущий (как `PlaySoundW` раньше).
-fn sound_worker(rx: Receiver<SoundRequest>) {
+fn sound_worker(rx: Receiver<SoundCommand>) {
     let mut next = rx.recv();
     loop {
-        let request = match next {
-            Ok(request) => request,
-            Err(_) => return,
+        let command = match next {
+            Ok(command) => command,
+            Err(_) => {
+                set_playing(false);
+                return;
+            }
         };
-        let SoundRequest { error, path } = request;
-        next = match path.as_deref() {
-            Some(path) => match play_file(path, &rx) {
-                PlayOutcome::Interrupted(request) => Ok(request),
-                PlayOutcome::Finished => rx.recv(),
-                PlayOutcome::Failed => {
-                    beep(error);
-                    rx.recv()
-                }
-            },
-            None => {
-                beep(error);
+        next = match command {
+            SoundCommand::Stop => {
+                set_playing(false);
                 rx.recv()
+            }
+            SoundCommand::Play(request) => {
+                let SoundRequest { error, path } = request;
+                match path.as_deref() {
+                    Some(path) => match play_file(path, &rx) {
+                        PlayOutcome::Interrupted(request) => Ok(SoundCommand::Play(request)),
+                        PlayOutcome::Finished | PlayOutcome::Stopped => {
+                            set_playing(false);
+                            rx.recv()
+                        }
+                        PlayOutcome::Failed => {
+                            set_playing(false);
+                            beep(error);
+                            rx.recv()
+                        }
+                    },
+                    None => {
+                        set_playing(false);
+                        beep(error);
+                        rx.recv()
+                    }
+                }
             }
         };
     }
 }
 
 /// Открыть и проиграть файл. Блокирует только фоновый поток звука.
-fn play_file(path: &Path, rx: &Receiver<SoundRequest>) -> PlayOutcome {
+fn play_file(path: &Path, rx: &Receiver<SoundCommand>) -> PlayOutcome {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(_) => return PlayOutcome::Failed,
@@ -107,14 +179,19 @@ fn play_file(path: &Path, rx: &Receiver<SoundRequest>) -> PlayOutcome {
     stream.log_on_drop(false);
     let player = Player::connect_new(stream.mixer());
     player.append(decoder);
+    set_playing(true);
     loop {
         if player.empty() {
             return PlayOutcome::Finished;
         }
         match rx.try_recv() {
-            Ok(request) => {
+            Ok(SoundCommand::Play(request)) => {
                 player.stop();
                 return PlayOutcome::Interrupted(request);
+            }
+            Ok(SoundCommand::Stop) => {
+                player.stop();
+                return PlayOutcome::Stopped;
             }
             Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
             Err(TryRecvError::Disconnected) => {
@@ -155,5 +232,17 @@ mod tests {
             assert!(decoder.channels().get() > 0, "{name}: число каналов");
             assert!(decoder.take(1024).count() > 0, "{name}: нет сэмплов");
         }
+    }
+
+    #[test]
+    fn playing_state_is_published_to_subscribers() {
+        let mut rx = subscribe();
+        set_playing(true);
+        assert!(is_playing());
+        assert_eq!(rx.try_recv().ok(), Some(true));
+        set_playing(false);
+        assert!(!is_playing());
+        assert_eq!(rx.try_recv().ok(), Some(false));
+        assert_eq!(rx.try_recv().ok(), None);
     }
 }

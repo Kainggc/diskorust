@@ -1,5 +1,10 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 01.01.2027 — Кнопка «Выключить звук» в шапке на время уведомления
+- `yd-app::sound`: состояние воспроизведения (`PLAYING` + подписчики `sound::subscribe()`), команда `SoundCommand::Stop` и `stop_notification()`; фоновый поток помечает начало/конец/остановку, новый запрос по-прежнему прерывает предыдущий. `play_file` ставит `PLAYING=true` только после успешного открытия файла/декодера/устройства и `append`, поэтому при ошибке кнопка не мелькает.
+- GUI: `Root.sound_playing` обновляется отдельной задачей `cx.spawn_in` по каналу (без задержки тикера 250 мс); в шапке справа от «Выгрузить на Диск…» при `sound_playing` появляется кнопка «Выключить звук» (`id="stop-sound"`), клик вызывает `stop_notification()` и сразу скрывает её. Для системного `MessageBeep` кнопка не показывается.
+- Тест `sound::tests::playing_state_is_published_to_subscribers`; спеки S-12, UI-1 обновлены.
+
 ## 01.01.2027 — Звуки уведомлений: WAV, MP3, OGG/Vorbis, FLAC, M4A/AAC
 - `yd-app::sound` переведён с `PlaySoundW` на `rodio` 0.23 + `symphonia` 0.5 (фичи `playback`, `wav`, `mp3`, `vorbis`, `flac`, `mp4`): свой файл декодируется и играется в отдельном фоновом потоке `diskorust-sound`, UI-поток только отправляет запрос в канал; новый запрос прерывает долгий звук; при ошибке/отсутствии файла или аудиоустройства — системный `MessageBeep`. Поддержаны WAV, MP3, OGG/Vorbis, FLAC, M4A (AAC) и AAC ADTS, формат определяется по содержимому.
 - Перед добавлением проверено (probe + `cargo tree --target x86_64-pc-windows-msvc`): поддерево `rodio`/`cpal`/`symphonia` — чистые Rust-крейты, без C/`cc`/`cmake`/`-sys` и без build-скриптов; `cargo audit` по новым зависимостям без замечаний; лицензии (MIT/Apache-2.0/MPL-2.0/BSD-3-Clause/Zlib/Unicode-3.0) уже в белом списке `deny.toml`. (`cc`/`cmake` в дереве `yd-app` — это существующий `aws-lc-sys` через `rustls`; замечания `cargo audit` по `zbus`/`zvariant` — Linux-only, не из этой правки и не входят в Windows-таргет `deny.toml`.)

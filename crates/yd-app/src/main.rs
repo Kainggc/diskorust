@@ -81,12 +81,14 @@ struct Root {
     notify_sound_complete_setting: bool,
     /// Звук при ошибке задачи.
     notify_sound_error_setting: bool,
-    /// Свой WAV-файл звука при завершении задачи (None — системный звук).
+    /// Свой файл звука при завершении задачи (None — системный звук).
     notify_sound_file_complete_setting: Option<PathBuf>,
-    /// Свой WAV-файл звука при ошибке задачи (None — системный звук).
+    /// Свой файл звука при ошибке задачи (None — системный звук).
     notify_sound_file_error_setting: Option<PathBuf>,
     /// Статусы задач в прошлом снимке — для звука при завершении/ошибке.
     task_status_seen: HashMap<String, TaskStatus>,
+    /// Сейчас играет звук уведомления (показывать «Выключить звук»).
+    sound_playing: bool,
     /// Настройка «гео проверки подключения через ipwho.is» (из AppSettings).
     netcheck_geo_setting: bool,
     /// Режим конфиденциальности для скриншотов (подменяет чувствительные данные).
@@ -420,6 +422,7 @@ impl Root {
         let window_shared: Arc<Mutex<u32>> = Arc::new(Mutex::new(DETAIL_WINDOW));
         let snap_slot: Arc<Mutex<Option<UiSnapshot>>> = Arc::new(Mutex::new(None));
         let (snap_tx, snap_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let sound_rx = crate::sound::subscribe();
 
         let mut root = Self {
             svc,
@@ -434,6 +437,7 @@ impl Root {
             notify_sound_file_complete_setting,
             notify_sound_file_error_setting,
             task_status_seen: HashMap::new(),
+            sound_playing: false,
             netcheck_geo_setting,
             privacy_mode,
             conc_hover: false,
@@ -579,6 +583,25 @@ impl Root {
                         this.refresh();
                         this.flush_window_size();
                         this.apply_publish(cx);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // Слушатель состояния звука: кнопка «Выключить звук» в шапке должна
+        // появляться и исчезать сразу по началу/окончанию воспроизведения,
+        // а не ждать тикера 250 мс.
+        let mut sound_rx = sound_rx;
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(playing) = sound_rx.recv().await {
+                if this
+                    .update_in(cx, |this, _window, cx| {
+                        this.sound_playing = playing;
                         cx.notify();
                     })
                     .is_err()
