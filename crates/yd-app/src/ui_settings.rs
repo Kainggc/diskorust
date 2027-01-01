@@ -2429,7 +2429,7 @@ impl Root {
                                     )
                                     .child(
                                         Button::new("settings-notify-complete-pick")
-                                            .label("Выбрать WAV…")
+                                            .label("Выбрать звук…")
                                             .on_click(cx.listener(
                                                 |this, _: &ClickEvent, _w, cx| {
                                                     this.pick_sound_file(false);
@@ -2492,7 +2492,7 @@ impl Root {
                                     )
                                     .child(
                                         Button::new("settings-notify-error-pick")
-                                            .label("Выбрать WAV…")
+                                            .label("Выбрать звук…")
                                             .on_click(cx.listener(
                                                 |this, _: &ClickEvent, _w, cx| {
                                                     this.pick_sound_file(true);
@@ -2527,7 +2527,7 @@ impl Root {
                                     .text_xs()
                                     .text_color(pal.muted)
                                     .whitespace_normal()
-                                    .child("У каждого события свой звук: «Системный» — стандартный сигнал Windows (разный для успеха и ошибки), либо свой WAV (например, из C:\\Windows\\Media). Один звук на пачку событий; пауза, отмена и удаление без звука."),
+                                    .child("У каждого события свой звук: «Системный» — стандартный сигнал Windows (разный для успеха и ошибки), либо свой файл (WAV, MP3, OGG, FLAC, M4A или AAC — например, из C:\\Windows\\Media). Один звук на пачку событий; пауза, отмена и удаление без звука."),
                             )
                     })
                     .child(

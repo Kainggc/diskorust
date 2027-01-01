@@ -191,14 +191,14 @@ enum Cmd {
         /// Общий лимит скорости, Мбит/с (0 — без ограничения).
         #[arg(long)]
         speed_limit_mbps: Option<f64>,
-        /// Свой WAV-файл для звука завершения задачи (абсолютный путь).
-        #[arg(long, value_name = "WAV")]
+        /// Свой файл звука для завершения задачи (WAV, MP3, OGG, FLAC, M4A или AAC; абсолютный путь).
+        #[arg(long, value_name = "FILE")]
         notify_sound_file_complete: Option<PathBuf>,
         /// Вернуть системный звук завершения (очистить свой файл).
         #[arg(long)]
         clear_notify_sound_file_complete: bool,
-        /// Свой WAV-файл для звука ошибки задачи (абсолютный путь).
-        #[arg(long, value_name = "WAV")]
+        /// Свой файл звука для ошибки задачи (WAV, MP3, OGG, FLAC, M4A или AAC; абсолютный путь).
+        #[arg(long, value_name = "FILE")]
         notify_sound_file_error: Option<PathBuf>,
         /// Вернуть системный звук ошибки (очистить свой файл).
         #[arg(long)]

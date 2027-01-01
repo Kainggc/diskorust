@@ -257,7 +257,7 @@ impl AppService {
     pub fn update_settings(&self, patch: &SettingsPatch) -> CoreResult<SettingsResponse> {
         // Свои звуки уведомлений проверяем до любых изменений, чтобы при
         // ошибке настройки остались прежними.
-        let check_wav = |p: &PathBuf, what: &str| -> CoreResult<Option<PathBuf>> {
+        let check_sound = |p: &PathBuf, what: &str| -> CoreResult<Option<PathBuf>> {
             let raw = p.as_os_str().to_string_lossy();
             if raw.trim().is_empty() {
                 return Ok(None);
@@ -276,12 +276,15 @@ impl AppService {
                     p.display()
                 )));
             }
-            let is_wav = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-            if !is_wav {
-                return Err(CoreError::InvalidInput(format!("{what}: нужен файл .wav")));
+            let supported_ext = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                yd_core::settings::NOTIFY_SOUND_EXTENSIONS
+                    .iter()
+                    .any(|ext| e.eq_ignore_ascii_case(ext))
+            });
+            if !supported_ext {
+                return Err(CoreError::InvalidInput(format!(
+                    "{what}: нужен файл WAV, MP3, OGG, FLAC, M4A или AAC"
+                )));
             }
             let is_file = std::fs::metadata(yd_core::fs_path(p))
                 .map(|m| m.is_file())
@@ -296,11 +299,11 @@ impl AppService {
         };
         let notify_complete_setting: Option<Option<PathBuf>> =
             match &patch.notify_sound_file_complete {
-                Some(p) => Some(check_wav(p, "звук завершения")?),
+                Some(p) => Some(check_sound(p, "звук завершения")?),
                 None => None,
             };
         let notify_error_setting: Option<Option<PathBuf>> = match &patch.notify_sound_file_error {
-            Some(p) => Some(check_wav(p, "звук ошибки")?),
+            Some(p) => Some(check_sound(p, "звук ошибки")?),
             None => None,
         };
         // Валидируем весь патч до изменений настроек и любых побочных эффектов
@@ -1815,6 +1818,56 @@ mod tests {
             })
             .unwrap();
         assert!(resp.settings.notify_sound_file_complete.is_none());
+    }
+
+    #[test]
+    fn notify_sound_accepts_supported_audio_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = test_service(paths).unwrap();
+
+        for ext in ["wav", "mp3", "ogg", "flac", "m4a", "aac"] {
+            let path = dir.path().join(format!("tone.{ext}"));
+            std::fs::write(&path, b"sound").unwrap();
+            let resp = svc
+                .update_settings(&SettingsPatch {
+                    notify_sound_file_error: Some(path.clone()),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(
+                resp.settings.notify_sound_file_error.as_deref(),
+                Some(path.as_path()),
+                "формат {ext} должен приниматься"
+            );
+        }
+
+        let upper = dir.path().join("TONE.MP3");
+        std::fs::write(&upper, b"sound").unwrap();
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                notify_sound_file_error: Some(upper.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            resp.settings.notify_sound_file_error.as_deref(),
+            Some(upper.as_path()),
+            "расширение должно сравниваться без учёта регистра"
+        );
+
+        let unsupported = dir.path().join("tone.opus");
+        std::fs::write(&unsupported, b"sound").unwrap();
+        let err = svc
+            .update_settings(&SettingsPatch {
+                notify_sound_file_error: Some(unsupported),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::InvalidInput(_)),
+            "неподдерживаемый формат должен отклоняться"
+        );
     }
 
     #[test]

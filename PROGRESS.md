@@ -1,5 +1,11 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 01.01.2027 — Звуки уведомлений: WAV, MP3, OGG/Vorbis, FLAC, M4A/AAC
+- `yd-app::sound` переведён с `PlaySoundW` на `rodio` 0.23 + `symphonia` 0.5 (фичи `playback`, `wav`, `mp3`, `vorbis`, `flac`, `mp4`): свой файл декодируется и играется в отдельном фоновом потоке `diskorust-sound`, UI-поток только отправляет запрос в канал; новый запрос прерывает долгий звук; при ошибке/отсутствии файла или аудиоустройства — системный `MessageBeep`. Поддержаны WAV, MP3, OGG/Vorbis, FLAC, M4A (AAC) и AAC ADTS, формат определяется по содержимому.
+- Перед добавлением проверено (probe + `cargo tree --target x86_64-pc-windows-msvc`): поддерево `rodio`/`cpal`/`symphonia` — чистые Rust-крейты, без C/`cc`/`cmake`/`-sys` и без build-скриптов; `cargo audit` по новым зависимостям без замечаний; лицензии (MIT/Apache-2.0/MPL-2.0/BSD-3-Clause/Zlib/Unicode-3.0) уже в белом списке `deny.toml`. (`cc`/`cmake` в дереве `yd-app` — это существующий `aws-lc-sys` через `rustls`; замечания `cargo audit` по `zbus`/`zvariant` — Linux-only, не из этой правки и не входят в Windows-таргет `deny.toml`.)
+- Валидация настроек: `NOTIFY_SOUND_EXTENSIONS` в `yd-core` (`wav`, `mp3`, `ogg`, `flac`, `m4a`, `aac`), проверка расширения без учёта регистра; в GUI кнопки «Выбрать звук…» и фильтр диалога на все форматы; пояснение в «Настройках» и справка CLI обновлены; `Win32_Media_Audio` из `windows-sys` убран.
+- Тесты: `sound::tests::rodio_decodes_supported_sound_formats` (6 маленьких фикстур в `crates/yd-app/testdata/sound/`), `service::tests::notify_sound_accepts_supported_audio_formats` (все расширения, верхний регистр, отказ `.opus`). Спеки S-2/S-12, UI-7 обновлены.
+
 ## 01.01.2027 — Стабилизирован тест pause_and_resume_continues_from_part
 - В `yd-engine/tests/download.rs` после паузы больше не выключается `slow` у мока (иначе докачка остатка по локальной сети укладывалась в доли миллисекунды и `active_ms` не успевал вырасти), а финальный снимок задачи ждётся с ожиданием статуса `Paused`/`Completed` — закрыта гонка с записью финального снимка в Store после удаления рантайма (CI читал старую запись с прежним `active_ms`). Тест прогнан 25 раз подряд — стабильно.
 

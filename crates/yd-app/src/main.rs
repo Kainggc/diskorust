@@ -1139,13 +1139,16 @@ impl Root {
         }
     }
 
-    /// Открыть системный диалог выбора WAV-файла для звука уведомлений.
+    /// Открыть системный диалог выбора файла звука для уведомлений.
     /// `error` — звук ошибки, иначе звук завершения.
     pub(crate) fn pick_sound_file(&self, error: bool) {
         let slot = self.browsed.clone();
         std::thread::spawn(move || {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Звук WAV", &["wav"])
+                .add_filter(
+                    "Звук (WAV, MP3, OGG, FLAC, M4A, AAC)",
+                    &yd_core::settings::NOTIFY_SOUND_EXTENSIONS,
+                )
                 .pick_file()
             {
                 let kind = if error {
