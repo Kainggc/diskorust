@@ -1141,9 +1141,28 @@ async fn pause_and_resume_continues_from_part() {
     assert!(paused_len > 0 && paused_len < full.len() as u64);
     assert!(!dest.join("share/slow.bin").exists());
 
-    mock.set_slow("/slow.bin", false);
+    // Не выключаем slow: иначе докачка оставшихся ~400 КБ с локального мока
+    // уложится в доли миллисекунды, active_ms не успеет вырасти и проверка
+    // «активное время выросло» станет плавающей (CI уже ловил это).
     mock.clear_ranges();
-    let stored = engine.snapshot_task(&id).unwrap().unwrap();
+    // После смены статуса рантайм удаляется из карты, а финальный снимок
+    // пишется в Store чуть позже: ждём согласованный снимок, иначе можно
+    // прочитать старую запись с прежним active_ms.
+    let stored = {
+        let t0 = std::time::Instant::now();
+        loop {
+            let t = engine.snapshot_task(&id).unwrap().unwrap();
+            if t.status == TaskStatus::Paused {
+                break t;
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "снимок задачи не перешёл в Paused: {:?}",
+                t.status
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
     assert_eq!(stored.status, TaskStatus::Paused);
     assert_eq!(stored.done_files, 0);
     let paused_active = stored.active_ms;
@@ -1167,10 +1186,26 @@ async fn pause_and_resume_continues_from_part() {
         "ожидался Range-запрос с {paused_len} байт, получено: {ranges:?}"
     );
 
-    let done = engine.snapshot_task(&id).unwrap().unwrap();
+    let done = {
+        let t0 = std::time::Instant::now();
+        loop {
+            let t = engine.snapshot_task(&id).unwrap().unwrap();
+            if t.status == TaskStatus::Completed {
+                break t;
+            }
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "снимок задачи не перешёл в Completed: {:?}",
+                t.status
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
     assert!(
         done.active_ms > paused_active,
-        "активное время должно вырасти после продолжения"
+        "активное время должно вырасти после продолжения: paused={paused_active}, done={}, wall={}",
+        done.active_ms,
+        wall_started.elapsed().as_millis()
     );
     assert!(
         done.active_ms < wall_started.elapsed().as_millis() as u64,

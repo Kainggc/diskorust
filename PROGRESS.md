@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 01.01.2027 — Стабилизирован тест pause_and_resume_continues_from_part
+- В `yd-engine/tests/download.rs` после паузы больше не выключается `slow` у мока (иначе докачка остатка по локальной сети укладывалась в доли миллисекунды и `active_ms` не успевал вырасти), а финальный снимок задачи ждётся с ожиданием статуса `Paused`/`Completed` — закрыта гонка с записью финального снимка в Store после удаления рантайма (CI читал старую запись с прежним `active_ms`). Тест прогнан 25 раз подряд — стабильно.
+
 ## 01.01.2027 — MCP: мёртвый control.json не считается запущенным GUI
 - `yd-mcp`: `control_available` стала асинхронной и проверяет ответ `GET /api/v1/status` (таймаут 2 с, `CONTROL_PROBE_TIMEOUT`) через `ControlClient::discover`; `control.json`, оставшийся после аварийного завершения, больше не блокирует `--start-app` — MCP запускает `diskorust.exe` и ждёт живой `control.json`. Тесты обновлены (`control_available_requires_live_server`, `stale_control_json_does_not_skip_spawn`, живые серверы в `wait_for_control_*`/`ensure_app_started_*`); спека M-1.
 
