@@ -84,12 +84,14 @@ struct Root {
     notify_sound_complete_setting: bool,
     /// Звук при ошибке задачи.
     notify_sound_error_setting: bool,
-    /// Свой WAV-файл звука при завершении задачи (None — системный звук).
+    /// Свой файл звука при завершении задачи (None — системный звук).
     notify_sound_file_complete_setting: Option<PathBuf>,
-    /// Свой WAV-файл звука при ошибке задачи (None — системный звук).
+    /// Свой файл звука при ошибке задачи (None — системный звук).
     notify_sound_file_error_setting: Option<PathBuf>,
     /// Статусы задач в прошлом снимке — для звука при завершении/ошибке.
     task_status_seen: HashMap<String, TaskStatus>,
+    /// Сейчас играет звук уведомления (показывать «Выключить звук»).
+    sound_playing: bool,
     /// Настройка «гео проверки подключения через ipwho.is» (из AppSettings).
     netcheck_geo_setting: bool,
     /// Режим конфиденциальности для скриншотов (подменяет чувствительные данные).
@@ -206,6 +208,8 @@ struct Root {
     offline_help_open: bool,
     /// Открыто окно «Как получить API-ключ Google Диска?».
     google_help_open: bool,
+    /// Прокрутка инструкции по ключу Google (сброс при открытии).
+    google_help_scroll: ScrollHandle,
     /// Свёрнутые папки в списке файлов: ключ `"<task_id>|<путь>"`.
     collapsed_dirs: HashSet<String>,
     /// Раскрытые секции окна «Как подключить аккаунт?»: 1 — приложение,
@@ -430,6 +434,7 @@ impl Root {
         let window_shared: Arc<Mutex<u32>> = Arc::new(Mutex::new(DETAIL_WINDOW));
         let snap_slot: Arc<Mutex<Option<UiSnapshot>>> = Arc::new(Mutex::new(None));
         let (snap_tx, snap_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let sound_rx = crate::sound::subscribe();
 
         let mut root = Self {
             svc,
@@ -444,6 +449,7 @@ impl Root {
             notify_sound_file_complete_setting,
             notify_sound_file_error_setting,
             task_status_seen: HashMap::new(),
+            sound_playing: false,
             netcheck_geo_setting,
             privacy_mode,
             conc_hover: false,
@@ -512,6 +518,7 @@ impl Root {
             token_help_open: false,
             offline_help_open: false,
             google_help_open: false,
+            google_help_scroll: ScrollHandle::default(),
             collapsed_dirs: HashSet::new(),
             help_sec: [true, true, false, false],
             upload_open: false,
@@ -589,6 +596,25 @@ impl Root {
                         this.refresh();
                         this.flush_window_size();
                         this.apply_publish(cx);
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // Слушатель состояния звука: кнопка «Выключить звук» в шапке должна
+        // появляться и исчезать сразу по началу/окончанию воспроизведения,
+        // а не ждать тикера 250 мс.
+        let mut sound_rx = sound_rx;
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(playing) = sound_rx.recv().await {
+                if this
+                    .update_in(cx, |this, _window, cx| {
+                        this.sound_playing = playing;
                         cx.notify();
                     })
                     .is_err()
@@ -1159,18 +1185,25 @@ impl Root {
         }
     }
 
-    /// Открыть системный диалог выбора аудиофайла для звука уведомлений.
-    /// `error` — звук ошибки, иначе звук завершения.
+    /// Открыть системный диалог выбора файла звука для уведомлений
+    /// (асинхронно, чтобы не блокировать окно и корректно работать на главном
+    /// потоке AppKit в macOS). `error` — звук ошибки, иначе звук завершения.
     pub(crate) fn pick_sound_file(&self, error: bool) {
         let slot = self.browsed.clone();
         self.rt.spawn(async move {
-            let dialog = if cfg!(target_os = "macos") {
-                rfd::AsyncFileDialog::new()
-                    .add_filter("Аудио", &["wav", "aiff", "aif", "caf", "mp3", "m4a"])
+            let filter_name = if cfg!(target_os = "macos") {
+                "Звук (WAV, MP3, OGG, FLAC, M4A, AAC, AIFF, CAF)"
             } else {
-                rfd::AsyncFileDialog::new().add_filter("Звук WAV", &["wav"])
+                "Звук (WAV, MP3, OGG, FLAC, M4A, AAC)"
             };
-            if let Some(handle) = dialog.pick_file().await {
+            if let Some(handle) = rfd::AsyncFileDialog::new()
+                .add_filter(
+                    filter_name,
+                    yd_core::settings::supported_notify_sound_extensions(),
+                )
+                .pick_file()
+                .await
+            {
                 let kind = if error {
                     PickKind::NotifySoundError
                 } else {
@@ -1795,6 +1828,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.on_app_quit(move |_cx| {
+                crate::sound::stop_notification();
                 if let Ok(mut guard) = ctrl_quit.lock() {
                     guard.take();
                 }

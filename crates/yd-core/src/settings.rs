@@ -264,6 +264,30 @@ pub fn default_files_format() -> ByteFormat {
 /// настройки, а не потеряет незнакомые поля при перезаписи.
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
+/// Расширения файлов звука уведомлений, которые умеет проигрывать GUI.
+/// Само декодирование идёт через `rodio` + `symphonia` (WAV/MP3/OGG-Vorbis/
+/// FLAC/M4A/AAC), поэтому формат определяется по содержимому файла.
+pub const NOTIFY_SOUND_EXTENSIONS: [&str; 6] = ["wav", "mp3", "ogg", "flac", "m4a", "aac"];
+
+/// Расширения файлов звука уведомлений на macOS (включая нативные AIFF/CAF
+/// через `afplay`, например из `/System/Library/Sounds`).
+#[cfg(target_os = "macos")]
+const NOTIFY_SOUND_EXTENSIONS_MACOS: [&str; 9] = [
+    "wav", "mp3", "ogg", "flac", "m4a", "aac", "aiff", "aif", "caf",
+];
+
+/// Поддерживаемые расширения звуков уведомлений на текущей платформе.
+pub fn supported_notify_sound_extensions() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        &NOTIFY_SOUND_EXTENSIONS_MACOS
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        &NOTIFY_SOUND_EXTENSIONS
+    }
+}
+
 fn default_settings_schema() -> u32 {
     SETTINGS_SCHEMA_VERSION
 }
@@ -352,10 +376,12 @@ pub struct AppSettings {
     /// Звуковое уведомление при ошибке задачи.
     #[serde(default = "default_true")]
     pub notify_sound_error: bool,
-    /// Свой WAV-файл звука при успешном завершении задачи; None — системный звук.
+    /// Свой файл звука (WAV/MP3/OGG/FLAC/M4A/AAC) при успешном завершении задачи;
+    /// None — системный звук.
     #[serde(default)]
     pub notify_sound_file_complete: Option<PathBuf>,
-    /// Свой WAV-файл звука при ошибке задачи; None — системный звук.
+    /// Свой файл звука (WAV/MP3/OGG/FLAC/M4A/AAC) при ошибке задачи;
+    /// None — системный звук.
     #[serde(default)]
     pub notify_sound_file_error: Option<PathBuf>,
     /// Показывать IP в полоске подключения (правый клик по журналу).

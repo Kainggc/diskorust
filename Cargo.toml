@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 authors = ["Redgitor Petrov"]
@@ -47,6 +47,7 @@ hex = "0.4"
 sanitize-filename = "0.6"
 axum = "0.8"
 rfd = { version = "0.18", default-features = false }
+rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3", "vorbis", "flac", "mp4"] }
 keyring = "4.2"
 tempfile = "3"
 wiremock = "0.6"

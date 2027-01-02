@@ -49,6 +49,8 @@ use yd_service::{
 const START_APP_WAIT: Duration = Duration::from_secs(20);
 /// Интервал опроса `control.json` во время ожидания запуска.
 const START_APP_POLL: Duration = Duration::from_millis(200);
+/// Таймаут проверки, что запущенный GUI реально отвечает на `/api/v1/status`.
+const CONTROL_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Максимальное окно файлов, отдаваемое MCP-инструментом `yd_get_task` за раз
 /// (кроме явного `limit = 0` — «все файлы» для небольших задач).
@@ -110,17 +112,24 @@ fn app_exe_for(exe: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
-/// Можно ли подключиться к контрольному API: `control.json` существует и
-/// читается (текущий запущенный GUI записал его при старте).
-fn control_available(control_json: &Path) -> bool {
-    ControlClient::discover(control_json).is_ok()
+/// Можно ли подключиться к контрольному API: `control.json` существует,
+/// читается и сервер реально отвечает на `GET /api/v1/status` (мёртвый файл
+/// после аварийного завершения GUI не считается запущенным приложением).
+async fn control_available(control_json: &Path) -> bool {
+    let Ok(client) = ControlClient::discover(control_json) else {
+        return false;
+    };
+    matches!(
+        tokio::time::timeout(CONTROL_PROBE_TIMEOUT, client.status()).await,
+        Ok(Ok(_))
+    )
 }
 
 /// Ждать появления рабочего `control.json` до `timeout`.
 async fn wait_for_control(control_json: &Path, timeout: Duration, poll: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {
-        if control_available(control_json) {
+        if control_available(control_json).await {
             return true;
         }
         if Instant::now() >= deadline {
@@ -129,6 +138,56 @@ async fn wait_for_control(control_json: &Path, timeout: Duration, poll: Duration
         let left = deadline.saturating_duration_since(Instant::now());
         tokio::time::sleep(poll.min(left)).await;
     }
+}
+
+/// Жив ли процесс с указанным PID (для защиты от запуска второго GUI, когда
+/// уже запущенный процесс просто занят и не успел ответить на пробу).
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    if pid == 0 {
+        return false;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    unsafe { CloseHandle(handle) };
+    true
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    let bin = if cfg!(target_os = "macos") {
+        "/bin/kill"
+    } else {
+        "kill"
+    };
+    Command::new(bin)
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn process_alive(_pid: u32) -> bool {
+    false
+}
+
+/// PID живого процесса, на который указывает `control.json` (если файл есть
+/// и процесс ещё существует). Такой GUI нельзя считать мёртвым только из-за
+/// того, что `/api/v1/status` не ответил за короткий таймаут.
+fn control_owner_pid(control_json: &Path) -> Option<u32> {
+    let info = yd_service::control::read_control_info(control_json)?;
+    (info.pid != 0 && process_alive(info.pid)).then_some(info.pid)
 }
 
 /// Убедиться, что GUI запущен; если нет — запустить `app_exe` и подождать
@@ -140,8 +199,20 @@ async fn ensure_app_started_with(
     timeout: Duration,
     poll: Duration,
 ) -> Result<(), String> {
-    if control_available(control_json) {
+    if control_available(control_json).await {
         return Ok(());
+    }
+    // control.json может указывать на живой GUI, который сейчас занят или
+    // только поднимается: не запускаем второй exe (он упрётся в мьютекс и
+    // покажет лишнее окно «уже запущен»), а ждём ответа уже запущенного API.
+    if let Some(pid) = control_owner_pid(control_json) {
+        if wait_for_control(control_json, timeout, poll).await {
+            return Ok(());
+        }
+        return Err(format!(
+            "автозапуск Diskorust: процесс {pid} уже запущен, но контрольный API не ответил за {} с",
+            timeout.as_secs()
+        ));
     }
     if !app_exe.is_file() {
         return Err(format!(
@@ -1057,14 +1128,34 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    fn write_control(dir: &Path) -> PathBuf {
+    fn write_control_with_pid(dir: &Path, pid: u32) -> PathBuf {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
         let path = dir.join("control.json");
         std::fs::write(
             &path,
-            r#"{"api_version":1,"port":12345,"token":"abcd","pid":42}"#,
+            format!(r#"{{"api_version":1,"port":{port},"token":"abcd","pid":{pid}}}"#),
         )
         .unwrap();
         path
+    }
+
+    fn write_dead_control(dir: &Path) -> PathBuf {
+        write_control_with_pid(dir, u32::MAX)
+    }
+
+    async fn start_live_control(
+        dir: &Path,
+    ) -> (
+        std::sync::Arc<yd_service::AppService>,
+        yd_service::ControlServer,
+        PathBuf,
+    ) {
+        let paths = AppPaths::with_data_dir(dir.join("data"));
+        let svc = yd_service::AppService::with_options(paths.clone(), None, false).unwrap();
+        let server = svc.start_control().await.unwrap();
+        (svc, server, paths.control_json())
     }
 
     #[test]
@@ -1091,37 +1182,38 @@ mod tests {
         }
     }
 
-    #[test]
-    fn control_available_checks_valid_control_json() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn control_available_requires_live_server() {
         let dir = tempfile::tempdir().unwrap();
         let control = dir.path().join("control.json");
-        assert!(!control_available(&control));
+        assert!(!control_available(&control).await);
         std::fs::write(&control, "не json").unwrap();
-        assert!(!control_available(&control));
-        std::fs::write(
-            &control,
-            r#"{"api_version":1,"port":12345,"token":"abcd","pid":42}"#,
-        )
-        .unwrap();
-        assert!(control_available(&control));
+        assert!(!control_available(&control).await);
+        let stale = write_dead_control(dir.path());
+        assert!(
+            !control_available(&stale).await,
+            "мёртвый control.json после аварийного завершения не должен считаться запущенным GUI"
+        );
+        let (_svc, server, live_control) = start_live_control(dir.path()).await;
+        assert!(control_available(&live_control).await);
+        server.stop().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn wait_for_control_returns_true_when_app_writes_file() {
         let dir = tempfile::tempdir().unwrap();
-        let control = dir.path().join("control.json");
+        let (_svc, server, control) = start_live_control(dir.path()).await;
+        let saved = std::fs::read(&control).unwrap();
+        std::fs::remove_file(&control).unwrap();
         let control_clone = control.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(80));
-            std::fs::write(
-                &control_clone,
-                r#"{"api_version":1,"port":12345,"token":"abcd","pid":42}"#,
-            )
-            .unwrap();
+            std::fs::write(&control_clone, saved).unwrap();
         });
         assert!(
             wait_for_control(&control, Duration::from_secs(2), Duration::from_millis(10)).await
         );
+        server.stop().await;
     }
 
     #[tokio::test]
@@ -1138,10 +1230,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ensure_app_started_skips_spawn_when_control_exists() {
         let dir = tempfile::tempdir().unwrap();
-        let control = write_control(dir.path());
+        let (_svc, server, control) = start_live_control(dir.path()).await;
         let missing_app = dir.path().join("diskorust.exe");
         ensure_app_started_with(
             &control,
@@ -1151,6 +1243,55 @@ mod tests {
         )
         .await
         .expect("если GUI уже запущен, запускать exe не нужно");
+        server.stop().await;
+    }
+
+    #[tokio::test]
+    async fn stale_control_json_does_not_skip_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = write_dead_control(dir.path());
+        let missing_app = dir.path().join("diskorust.exe");
+        let err = ensure_app_started_with(
+            &control,
+            &missing_app,
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("не найден"),
+            "мёртвый control.json должен привести к попытке запуска exe: {err}"
+        );
+    }
+
+    #[test]
+    fn process_alive_detects_current_and_dead() {
+        assert!(process_alive(std::process::id()));
+        assert!(!process_alive(u32::MAX));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_pid_without_api_does_not_spawn_second_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = write_control_with_pid(dir.path(), std::process::id());
+        let missing_app = dir.path().join("diskorust.exe");
+        let err = ensure_app_started_with(
+            &control,
+            &missing_app,
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("уже запущен"),
+            "живой PID не должен приводить к запуску второго exe: {err}"
+        );
+        assert!(
+            !err.contains("не найден"),
+            "exe не должен проверяться: {err}"
+        );
     }
 
     #[tokio::test]

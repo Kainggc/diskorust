@@ -42,6 +42,18 @@ pub(crate) struct TaskQueue {
     notify: Notify,
 }
 
+/// Билет очереди: задача уже зарегистрирована в `waiting`/`active`, но слот
+/// ещё не обязательно получен. Позволяет до `wait()` выполнять обход ссылки
+/// (чтобы у задачи в очереди сразу появились название, размер и файлы), а при
+/// ошибке/отмене до слота убрать задачу из очереди через `Drop`.
+pub(crate) struct TaskReservation {
+    queue: Arc<TaskQueue>,
+    events: broadcast::Sender<EngineEvent>,
+    token: u64,
+    task_id: String,
+    finished: bool,
+}
+
 /// Пропуск активной задачи: при сбросе освобождает место и будит очередь.
 pub(crate) struct TaskSlot {
     queue: Arc<TaskQueue>,
@@ -154,14 +166,15 @@ impl TaskQueue {
         changed
     }
 
-    /// Дождаться слота активной задачи. `None` — задача отменена/поставлена
-    /// на паузу/удалена до получения слота.
-    pub(crate) async fn acquire(
+    /// Зарегистрировать задачу в очереди и сразу вернуть билет: если есть
+    /// свободный слот, задача уже в `active`, иначе — в `waiting`. Позволяет
+    /// выполнять обход до `wait()` и при этом занимать своё место в очереди.
+    pub(crate) fn reserve(
         self: &Arc<Self>,
         task_id: &str,
         cancel: &CancellationToken,
         events: broadcast::Sender<EngineEvent>,
-    ) -> Option<TaskSlot> {
+    ) -> Option<TaskReservation> {
         if cancel.is_cancelled() {
             return None;
         }
@@ -177,60 +190,31 @@ impl TaskQueue {
             let active = st.active.iter().any(|e| e.token == token);
             drop(st);
             self.notify.notify_waiters();
-            if active {
-                let slot = TaskSlot {
-                    queue: self.clone(),
-                    events,
-                    token,
-                    task_id: task_id.to_string(),
-                };
-                // Разбудить/оповестить оставшихся ожидающих (если лимит вырос).
-                return Some(slot);
+            if !active {
+                let mut changed: Vec<String> = started.into_iter().map(|e| e.task_id).collect();
+                changed.push(task_id.to_string());
+                emit_changed(&events, &changed);
             }
-            let mut changed: Vec<String> = started.into_iter().map(|e| e.task_id).collect();
-            changed.push(task_id.to_string());
-            emit_changed(&events, &changed);
             token
         };
+        Some(TaskReservation {
+            queue: self.clone(),
+            events,
+            token,
+            task_id: task_id.to_string(),
+            finished: false,
+        })
+    }
 
-        loop {
-            if cancel.is_cancelled() {
-                let changed = self.cancel_waiting(token, task_id);
-                emit_changed(&events, &changed);
-                return None;
-            }
-            // Регистрируем ожидание ДО проверки состояния, чтобы не потерять
-            // уведомление об освобождении слота.
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if st.active.iter().any(|e| e.token == token) {
-                    if cancel.is_cancelled() {
-                        let changed = Self::release_locked(&mut st, token, task_id);
-                        drop(st);
-                        emit_changed(&events, &changed);
-                        self.notify.notify_waiters();
-                        return None;
-                    }
-                    return Some(TaskSlot {
-                        queue: self.clone(),
-                        events,
-                        token,
-                        task_id: task_id.to_string(),
-                    });
-                }
-            }
-            tokio::select! {
-                _ = cancel.cancelled() => {
-                    let changed = self.cancel_waiting(token, task_id);
-                    emit_changed(&events, &changed);
-                    return None;
-                }
-                _ = &mut notified => {}
-            }
-        }
+    /// Дождаться слота активной задачи. `None` — задача отменена/поставлена
+    /// на паузу/удалена до получения слота.
+    pub(crate) async fn acquire(
+        self: &Arc<Self>,
+        task_id: &str,
+        cancel: &CancellationToken,
+        events: broadcast::Sender<EngineEvent>,
+    ) -> Option<TaskSlot> {
+        self.reserve(task_id, cancel, events)?.wait(cancel).await
     }
 
     fn cancel_waiting(&self, token: u64, task_id: &str) -> Vec<String> {
@@ -264,6 +248,103 @@ impl TaskQueue {
         changed.extend(started.into_iter().map(|e| e.task_id));
         changed.extend(st.waiting.iter().map(|e| e.task_id.clone()));
         changed
+    }
+}
+
+impl TaskReservation {
+    /// Задача уже получила слот (или была перемещена в активные), пока шёл
+    /// обход/подготовка.
+    pub(crate) fn is_active(&self) -> bool {
+        let st = self.queue.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.active.iter().any(|e| e.token == self.token)
+    }
+
+    /// Дождаться, пока задача получит слот активной (или отменится).
+    /// `true` — задача стала активной; `false` — отмена до получения слота.
+    /// Используется, чтобы перевести статус в `Scanning`, если слот дали
+    /// посреди обхода ссылки.
+    pub(crate) async fn wait_active(&self, cancel: &CancellationToken) -> bool {
+        loop {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            let notified = self.queue.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let st = self.queue.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.active.iter().any(|e| e.token == self.token) {
+                    return true;
+                }
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => return false,
+                _ = &mut notified => {}
+            }
+        }
+    }
+
+    /// Дождаться слота активной задачи. `None` — задача отменена/поставлена
+    /// на паузу/удалена до получения слота.
+    pub(crate) async fn wait(mut self, cancel: &CancellationToken) -> Option<TaskSlot> {
+        if cancel.is_cancelled() {
+            let changed = self.queue.cancel_waiting(self.token, &self.task_id);
+            emit_changed(&self.events, &changed);
+            self.finished = true;
+            return None;
+        }
+        loop {
+            if cancel.is_cancelled() {
+                let changed = self.queue.cancel_waiting(self.token, &self.task_id);
+                emit_changed(&self.events, &changed);
+                self.finished = true;
+                return None;
+            }
+            // Регистрируем ожидание ДО проверки состояния, чтобы не потерять
+            // уведомление об освобождении слота.
+            let notified = self.queue.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut st = self.queue.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.active.iter().any(|e| e.token == self.token) {
+                    if cancel.is_cancelled() {
+                        let changed = TaskQueue::release_locked(&mut st, self.token, &self.task_id);
+                        drop(st);
+                        emit_changed(&self.events, &changed);
+                        self.queue.notify.notify_waiters();
+                        self.finished = true;
+                        return None;
+                    }
+                    self.finished = true;
+                    return Some(TaskSlot {
+                        queue: self.queue.clone(),
+                        events: self.events.clone(),
+                        token: self.token,
+                        task_id: self.task_id.clone(),
+                    });
+                }
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    let changed = self.queue.cancel_waiting(self.token, &self.task_id);
+                    emit_changed(&self.events, &changed);
+                    self.finished = true;
+                    return None;
+                }
+                _ = &mut notified => {}
+            }
+        }
+    }
+}
+
+impl Drop for TaskReservation {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let changed = self.queue.cancel_waiting(self.token, &self.task_id);
+        emit_changed(&self.events, &changed);
     }
 }
 

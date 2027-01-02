@@ -257,7 +257,7 @@ impl AppService {
     pub fn update_settings(&self, patch: &SettingsPatch) -> CoreResult<SettingsResponse> {
         // Свои звуки уведомлений проверяем до любых изменений, чтобы при
         // ошибке настройки остались прежними.
-        let check_wav = |p: &PathBuf, what: &str| -> CoreResult<Option<PathBuf>> {
+        let check_sound = |p: &PathBuf, what: &str| -> CoreResult<Option<PathBuf>> {
             let raw = p.as_os_str().to_string_lossy();
             if raw.trim().is_empty() {
                 return Ok(None);
@@ -276,21 +276,16 @@ impl AppService {
                     p.display()
                 )));
             }
-            let is_audio = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                if cfg!(target_os = "macos") {
-                    matches!(
-                        e.to_ascii_lowercase().as_str(),
-                        "wav" | "aiff" | "aif" | "caf" | "mp3" | "m4a"
-                    )
-                } else {
-                    e.eq_ignore_ascii_case("wav")
-                }
+            let supported_ext = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                yd_core::settings::supported_notify_sound_extensions()
+                    .iter()
+                    .any(|ext| e.eq_ignore_ascii_case(ext))
             });
-            if !is_audio {
+            if !supported_ext {
                 let expected = if cfg!(target_os = "macos") {
-                    "нужен аудиофайл (.wav, .aiff, .caf, .mp3, .m4a)"
+                    "нужен файл WAV, MP3, OGG, FLAC, M4A, AAC, AIFF или CAF"
                 } else {
-                    "нужен файл .wav"
+                    "нужен файл WAV, MP3, OGG, FLAC, M4A или AAC"
                 };
                 return Err(CoreError::InvalidInput(format!("{what}: {expected}")));
             }
@@ -307,11 +302,11 @@ impl AppService {
         };
         let notify_complete_setting: Option<Option<PathBuf>> =
             match &patch.notify_sound_file_complete {
-                Some(p) => Some(check_wav(p, "звук завершения")?),
+                Some(p) => Some(check_sound(p, "звук завершения")?),
                 None => None,
             };
         let notify_error_setting: Option<Option<PathBuf>> = match &patch.notify_sound_file_error {
-            Some(p) => Some(check_wav(p, "звук ошибки")?),
+            Some(p) => Some(check_sound(p, "звук ошибки")?),
             None => None,
         };
         // Валидируем весь патч до изменений настроек и любых побочных эффектов
@@ -1836,6 +1831,56 @@ mod tests {
             })
             .unwrap();
         assert!(resp.settings.notify_sound_file_complete.is_none());
+    }
+
+    #[test]
+    fn notify_sound_accepts_supported_audio_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_data_dir(dir.path().join("data"));
+        let svc = test_service(paths).unwrap();
+
+        for ext in yd_core::settings::supported_notify_sound_extensions() {
+            let path = dir.path().join(format!("tone.{ext}"));
+            std::fs::write(&path, b"sound").unwrap();
+            let resp = svc
+                .update_settings(&SettingsPatch {
+                    notify_sound_file_error: Some(path.clone()),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(
+                resp.settings.notify_sound_file_error.as_deref(),
+                Some(path.as_path()),
+                "формат {ext} должен приниматься"
+            );
+        }
+
+        let upper = dir.path().join("TONE.MP3");
+        std::fs::write(&upper, b"sound").unwrap();
+        let resp = svc
+            .update_settings(&SettingsPatch {
+                notify_sound_file_error: Some(upper.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            resp.settings.notify_sound_file_error.as_deref(),
+            Some(upper.as_path()),
+            "расширение должно сравниваться без учёта регистра"
+        );
+
+        let unsupported = dir.path().join("tone.opus");
+        std::fs::write(&unsupported, b"sound").unwrap();
+        let err = svc
+            .update_settings(&SettingsPatch {
+                notify_sound_file_error: Some(unsupported),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::InvalidInput(_)),
+            "неподдерживаемый формат должен отклоняться"
+        );
     }
 
     #[test]

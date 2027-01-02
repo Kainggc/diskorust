@@ -2451,11 +2451,7 @@ impl Root {
                                     )
                                     .child(
                                         Button::new("settings-notify-complete-pick")
-                                            .label(if cfg!(target_os = "macos") {
-                                                "Выбрать звук…"
-                                            } else {
-                                                "Выбрать WAV…"
-                                            })
+                                            .label("Выбрать звук…")
                                             .on_click(cx.listener(
                                                 |this, _: &ClickEvent, _w, cx| {
                                                     this.pick_sound_file(false);
@@ -2518,11 +2514,7 @@ impl Root {
                                     )
                                     .child(
                                         Button::new("settings-notify-error-pick")
-                                            .label(if cfg!(target_os = "macos") {
-                                                "Выбрать звук…"
-                                            } else {
-                                                "Выбрать WAV…"
-                                            })
+                                            .label("Выбрать звук…")
                                             .on_click(cx.listener(
                                                 |this, _: &ClickEvent, _w, cx| {
                                                     this.pick_sound_file(true);
@@ -2558,9 +2550,9 @@ impl Root {
                                     .text_color(pal.muted)
                                     .whitespace_normal()
                                     .child(if cfg!(target_os = "macos") {
-                                        "У каждого события свой звук: «Системный» — стандартный сигнал macOS (Glass/Basso), либо свой аудиофайл (например, из /System/Library/Sounds). Один звук на пачку событий; пауза, отмена и удаление без звука."
+                                        "У каждого события свой звук: «Системный» — стандартный сигнал macOS (Glass/Basso), либо свой файл (WAV, MP3, OGG, FLAC, M4A, AAC, AIFF или CAF — например, из /System/Library/Sounds). Один звук на пачку событий; пауза, отмена и удаление без звука."
                                     } else {
-                                        "У каждого события свой звук: «Системный» — стандартный сигнал Windows (разный для успеха и ошибки), либо свой WAV (например, из C:\\Windows\\Media). Один звук на пачку событий; пауза, отмена и удаление без звука."
+                                        "У каждого события свой звук: «Системный» — стандартный сигнал Windows (разный для успеха и ошибки), либо свой файл (WAV, MP3, OGG, FLAC, M4A или AAC — например, из C:\\Windows\\Media). Один звук на пачку событий; пауза, отмена и удаление без звука."
                                     }),
                             )
                     })
@@ -3223,6 +3215,7 @@ impl Root {
                             .label("Как получить ключ?")
                             .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                                 this.google_help_open = true;
+                                this.google_help_scroll = ScrollHandle::default();
                                 cx.notify();
                             })),
                     ),

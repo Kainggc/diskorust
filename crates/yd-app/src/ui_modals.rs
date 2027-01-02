@@ -5,6 +5,7 @@ use crate::Root;
 use crate::prelude::*;
 use crate::theme::*;
 use crate::util::*;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 impl Root {
     /// Модалка подтверждения удаления задачи.
@@ -1029,20 +1030,66 @@ impl Root {
                     .child("Лимиты Google Drive API для одного пользователя с запасом покрывают обычное скачивание; ключ можно не ограничивать по IP/сайтам. Не публикуйте ключ и не пересылайте его посторонним — при утечке удалите ключ в консоли и создайте новый."),
             );
 
+        let scroll_handle = &self.google_help_scroll;
         let body = div()
             .id("google-help-scroll")
+            .relative()
+            .w_full()
+            .max_h(px(540.))
+            .overflow_hidden()
             .flex()
             .flex_col()
-            .gap_2()
-            .overflow_y_scroll()
-            .max_h(px(540.))
-            .text_xs()
-            .text_color(pal.text)
-            .child(sec1)
-            .child(sec2)
-            .child(sec3)
-            .child(sec4)
-            .child(sec5);
+            .child(
+                div()
+                    .id("google-help-scroll-area")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll_handle)
+                    .child(
+                        div()
+                            .id("google-help-content")
+                            .flex_none()
+                            .h_auto()
+                            .min_h_full()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .pr_3()
+                            .text_xs()
+                            .text_color(pal.text)
+                            .child(sec1)
+                            .child(sec2)
+                            .child(sec3)
+                            .child(sec4)
+                            .child(sec5),
+                    ),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(scroll_handle)
+                        .id("google-help-scrollbar")
+                        .mode(ScrollbarMode::Always)
+                        .styles(|styles| {
+                            styles
+                                .track(|s| s.bg(pal.border_soft).width(px(10.)))
+                                .thumb(|s| {
+                                    s.bg(pal.muted).width(px(6.)).inset(px(2.)).radius(px(3.))
+                                })
+                                .thumb_hover(|s| {
+                                    s.bg(pal.accent_text)
+                                        .width(px(8.))
+                                        .inset(px(1.))
+                                        .radius(px(4.))
+                                })
+                                .thumb_active(|s| {
+                                    s.bg(pal.accent).width(px(8.)).inset(px(1.)).radius(px(4.))
+                                })
+                        })
+                        .viewport_from_layout(),
+                ),
+            );
 
         div()
             .id("google-help-backdrop")

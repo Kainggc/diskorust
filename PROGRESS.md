@@ -1,5 +1,67 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 02.01.2027 — Версия 1.2.0: релиз на GitHub
+- `Cargo.toml` `workspace.package.version` 1.1.0 → 1.2.0, `Cargo.lock` обновлён; в `CHANGELOG.md` раздел 1.2.0 (звуки уведомлений WAV/MP3/OGG/FLAC/M4A/AAC и «Выключить звук», обход ссылки в очереди и лимит двух обходов, прокрутка инструкции Google, `control.json`/MCP, исправления гонок). Коммит релиза, аннотированный тег `v1.2.0`, запуск workflow `Release` на GitHub.
+
+## 02.01.2027 — CI: стабилизация тестов очереди и гонка финального статуса
+- `Engine::finish`: финальные файлы и задача сначала пишутся в Store, затем выставляются финальные `rt.status`/`error` — закрыта гонка, когда наблюдатель со старым `Arc<TaskRuntime>` видел `Completed`/`Paused` до записи файлов (падение `scan_failure_saves_checkpoint_and_resume_continues_from_offset` на CI). Спека E-11 обновлена.
+- Тест `task_promoted_during_scan_switches_status_to_scanning` использует заморозку выдачи файла (`hold_file`/`release_file`) вместо гонки на скорости 64 КБ; `queued_scans_are_limited_concurrently` — задержка листинга 300 мс; `pause_all_and_resume_all_requeue_tasks` ждёт освобождения слота очереди после `Paused` (до 5 с), а не проверяет снимок в один шаг.
+
+## 02.01.2027 — Ограничение одновременных обходов публичных ссылок (2)
+- `Engine.scan_slots` (`Semaphore`) + `MAX_CONCURRENT_SCANS = 2`: задачи в очереди обходят ссылки сразу, но одновременно выполняется не больше двух обходов; ожидание разрешения прерывается отменой/паузой, при получении слота активной статус переходит в `Scanning`. Тест `queued_scans_are_limited_concurrently`; мок листинга фиксирует вызов до задержки и считает только страницы каталога (`limit > 1`), тесты удаления/статуса синхронизированы с этим; спеки D-4, E-12, N-20 обновлены.
+
+## 02.01.2027 — MCP не запускает второй GUI, если запущенный процесс занят
+- `yd-mcp`: `process_alive(pid)` (Windows `OpenProcess`, Unix `kill -0`) и `control_owner_pid`: если `control.json` указывает на живой процесс, но `/api/v1/status` не ответил за 2 с, MCP не запускает второй `diskorust.exe`, а ждёт живой API до 20 с и при неудаче пишет предупреждение. Тесты `process_alive_detects_current_and_dead`, `live_pid_without_api_does_not_spawn_second_app`; спека M-1 обновлена, `windows-sys` добавлен в зависимости yd-mcp.
+
+## 02.01.2027 — Подписка на звук: без потерянного состояния «играет»
+- `sound::subscribe` и `set_playing` работают с `PLAYING` и списком подписчиков под одним мьютексом `STATE_SUBSCRIBERS`: переход в «играет» между чтением состояния и добавлением подписчика больше не теряется. Тесты состояния звука сериализованы `STATE_TEST_LOCK`, добавлен `subscribe_during_playing_gets_current_state`.
+
+## 02.01.2027 — Статус Scanning при получении слота во время обхода
+- `TaskReservation::wait_active` будит обход при переводе задачи из `waiting` в `active`; `Engine::scan_phase` через `select!` переводит `Queued` → `Scanning` сразу при получении слота посреди обхода (и проверяет это после обхода как защиту от гонки с последним уведомлением). Тест `task_promoted_during_scan_switches_status_to_scanning`; спека E-3 обновлена.
+
+## 02.01.2027 — Удаление задачи во время обхода очереди: без «призраков» в Store
+- `Engine.scan_commit` (`Mutex<()>`) сериализует запись результатов `scan_download` (`clear_files`/`upsert_files`/`upsert_task`) с `remove` (`delete_task`); под блокировкой повторно проверяются `cancel`/`is_removed`. Удалённая во время обхода задача больше не возвращается в `state.db` и не оставляет файлов. Тест `remove_queued_task_during_scan_leaves_no_ghost`, мок получил задержку листинга и счётчик одновременных листингов; спека E-12 обновлена.
+
+## 02.01.2027 — Инструкция по ключу Google: всегда видимая полоса прокрутки
+- В модальном окне «Как получить API-ключ Google Диска?» область текста теперь с собственным `ScrollHandle` и `Scrollbar` (`ScrollbarMode::Always`, дорожка `pal.border_soft` 10 px, ползунок `pal.muted`), при открытии окна прокрутка сбрасывается вверх. Спека UI-7 обновлена.
+
+## 02.01.2027 — Задача в очереди сразу обходит ссылку: размер и файлы видны до старта
+- `TaskQueue`: билет `TaskReservation` (`reserve` + `wait`, `is_active`, отмена в `Drop`); `acquire` теперь `reserve(...).wait(...)`. Задача регистрируется в очереди сразу, но обход ссылки (`scan_download`) выполняется до ожидания слота; при ошибке/отмене обхода билет снимается и освобождает место, `promote`/`start_now`/`pause`/`cancel`/`remove` работают во время обхода.
+- `run_download` регистрирует билет, выполняет `scan_download` (статус остаётся `Queued`, если слот занят; `Scanning`, если слот свободен), затем `reservation.wait()` → `download_coordinator` (только фаза 2). У задачи в очереди появляются название, `total_files`, `total_bytes` и записи файлов в Store; `active_ms`/`active_bytes` остаются 0, файлы `Pending` не качаются.
+- Тест `download::task_queue_limits_active_tasks` теперь проверяет размер/список файлов у `Queued`-задачи и что слота она не занимает; спеки E-3, E-12, N-20, D-4, UI-3 обновлены. Все 31 тест `download` проходят.
+- `finish`: финальные статус/ошибка выставляются после снятия рантайма с реестра и до записи финального снимка в Store — закрыта гонка, когда после `Completed` `snapshot_task` мог прочитать старую задачу из Store (на этом флакнул `mailru_folder_tree_with_pagination_hash_and_verify_only`). Спека E-11 обновлена.
+
+## 01.01.2027 — Кнопка «Выключить звук» в шапке на время уведомления
+- `yd-app::sound`: состояние воспроизведения (`PLAYING` + подписчики `sound::subscribe()`), команда `SoundCommand::Stop` и `stop_notification()`; фоновый поток помечает начало/конец/остановку, новый запрос по-прежнему прерывает предыдущий. `play_file` ставит `PLAYING=true` только после успешного открытия файла/декодера/устройства и `append`, поэтому при ошибке кнопка не мелькает.
+- GUI: `Root.sound_playing` обновляется отдельной задачей `cx.spawn_in` по каналу (без задержки тикера 250 мс); в шапке справа от «Выгрузить на Диск…» при `sound_playing` появляется кнопка «Выключить звук» (`id="stop-sound"`), клик вызывает `stop_notification()` и сразу скрывает её. Для системного `MessageBeep` кнопка не показывается.
+- Тест `sound::tests::playing_state_is_published_to_subscribers`; спеки S-12, UI-1 обновлены.
+
+## 01.01.2027 — Звуки уведомлений: WAV, MP3, OGG/Vorbis, FLAC, M4A/AAC
+- `yd-app::sound` переведён с `PlaySoundW` на `rodio` 0.23 + `symphonia` 0.5 (фичи `playback`, `wav`, `mp3`, `vorbis`, `flac`, `mp4`): свой файл декодируется и играется в отдельном фоновом потоке `diskorust-sound`, UI-поток только отправляет запрос в канал; новый запрос прерывает долгий звук; при ошибке/отсутствии файла или аудиоустройства — системный `MessageBeep`. Поддержаны WAV, MP3, OGG/Vorbis, FLAC, M4A (AAC) и AAC ADTS, формат определяется по содержимому.
+- Перед добавлением проверено (probe + `cargo tree --target x86_64-pc-windows-msvc`): поддерево `rodio`/`cpal`/`symphonia` — чистые Rust-крейты, без C/`cc`/`cmake`/`-sys` и без build-скриптов; `cargo audit` по новым зависимостям без замечаний; лицензии (MIT/Apache-2.0/MPL-2.0/BSD-3-Clause/Zlib/Unicode-3.0) уже в белом списке `deny.toml`. (`cc`/`cmake` в дереве `yd-app` — это существующий `aws-lc-sys` через `rustls`; замечания `cargo audit` по `zbus`/`zvariant` — Linux-only, не из этой правки и не входят в Windows-таргет `deny.toml`.)
+- Валидация настроек: `NOTIFY_SOUND_EXTENSIONS` в `yd-core` (`wav`, `mp3`, `ogg`, `flac`, `m4a`, `aac`), проверка расширения без учёта регистра; в GUI кнопки «Выбрать звук…» и фильтр диалога на все форматы; пояснение в «Настройках» и справка CLI обновлены; `Win32_Media_Audio` из `windows-sys` убран.
+- Тесты: `sound::tests::rodio_decodes_supported_sound_formats` (6 маленьких фикстур в `crates/yd-app/testdata/sound/`), `service::tests::notify_sound_accepts_supported_audio_formats` (все расширения, верхний регистр, отказ `.opus`). Спеки S-2/S-12, UI-7 обновлены.
+
+## 01.01.2027 — Стабилизирован тест pause_and_resume_continues_from_part
+- В `yd-engine/tests/download.rs` после паузы больше не выключается `slow` у мока (иначе докачка остатка по локальной сети укладывалась в доли миллисекунды и `active_ms` не успевал вырасти), а финальный снимок задачи ждётся с ожиданием статуса `Paused`/`Completed` — закрыта гонка с записью финального снимка в Store после удаления рантайма (CI читал старую запись с прежним `active_ms`). Тест прогнан 25 раз подряд — стабильно.
+
+## 01.01.2027 — MCP: мёртвый control.json не считается запущенным GUI
+- `yd-mcp`: `control_available` стала асинхронной и проверяет ответ `GET /api/v1/status` (таймаут 2 с, `CONTROL_PROBE_TIMEOUT`) через `ControlClient::discover`; `control.json`, оставшийся после аварийного завершения, больше не блокирует `--start-app` — MCP запускает `diskorust.exe` и ждёт живой `control.json`. Тесты обновлены (`control_available_requires_live_server`, `stale_control_json_does_not_skip_spawn`, живые серверы в `wait_for_control_*`/`ensure_app_started_*`); спека M-1.
+
+## 01.01.2027 — control.json удаляется при штатном выходе
+- В `yd-app/src/main.rs` зарегистрирован `cx.on_app_quit`: перед закрытием окна/приложения забирает `ControlServer` из `ctrl`, его `Drop` останавливает сервер и удаляет `control.json` — CLI/MCP не стучатся в мёртвый файл. Спека A-2 обновлена.
+
+## 01.01.2027 — Тесты yd-service изолированы от диспетчера учётных данных
+- Юнит-тесты `service.rs` переведены на хелпер `test_service` (`AppService::with_options(paths, None, false)` вместо `AppService::new` с `persist_token = true`); интеграционные тесты `control_api.rs` — на `with_options(..., None, false)`. Тесты больше не читают и не пишут реальный Windows Credential Manager (токен Яндекса/ключ Google не влияют на результат).
+
+## 01.01.2027 — specs актуализированы под 1.1.0
+- D-18: ошибка для корня в корзине Google (`trashed = true`); D-17: джиттер ±10% (≤5 мин), адаптивная пауза (не чаще удвоенного времени обхода), перенос `next_at` после ошибки/ручного обхода, предупреждение при интервале 1–2 мин.
+- U-5: отдельный read-таймаут 300 с на PUT-чанк, свежая upload-ссылка после обрыва одиночного PUT и при `400`.
+- E-7: `remove_with_files` ждёт остановку до 30 с (таймаут — ошибка без удаления), файлы `Skipped` не трогает; E-12: `start_now` с вытеснением активной, `pause_all`/`resume_all`.
+- M-1: флаг `--start-app` (запуск соседнего `diskorust.exe`, ожидание `control.json` до 20 с).
+- UI-6/UI-7: названия задач в записях журнала; убран устаревший блок «Уведомления» из «Основных»; ссылки «GitHub проекта» и «macOS-форк» в «О программе».
+- specs/README.md: в области download.md добавлен Google Диск; N-6/N-26: API-ключ Google в списке секретов; MCP `--start-app` в M-1.
+
 ## 01.01.2027 — Финальный проход 1.1.0: исправления после ревью
 - «Удалить вместе с файлами»: список файлов читается после остановки рантайма; если рантайм не остановился за 30 с — ошибка без удаления; файлы со статусом Skipped не трогаются (ни итоговый, ни `.part`), пустые папки чистятся только для тронутых файлов; текст подтверждения не обещает удалить пропущенные. Старый `remove` тоже не трогает `.part` у Skipped.
 - Настройки: весь `SettingsPatch` валидируется до изменений и побочных эффектов; ошибка в одном поле не применяет частично остальные (в т.ч. API-ключ Google). Тесты `invalid_settings_patch_changes_nothing` и доп. проверка в `google_api_key_is_set_cleared_and_never_returned`.

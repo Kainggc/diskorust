@@ -128,7 +128,7 @@ impl Root {
                     ),
             );
         }
-        header
+        header = header
             .child(Button::new("add").primary().label("Скачать").on_click(
                 cx.listener(|this, _ev: &ClickEvent, window, cx| this.on_add(window, cx)),
             ))
@@ -138,7 +138,20 @@ impl Root {
                     .on_click(cx.listener(|this, _ev: &ClickEvent, _window, cx| {
                         this.open_upload(None, cx);
                     })),
-            )
+            );
+        if self.sound_playing {
+            header = header.child(
+                Button::new("stop-sound")
+                    .label("Выключить звук")
+                    .tooltip("Остановить звук уведомления")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                        crate::sound::stop_notification();
+                        this.sound_playing = false;
+                        cx.notify();
+                    })),
+            );
+        }
+        header
             .child(div().flex_1())
             .child(Button::new("settings").ghost().label("Настройки").on_click(
                 cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(window, cx)),
