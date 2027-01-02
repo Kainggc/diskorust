@@ -3069,20 +3069,22 @@ impl Engine {
             }
         }
 
-        // Финальный статус/ошибка выставляются после снятия рантайма с
-        // реестра, но до записи в Store: наружу статус задачи виден лишь
-        // после того, как финальные счётчики и файлы уже сохранены, иначе
-        // можно прочитать Completed со старой задачей из Store.
-        rt.status
-            .store(task_status_to_u8(status), Ordering::Relaxed);
-        *rt.error.lock().unwrap_or_else(|e| e.into_inner()) = error;
-
+        // Финальный статус/ошибка в памяти выставляются только после записи
+        // файлов и задачи в Store: наблюдатель, успевший взять Arc<TaskRuntime>
+        // до снятия с реестра, не должен увидеть Completed раньше, чем Store
+        // получит финальные файлы и счётчики.
         if let Err(e) = self.flush_dirty(rt) {
             tracing::warn!("не удалось сохранить файлы задачи: {e}");
         }
-        if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
+        let mut snap = rt.snapshot();
+        snap.status = status;
+        snap.error = error.clone();
+        if let Err(e) = self.store.upsert_task(&snap) {
             tracing::warn!("не удалось сохранить задачу: {e}");
         }
+        rt.status
+            .store(task_status_to_u8(status), Ordering::Relaxed);
+        *rt.error.lock().unwrap_or_else(|e| e.into_inner()) = error;
         self.emit(EngineEvent::TaskChanged {
             task_id: rt.task_id().to_string(),
         });

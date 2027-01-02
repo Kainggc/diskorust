@@ -10,10 +10,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use md5::{Digest, Md5};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use yd_api::DiskClient;
 use yd_core::{FileStatus, Store, TaskOptions, TaskStatus};
 use yd_engine::{Command, Engine, EngineConfig};
@@ -30,6 +31,8 @@ struct Control {
     corrupt: HashSet<String>,
     /// Отдавать файл медленно, чанками по 16 КБ с задержкой.
     slow: HashSet<String>,
+    /// Заморозить ответ с файлом до release_file (детерминированные тесты гонок).
+    hold_files: HashMap<String, FileGate>,
     /// Задержка перед ответом (для теста параллельности).
     delay_ms: u64,
     /// Задержка ответа листинга/метаданных (для проверки обхода очереди).
@@ -44,6 +47,12 @@ struct Control {
     bad_content_range_once: HashMap<String, String>,
     /// Журнал запросов листинга: (папка, limit из запроса, offset).
     list_calls: Vec<(String, usize, usize)>,
+}
+
+#[derive(Clone)]
+struct FileGate {
+    notify: Arc<Notify>,
+    released: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -130,6 +139,24 @@ impl MockServer {
     }
     fn set_list_delay_ms(&self, ms: u64) {
         self.inner.ctl.lock().unwrap().list_delay_ms = ms;
+    }
+    /// Заморозить выдачу файла до `release_file` — чтобы тест точно знал,
+    /// что загрузка ещё идёт, независимо от скорости машины.
+    fn hold_file(&self, path: &str) {
+        self.inner.ctl.lock().unwrap().hold_files.insert(
+            path.into(),
+            FileGate {
+                notify: Arc::new(Notify::new()),
+                released: Arc::new(AtomicBool::new(false)),
+            },
+        );
+    }
+    fn release_file(&self, path: &str) {
+        let gate = self.inner.ctl.lock().unwrap().hold_files.get(path).cloned();
+        if let Some(gate) = gate {
+            gate.released.store(true, Ordering::Release);
+            gate.notify.notify_one();
+        }
     }
     fn set_expired_hrefs(&self, n: u32) {
         self.inner.ctl.lock().unwrap().expired_hrefs = n;
@@ -579,6 +606,16 @@ async fn file_handler(
     };
     if delay_ms > 0 {
         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+    }
+    let gate = inner.ctl.lock().unwrap().hold_files.get(&p).cloned();
+    if let Some(gate) = gate {
+        loop {
+            let notified = gate.notify.notified();
+            if gate.released.load(Ordering::Acquire) {
+                break;
+            }
+            notified.await;
+        }
     }
     serve_file(&inner, &p, range_header.as_deref())
 }
@@ -1936,7 +1973,7 @@ async fn queued_scans_are_limited_concurrently() {
         .file("/a.bin", gen_data(64_000, 63))
         .start()
         .await;
-    mock.set_list_delay_ms(150);
+    mock.set_list_delay_ms(300);
     let tmp = tempfile::tempdir().unwrap();
     let (engine, _store) = make_engine(&mock, tmp.path(), 2);
     engine.set_max_active_tasks(1);
@@ -1982,7 +2019,7 @@ async fn task_promoted_during_scan_switches_status_to_scanning() {
         .start()
         .await;
     mock.set_list_delay_ms(800);
-    mock.set_slow("/a.bin", true);
+    mock.hold_file("/a.bin");
     let tmp = tempfile::tempdir().unwrap();
     let (engine, _store) = make_engine(&mock, tmp.path(), 2);
     engine.set_max_active_tasks(1);
@@ -2019,8 +2056,9 @@ async fn task_promoted_during_scan_switches_status_to_scanning() {
     }
     assert_eq!(engine.status_of(&id2), Some(TaskStatus::Queued));
 
-    // Первая задача быстро докачивает файл и освобождает слот, пока вторая
-    // ещё спит в задержанном листинге.
+    // Отпускаем первую задачу: она быстро докачивает файл и освобождает слот,
+    // пока вторая ещё спит в задержанном листинге.
+    mock.release_file("/a.bin");
     assert_eq!(
         wait_terminal(&engine, &id1, Duration::from_secs(5)).await,
         TaskStatus::Completed
@@ -2485,8 +2523,19 @@ async fn pause_all_and_resume_all_requeue_tasks() {
     for id in &ids {
         wait_status(&engine, id, TaskStatus::Paused, Duration::from_secs(10)).await;
     }
-    let snap = engine.queue_snapshot();
-    assert!(snap.active.is_empty() && snap.waiting.is_empty());
+    // Слот очереди освобождается сразу после записи статуса Paused, поэтому
+    // снимок очереди может отстать на миг — ждём, а не проверяем в один шаг.
+    let t0 = std::time::Instant::now();
+    loop {
+        let snap = engine.queue_snapshot();
+        if snap.active.is_empty() && snap.waiting.is_empty() {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(5) {
+            panic!("очередь не очистилась после pause_all: {snap:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     assert_eq!(engine.resume_all().await.unwrap(), 3);
     for id in &ids {
