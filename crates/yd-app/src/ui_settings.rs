@@ -3172,6 +3172,7 @@ impl Root {
                             .label("Как получить ключ?")
                             .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                                 this.google_help_open = true;
+                                this.google_help_scroll = ScrollHandle::default();
                                 cx.notify();
                             })),
                     ),

@@ -205,6 +205,8 @@ struct Root {
     offline_help_open: bool,
     /// Открыто окно «Как получить API-ключ Google Диска?».
     google_help_open: bool,
+    /// Прокрутка инструкции по ключу Google (сброс при открытии).
+    google_help_scroll: ScrollHandle,
     /// Свёрнутые папки в списке файлов: ключ `"<task_id>|<путь>"`.
     collapsed_dirs: HashSet<String>,
     /// Раскрытые секции окна «Как подключить аккаунт?»: 1 — приложение,
@@ -506,6 +508,7 @@ impl Root {
             token_help_open: false,
             offline_help_open: false,
             google_help_open: false,
+            google_help_scroll: ScrollHandle::default(),
             collapsed_dirs: HashSet::new(),
             help_sec: [true, true, false, false],
             upload_open: false,
