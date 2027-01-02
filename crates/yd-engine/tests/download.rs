@@ -1927,6 +1927,70 @@ async fn global_transfer_limit_shared_across_tasks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn task_promoted_during_scan_switches_status_to_scanning() {
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", gen_data(64_000, 62))
+        .start()
+        .await;
+    mock.set_list_delay_ms(800);
+    mock.set_slow("/a.bin", true);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+    engine.set_max_active_tasks(1);
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let id1 = engine
+        .download_now(&mock.link("K"), tmp.path().join("out1"), opts.clone())
+        .await
+        .unwrap();
+    wait_status(&engine, &id1, TaskStatus::Running, Duration::from_secs(5)).await;
+
+    let id2 = engine
+        .download_now(&mock.link("K"), tmp.path().join("out2"), opts)
+        .await
+        .unwrap();
+    // Вторая задача в очереди и уже обходит ссылку (листинг задержан).
+    let t0 = std::time::Instant::now();
+    loop {
+        if mock.list_calls().len() >= 2 {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(5) {
+            panic!("обход второй задачи не начался: {:?}", mock.list_calls());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(engine.status_of(&id2), Some(TaskStatus::Queued));
+
+    // Первая задача быстро докачивает файл и освобождает слот, пока вторая
+    // ещё спит в задержанном листинге.
+    assert_eq!(
+        wait_terminal(&engine, &id1, Duration::from_secs(5)).await,
+        TaskStatus::Completed
+    );
+    let t0 = std::time::Instant::now();
+    let mut saw_scanning = false;
+    while t0.elapsed() < Duration::from_millis(400) {
+        if engine.status_of(&id2) == Some(TaskStatus::Scanning) {
+            saw_scanning = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        saw_scanning,
+        "задача, получившая слот во время обхода, должна перейти в Scanning: {:?}",
+        engine.status_of(&id2)
+    );
+    assert_eq!(
+        wait_terminal(&engine, &id2, Duration::from_secs(5)).await,
+        TaskStatus::Completed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remove_queued_task_during_scan_leaves_no_ghost() {
     let mock = MockBuilder::new("share")
         .file("/a.bin", gen_data(64_000, 61))

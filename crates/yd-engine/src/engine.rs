@@ -2267,8 +2267,19 @@ impl Engine {
             if reservation.is_active() {
                 let _ = self.set_status(&rt, TaskStatus::Scanning);
             }
-            match self.scan_download(&rt).await {
-                ScanPhaseOutcome::Ready => {}
+            let outcome = self.scan_phase(&rt, &reservation).await;
+            match outcome {
+                ScanPhaseOutcome::Ready => {
+                    // Слот могли выдать уже после завершения обхода (гонка
+                    // с последним уведомлением очереди) — статус всё равно
+                    // должен стать Scanning до перехода в Running.
+                    if reservation.is_active()
+                        && rt.status() == TaskStatus::Queued
+                        && !rt.cancel.is_cancelled()
+                    {
+                        let _ = self.set_status(&rt, TaskStatus::Scanning);
+                    }
+                }
                 ScanPhaseOutcome::Stopped => {
                     drop(reservation);
                     self.finish(&rt, stop_outcome(&rt)).await;
@@ -2345,6 +2356,35 @@ impl Engine {
         }
         if updated {
             self.emit(EngineEvent::TaskChanged { task_id });
+        }
+    }
+
+    /// Обход ссылки с отслеживанием очереди: если слот активной задачи
+    /// выдали посреди обхода, статус сразу переключается в `Scanning` (а не
+    /// остаётся `Queued` до конца обхода).
+    async fn scan_phase(
+        self: &Arc<Self>,
+        rt: &Arc<TaskRuntime>,
+        reservation: &TaskReservation,
+    ) -> ScanPhaseOutcome {
+        let set_scanning = || {
+            if rt.status() == TaskStatus::Queued && !rt.cancel.is_cancelled() {
+                let _ = self.set_status(rt, TaskStatus::Scanning);
+            }
+        };
+        if reservation.is_active() {
+            set_scanning();
+            return self.scan_download(rt).await;
+        }
+        let mut scan = std::pin::pin!(self.scan_download(rt));
+        tokio::select! {
+            outcome = &mut scan => outcome,
+            active = reservation.wait_active(&rt.cancel) => {
+                if active {
+                    set_scanning();
+                }
+                scan.await
+            }
         }
     }
 

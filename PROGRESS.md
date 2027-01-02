@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 02.01.2027 — Статус Scanning при получении слота во время обхода
+- `TaskReservation::wait_active` будит обход при переводе задачи из `waiting` в `active`; `Engine::scan_phase` через `select!` переводит `Queued` → `Scanning` сразу при получении слота посреди обхода (и проверяет это после обхода как защиту от гонки с последним уведомлением). Тест `task_promoted_during_scan_switches_status_to_scanning`; спека E-3 обновлена.
+
 ## 02.01.2027 — Удаление задачи во время обхода очереди: без «призраков» в Store
 - `Engine.scan_commit` (`Mutex<()>`) сериализует запись результатов `scan_download` (`clear_files`/`upsert_files`/`upsert_task`) с `remove` (`delete_task`); под блокировкой повторно проверяются `cancel`/`is_removed`. Удалённая во время обхода задача больше не возвращается в `state.db` и не оставляет файлов. Тест `remove_queued_task_during_scan_leaves_no_ghost`, мок получил задержку листинга и счётчик одновременных листингов; спека E-12 обновлена.
 

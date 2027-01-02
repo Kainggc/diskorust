@@ -259,6 +259,31 @@ impl TaskReservation {
         st.active.iter().any(|e| e.token == self.token)
     }
 
+    /// Дождаться, пока задача получит слот активной (или отменится).
+    /// `true` — задача стала активной; `false` — отмена до получения слота.
+    /// Используется, чтобы перевести статус в `Scanning`, если слот дали
+    /// посреди обхода ссылки.
+    pub(crate) async fn wait_active(&self, cancel: &CancellationToken) -> bool {
+        loop {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            let notified = self.queue.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let st = self.queue.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.active.iter().any(|e| e.token == self.token) {
+                    return true;
+                }
+            }
+            tokio::select! {
+                _ = cancel.cancelled() => return false,
+                _ = &mut notified => {}
+            }
+        }
+    }
+
     /// Дождаться слота активной задачи. `None` — задача отменена/поставлена
     /// на паузу/удалена до получения слота.
     pub(crate) async fn wait(mut self, cancel: &CancellationToken) -> Option<TaskSlot> {
