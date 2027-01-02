@@ -631,6 +631,10 @@ pub struct Engine {
     /// Задачи, для которых сейчас идёт проверка новых файлов (защита от
     /// одновременных перепроверок одной задачи).
     rescanning: Mutex<HashSet<String>>,
+    /// Сериализует запись результатов обхода в Store с удалением задачи:
+    /// remove не должен вставить запись после того, как обход уже дописал
+    /// список файлов (удалённая задача не воскресает в базе).
+    scan_commit: Mutex<()>,
     events: broadcast::Sender<EngineEvent>,
 }
 
@@ -677,6 +681,7 @@ impl Engine {
             google,
             tasks: RwLock::new(HashMap::new()),
             rescanning: Mutex::new(HashSet::new()),
+            scan_commit: Mutex::new(()),
             events,
         }
     }
@@ -2122,7 +2127,10 @@ impl Engine {
                 }
             }
         }
-        self.store.delete_task(task_id)?;
+        {
+            let _commit = self.scan_commit.lock().unwrap_or_else(|e| e.into_inner());
+            self.store.delete_task(task_id)?;
+        }
         self.emit(EngineEvent::TaskChanged {
             task_id: task_id.to_string(),
         });
@@ -2438,7 +2446,7 @@ impl Engine {
                 }
             }
 
-            if rt.cancel.is_cancelled() {
+            if rt.cancel.is_cancelled() || rt.is_removed() {
                 return ScanPhaseOutcome::Stopped;
             }
 
@@ -2462,31 +2470,40 @@ impl Engine {
                     error: None,
                 })
                 .collect();
-            if let Err(e) = self.store.clear_files(&task_id) {
-                return ScanPhaseOutcome::Failed(format!("запись списка файлов: {e}"));
-            }
-            for batch in entries.chunks(2000) {
-                if let Err(e) = self.store.upsert_files(batch) {
+            {
+                // Запись результата обхода и удаление задачи не должны
+                // перемешиваться: иначе remove удалит запись, а обход сразу
+                // же допишет её обратно.
+                let _commit = self.scan_commit.lock().unwrap_or_else(|e| e.into_inner());
+                if rt.cancel.is_cancelled() || rt.is_removed() {
+                    return ScanPhaseOutcome::Stopped;
+                }
+                if let Err(e) = self.store.clear_files(&task_id) {
                     return ScanPhaseOutcome::Failed(format!("запись списка файлов: {e}"));
                 }
-            }
-            let slots: Vec<FileSlot> = entries
-                .iter()
-                .map(|e| FileSlot::from_entry(e, Some(FileStatus::Pending)))
-                .collect();
-            rt.total_files.store(slots.len() as u64, Ordering::Relaxed);
-            rt.total_bytes
-                .store(slots.iter().map(|f| f.size).sum(), Ordering::Relaxed);
-            rt.done_files.store(0, Ordering::Relaxed);
-            rt.done_bytes.store(0, Ordering::Relaxed);
-            rt.skipped_files.store(0, Ordering::Relaxed);
-            rt.skipped_bytes.store(0, Ordering::Relaxed);
-            let _ = rt.slots.set(Arc::new(slots));
-            if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
-                tracing::warn!("не удалось сохранить задачу после сканирования: {e}");
-            }
-            if let Err(e) = self.store.delete_scan_checkpoint(&task_id) {
-                tracing::warn!("не удалось удалить чекпоинт обхода: {e}");
+                for batch in entries.chunks(2000) {
+                    if let Err(e) = self.store.upsert_files(batch) {
+                        return ScanPhaseOutcome::Failed(format!("запись списка файлов: {e}"));
+                    }
+                }
+                let slots: Vec<FileSlot> = entries
+                    .iter()
+                    .map(|e| FileSlot::from_entry(e, Some(FileStatus::Pending)))
+                    .collect();
+                rt.total_files.store(slots.len() as u64, Ordering::Relaxed);
+                rt.total_bytes
+                    .store(slots.iter().map(|f| f.size).sum(), Ordering::Relaxed);
+                rt.done_files.store(0, Ordering::Relaxed);
+                rt.done_bytes.store(0, Ordering::Relaxed);
+                rt.skipped_files.store(0, Ordering::Relaxed);
+                rt.skipped_bytes.store(0, Ordering::Relaxed);
+                let _ = rt.slots.set(Arc::new(slots));
+                if let Err(e) = self.store.upsert_task(&rt.snapshot()) {
+                    tracing::warn!("не удалось сохранить задачу после сканирования: {e}");
+                }
+                if let Err(e) = self.store.delete_scan_checkpoint(&task_id) {
+                    tracing::warn!("не удалось удалить чекпоинт обхода: {e}");
+                }
             }
             self.emit(EngineEvent::TaskChanged {
                 task_id: task_id.clone(),

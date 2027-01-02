@@ -32,6 +32,8 @@ struct Control {
     slow: HashSet<String>,
     /// Задержка перед ответом (для теста параллельности).
     delay_ms: u64,
+    /// Задержка ответа листинга/метаданных (для проверки обхода очереди).
+    list_delay_ms: u64,
     /// Первые N выдач href будут «протухшими» (?expired=1 → 403).
     expired_hrefs: u32,
     /// Лог запросов к файлам: (путь, Range-заголовок).
@@ -69,6 +71,8 @@ struct MockInner {
     served: AtomicU64,
     inflight: AtomicUsize,
     max_inflight: AtomicUsize,
+    list_inflight: AtomicUsize,
+    max_list_inflight: AtomicUsize,
     href_calls: AtomicU32,
     base: StdMutex<String>,
 }
@@ -124,6 +128,9 @@ impl MockServer {
     fn set_delay_ms(&self, ms: u64) {
         self.inner.ctl.lock().unwrap().delay_ms = ms;
     }
+    fn set_list_delay_ms(&self, ms: u64) {
+        self.inner.ctl.lock().unwrap().list_delay_ms = ms;
+    }
     fn set_expired_hrefs(&self, n: u32) {
         self.inner.ctl.lock().unwrap().expired_hrefs = n;
     }
@@ -138,6 +145,9 @@ impl MockServer {
     }
     fn max_inflight(&self) -> usize {
         self.inner.max_inflight.load(Ordering::Relaxed)
+    }
+    fn max_list_inflight(&self) -> usize {
+        self.inner.max_list_inflight.load(Ordering::Relaxed)
     }
     fn href_calls(&self) -> u32 {
         self.inner.href_calls.load(Ordering::Relaxed)
@@ -330,6 +340,8 @@ impl MockBuilder {
             served: AtomicU64::new(0),
             inflight: AtomicUsize::new(0),
             max_inflight: AtomicUsize::new(0),
+            list_inflight: AtomicUsize::new(0),
+            max_list_inflight: AtomicUsize::new(0),
             href_calls: AtomicU32::new(0),
             base: StdMutex::new(String::new()),
         });
@@ -369,11 +381,32 @@ fn item_json(n: &Node) -> serde_json::Value {
     }
 }
 
+struct ListInflightGuard(Arc<MockInner>);
+
+impl ListInflightGuard {
+    fn new(inner: Arc<MockInner>) -> Self {
+        let cur = inner.list_inflight.fetch_add(1, Ordering::SeqCst) + 1;
+        inner.max_list_inflight.fetch_max(cur, Ordering::SeqCst);
+        Self(inner)
+    }
+}
+
+impl Drop for ListInflightGuard {
+    fn drop(&mut self) {
+        self.0.list_inflight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 async fn resources_handler(
     State(st): State<MockState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
+    let _list_guard = ListInflightGuard::new(st.inner.clone());
     let inner = &st.inner;
+    let list_delay_ms = inner.ctl.lock().unwrap().list_delay_ms;
+    if list_delay_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(list_delay_ms)).await;
+    }
     // Одиночный публичный файл
     if let Some(node) = &inner.root_is_file {
         return axum::Json(item_json(node)).into_response();
@@ -1891,6 +1924,67 @@ async fn global_transfer_limit_shared_across_tasks() {
             assert!(d.join(format!("share/g{i}.bin")).is_file());
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remove_queued_task_during_scan_leaves_no_ghost() {
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", gen_data(64_000, 61))
+        .start()
+        .await;
+    mock.set_list_delay_ms(250);
+    mock.set_slow("/a.bin", true);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, store) = make_engine(&mock, tmp.path(), 2);
+    engine.set_max_active_tasks(1);
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let id1 = engine
+        .download_now(&mock.link("K"), tmp.path().join("out1"), opts.clone())
+        .await
+        .unwrap();
+    let id2 = engine
+        .download_now(&mock.link("K"), tmp.path().join("out2"), opts)
+        .await
+        .unwrap();
+
+    // Ждём, пока оба обхода реально начнут листинг: вторая задача стоит в
+    // очереди, но её обход уже идёт.
+    let t0 = std::time::Instant::now();
+    loop {
+        if mock.list_calls().len() >= 2 {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(5) {
+            panic!("обходы не начались: {:?}", mock.list_calls());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(engine.status_of(&id2), Some(TaskStatus::Queued));
+    assert!(mock.max_list_inflight() >= 1);
+
+    engine
+        .handle(Command::Remove(id2.clone()))
+        .await
+        .expect("удаление задачи в очереди");
+    assert!(store.get_task(&id2).unwrap().is_none());
+
+    // Даём задержанному листингу завершиться: обход не должен вернуть
+    // удалённую задачу и её файлы в Store.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        store.get_task(&id2).unwrap().is_none(),
+        "удалённая задача воскресла в Store после обхода"
+    );
+    assert!(
+        store.list_files(&id2).unwrap().is_empty(),
+        "у удалённой задачи остались файлы в Store"
+    );
+    assert!(engine.snapshot_task(&id2).unwrap().is_none());
+    assert_eq!(engine.queue_position(&id2), None);
+    engine.handle(Command::Remove(id1)).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
