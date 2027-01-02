@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 02.01.2027 — MCP не запускает второй GUI, если запущенный процесс занят
+- `yd-mcp`: `process_alive(pid)` (Windows `OpenProcess`, Unix `kill -0`) и `control_owner_pid`: если `control.json` указывает на живой процесс, но `/api/v1/status` не ответил за 2 с, MCP не запускает второй `diskorust.exe`, а ждёт живой API до 20 с и при неудаче пишет предупреждение. Тесты `process_alive_detects_current_and_dead`, `live_pid_without_api_does_not_spawn_second_app`; спека M-1 обновлена, `windows-sys` добавлен в зависимости yd-mcp.
+
 ## 02.01.2027 — Подписка на звук: без потерянного состояния «играет»
 - `sound::subscribe` и `set_playing` работают с `PLAYING` и списком подписчиков под одним мьютексом `STATE_SUBSCRIBERS`: переход в «играет» между чтением состояния и добавлением подписчика больше не теряется. Тесты состояния звука сериализованы `STATE_TEST_LOCK`, добавлен `subscribe_during_playing_gets_current_state`.
 

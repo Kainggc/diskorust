@@ -140,6 +140,51 @@ async fn wait_for_control(control_json: &Path, timeout: Duration, poll: Duration
     }
 }
 
+/// Жив ли процесс с указанным PID (для защиты от запуска второго GUI, когда
+/// уже запущенный процесс просто занят и не успел ответить на пробу).
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    if pid == 0 {
+        return false;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    unsafe { CloseHandle(handle) };
+    true
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    Command::new("kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn process_alive(_pid: u32) -> bool {
+    false
+}
+
+/// PID живого процесса, на который указывает `control.json` (если файл есть
+/// и процесс ещё существует). Такой GUI нельзя считать мёртвым только из-за
+/// того, что `/api/v1/status` не ответил за короткий таймаут.
+fn control_owner_pid(control_json: &Path) -> Option<u32> {
+    let info = yd_service::control::read_control_info(control_json)?;
+    (info.pid != 0 && process_alive(info.pid)).then_some(info.pid)
+}
+
 /// Убедиться, что GUI запущен; если нет — запустить `app_exe` и подождать
 /// `control.json`. Возвращает `Ok(())`, если API доступен (уже был запущен
 /// или успешно запустился).
@@ -151,6 +196,18 @@ async fn ensure_app_started_with(
 ) -> Result<(), String> {
     if control_available(control_json).await {
         return Ok(());
+    }
+    // control.json может указывать на живой GUI, который сейчас занят или
+    // только поднимается: не запускаем второй exe (он упрётся в мьютекс и
+    // покажет лишнее окно «уже запущен»), а ждём ответа уже запущенного API.
+    if let Some(pid) = control_owner_pid(control_json) {
+        if wait_for_control(control_json, timeout, poll).await {
+            return Ok(());
+        }
+        return Err(format!(
+            "автозапуск Diskorust: процесс {pid} уже запущен, но контрольный API не ответил за {} с",
+            timeout.as_secs()
+        ));
     }
     if !app_exe.is_file() {
         return Err(format!(
@@ -1044,17 +1101,21 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    fn write_dead_control(dir: &Path) -> PathBuf {
+    fn write_control_with_pid(dir: &Path, pid: u32) -> PathBuf {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let path = dir.join("control.json");
         std::fs::write(
             &path,
-            format!(r#"{{"api_version":1,"port":{port},"token":"abcd","pid":42}}"#),
+            format!(r#"{{"api_version":1,"port":{port},"token":"abcd","pid":{pid}}}"#),
         )
         .unwrap();
         path
+    }
+
+    fn write_dead_control(dir: &Path) -> PathBuf {
+        write_control_with_pid(dir, u32::MAX)
     }
 
     async fn start_live_control(
@@ -1165,6 +1226,35 @@ mod tests {
         assert!(
             err.contains("не найден"),
             "мёртвый control.json должен привести к попытке запуска exe: {err}"
+        );
+    }
+
+    #[test]
+    fn process_alive_detects_current_and_dead() {
+        assert!(process_alive(std::process::id()));
+        assert!(!process_alive(u32::MAX));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn live_pid_without_api_does_not_spawn_second_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = write_control_with_pid(dir.path(), std::process::id());
+        let missing_app = dir.path().join("diskorust.exe");
+        let err = ensure_app_started_with(
+            &control,
+            &missing_app,
+            Duration::from_millis(100),
+            Duration::from_millis(10),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("уже запущен"),
+            "живой PID не должен приводить к запуску второго exe: {err}"
+        );
+        assert!(
+            !err.contains("не найден"),
+            "exe не должен проверяться: {err}"
         );
     }
 
