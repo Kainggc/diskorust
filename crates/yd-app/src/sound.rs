@@ -59,23 +59,25 @@ fn beep(_error: bool) {}
 /// Подписаться на изменение состояния «звук уведомления сейчас играет».
 pub(crate) fn subscribe() -> tokio::sync::mpsc::UnboundedReceiver<bool> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let current = PLAYING.load(Ordering::SeqCst);
-    STATE_SUBSCRIBERS
+    // Подписка и смена состояния — под одним мьютексом: иначе переход в
+    // «играет» между чтением PLAYING и добавлением подписчика терялся бы.
+    let mut subscribers = STATE_SUBSCRIBERS
         .get_or_init(|| Mutex::new(Vec::new()))
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(tx.clone());
-    if current {
+        .unwrap_or_else(|e| e.into_inner());
+    subscribers.push(tx.clone());
+    if PLAYING.load(Ordering::SeqCst) {
         let _ = tx.send(true);
     }
     rx
 }
 
 fn set_playing(playing: bool) {
-    if PLAYING.swap(playing, Ordering::SeqCst) != playing
-        && let Some(subscribers) = STATE_SUBSCRIBERS.get()
-    {
-        let mut subscribers = subscribers.lock().unwrap_or_else(|e| e.into_inner());
+    let mut subscribers = STATE_SUBSCRIBERS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if PLAYING.swap(playing, Ordering::SeqCst) != playing {
         subscribers.retain(|tx| tx.send(playing).is_ok());
     }
 }
@@ -234,8 +236,12 @@ mod tests {
         }
     }
 
+    /// Тесты состояния звука меняют глобальный `PLAYING` — выполняем по одному.
+    static STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn playing_state_is_published_to_subscribers() {
+        let _guard = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut rx = subscribe();
         set_playing(true);
         assert!(is_playing());
@@ -244,5 +250,22 @@ mod tests {
         assert!(!is_playing());
         assert_eq!(rx.try_recv().ok(), Some(false));
         assert_eq!(rx.try_recv().ok(), None);
+    }
+
+    #[test]
+    fn subscribe_during_playing_gets_current_state() {
+        let _guard = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_playing(true);
+        let mut first = subscribe();
+        assert_eq!(
+            first.try_recv().ok(),
+            Some(true),
+            "подписчик во время звука сразу должен узнать, что звук играет"
+        );
+        let mut second = subscribe();
+        assert_eq!(second.try_recv().ok(), Some(true));
+        set_playing(false);
+        assert_eq!(first.try_recv().ok(), Some(false));
+        assert_eq!(second.try_recv().ok(), Some(false));
     }
 }

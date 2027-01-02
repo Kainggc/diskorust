@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 02.01.2027 — Подписка на звук: без потерянного состояния «играет»
+- `sound::subscribe` и `set_playing` работают с `PLAYING` и списком подписчиков под одним мьютексом `STATE_SUBSCRIBERS`: переход в «играет» между чтением состояния и добавлением подписчика больше не теряется. Тесты состояния звука сериализованы `STATE_TEST_LOCK`, добавлен `subscribe_during_playing_gets_current_state`.
+
 ## 02.01.2027 — Статус Scanning при получении слота во время обхода
 - `TaskReservation::wait_active` будит обход при переводе задачи из `waiting` в `active`; `Engine::scan_phase` через `select!` переводит `Queued` → `Scanning` сразу при получении слота посреди обхода (и проверяет это после обхода как защиту от гонки с последним уведомлением). Тест `task_promoted_during_scan_switches_status_to_scanning`; спека E-3 обновлена.
 
