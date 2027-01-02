@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::broadcast;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use yd_api::{DiskClient, GoogleDriveClient, MailRuClient, PublicSource, detect_public_link};
@@ -43,6 +44,10 @@ const TASK_PERSIST_INTERVAL: Duration = Duration::from_secs(1);
 pub const MAX_ACTIVE_TASKS: usize = 2;
 /// Верхняя граница настройки одновременно активных задач.
 pub const MAX_ACTIVE_TASKS_MAX: usize = 8;
+/// Сколько обходов публичных ссылок (листинг/метаданные) идёт одновременно:
+/// задачи в очереди обходят ссылки сразу, но не более двух сразу — чтобы
+/// пачка поставленных ссылок не устроила шквал запросов и 429.
+pub const MAX_CONCURRENT_SCANS: usize = 2;
 
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -635,6 +640,8 @@ pub struct Engine {
     /// remove не должен вставить запись после того, как обход уже дописал
     /// список файлов (удалённая задача не воскресает в базе).
     scan_commit: Mutex<()>,
+    /// Ограничитель одновременных обходов публичных ссылок (листинг/метаданные).
+    scan_slots: Arc<Semaphore>,
     events: broadcast::Sender<EngineEvent>,
 }
 
@@ -682,6 +689,7 @@ impl Engine {
             tasks: RwLock::new(HashMap::new()),
             rescanning: Mutex::new(HashSet::new()),
             scan_commit: Mutex::new(()),
+            scan_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_SCANS)),
             events,
         }
     }
@@ -2371,6 +2379,34 @@ impl Engine {
             if rt.status() == TaskStatus::Queued && !rt.cancel.is_cancelled() {
                 let _ = self.set_status(rt, TaskStatus::Scanning);
             }
+        };
+        if reservation.is_active() {
+            set_scanning();
+        }
+        // Слот обхода: не больше MAX_CONCURRENT_SCANS одновременных обходов.
+        // Ожидание прерывается отменой; если задаче дали слот активной, пока
+        // она ждёт разрешение на обход, статус сразу становится Scanning.
+        let permit: Option<OwnedSemaphorePermit> = {
+            let acquire = self.scan_slots.clone().acquire_owned();
+            tokio::pin!(acquire);
+            let mut watch_active = !reservation.is_active();
+            loop {
+                tokio::select! {
+                    permit = &mut acquire => break permit.ok(),
+                    _ = rt.cancel.cancelled() => break None,
+                    active = reservation.wait_active(&rt.cancel), if watch_active => {
+                        watch_active = false;
+                        if active {
+                            set_scanning();
+                        } else {
+                            break None;
+                        }
+                    }
+                }
+            }
+        };
+        let Some(_permit) = permit else {
+            return ScanPhaseOutcome::Stopped;
         };
         if reservation.is_active() {
             set_scanning();

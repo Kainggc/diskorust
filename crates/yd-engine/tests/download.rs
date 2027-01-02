@@ -401,12 +401,7 @@ async fn resources_handler(
     State(st): State<MockState>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
-    let _list_guard = ListInflightGuard::new(st.inner.clone());
     let inner = &st.inner;
-    let list_delay_ms = inner.ctl.lock().unwrap().list_delay_ms;
-    if list_delay_ms > 0 {
-        tokio::time::sleep(Duration::from_millis(list_delay_ms)).await;
-    }
     // Одиночный публичный файл
     if let Some(node) = &inner.root_is_file {
         return axum::Json(item_json(node)).into_response();
@@ -460,6 +455,15 @@ async fn resources_handler(
             }
             return resp.body(Body::from("try later")).unwrap();
         }
+    }
+    // Задержка и счётчик одновременных листингов — только для страниц
+    // каталога (limit > 1): одиночные запросы метаданных (limit=1, в том
+    // числе prefetch названия) не должны искажать замер.
+    let list_delay_ms = inner.ctl.lock().unwrap().list_delay_ms;
+    let _list_guard =
+        (list_delay_ms > 0 && limit_req > 1).then(|| ListInflightGuard::new(st.inner.clone()));
+    if list_delay_ms > 0 && limit_req > 1 {
+        tokio::time::sleep(Duration::from_millis(list_delay_ms)).await;
     }
     let limit = limit_req.min(inner.page_cap).max(1);
     let end = (offset + limit).min(items.len());
@@ -1927,6 +1931,51 @@ async fn global_transfer_limit_shared_across_tasks() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_scans_are_limited_concurrently() {
+    let mock = MockBuilder::new("share")
+        .file("/a.bin", gen_data(64_000, 63))
+        .start()
+        .await;
+    mock.set_list_delay_ms(150);
+    let tmp = tempfile::tempdir().unwrap();
+    let (engine, _store) = make_engine(&mock, tmp.path(), 2);
+    engine.set_max_active_tasks(1);
+    let opts = TaskOptions {
+        concurrency: Some(1),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    for n in 0..5 {
+        let id = engine
+            .download_now(
+                &mock.link("K"),
+                tmp.path().join(format!("out{n}")),
+                opts.clone(),
+            )
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    for id in &ids {
+        assert_eq!(
+            wait_terminal(&engine, id, Duration::from_secs(15)).await,
+            TaskStatus::Completed,
+            "задача {id} не завершилась"
+        );
+    }
+    let max = mock.max_list_inflight();
+    assert!(
+        max <= yd_engine::MAX_CONCURRENT_SCANS,
+        "одновременных обходов больше лимита {}: {max}",
+        yd_engine::MAX_CONCURRENT_SCANS
+    );
+    assert!(
+        max >= 2,
+        "обходы не шли параллельно в пределах лимита: max={max}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn task_promoted_during_scan_switches_status_to_scanning() {
     let mock = MockBuilder::new("share")
         .file("/a.bin", gen_data(64_000, 62))
@@ -1954,7 +2003,13 @@ async fn task_promoted_during_scan_switches_status_to_scanning() {
     // Вторая задача в очереди и уже обходит ссылку (листинг задержан).
     let t0 = std::time::Instant::now();
     loop {
-        if mock.list_calls().len() >= 2 {
+        if mock
+            .list_calls()
+            .iter()
+            .filter(|(_, limit, _)| *limit > 1)
+            .count()
+            >= 2
+        {
             break;
         }
         if t0.elapsed() > Duration::from_secs(5) {
@@ -2018,7 +2073,13 @@ async fn remove_queued_task_during_scan_leaves_no_ghost() {
     // очереди, но её обход уже идёт.
     let t0 = std::time::Instant::now();
     loop {
-        if mock.list_calls().len() >= 2 {
+        if mock
+            .list_calls()
+            .iter()
+            .filter(|(_, limit, _)| *limit > 1)
+            .count()
+            >= 2
+        {
             break;
         }
         if t0.elapsed() > Duration::from_secs(5) {
