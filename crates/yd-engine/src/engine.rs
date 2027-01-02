@@ -13,7 +13,7 @@
 use crate::download;
 use crate::events::EngineEvent;
 use crate::limits::{PathLocks, SpeedLimiter, TransferLimiter, TransferPermit};
-use crate::queue::{QueueSnapshot, TaskQueue, TaskSlot};
+use crate::queue::{QueueSnapshot, TaskQueue, TaskReservation, TaskSlot};
 use crate::upload;
 use crate::verify;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -599,6 +599,13 @@ enum RunOutcome {
     Canceled,
 }
 
+/// Итог обхода публичной ссылки (фаза 1 скачивания).
+enum ScanPhaseOutcome {
+    Ready,
+    Stopped,
+    Failed(String),
+}
+
 // ---------- Движок ----------
 
 /// Движок загрузок/выгрузки. Владелец — процесс приложения (GUI).
@@ -726,6 +733,13 @@ impl Engine {
         self.queue
             .acquire(rt.task_id(), &rt.cancel, self.events.clone())
             .await
+    }
+
+    /// Зарегистрировать задачу в очереди (билет), но не ждать слот: можно
+    /// сначала выполнить обход ссылки, оставаясь в очереди на своём месте.
+    fn reserve_task_slot(self: &Arc<Self>, rt: &TaskRuntime) -> Option<TaskReservation> {
+        self.queue
+            .reserve(rt.task_id(), &rt.cancel, self.events.clone())
     }
 
     /// Максимум одновременно активных задач.
@@ -2233,7 +2247,33 @@ impl Engine {
                 engine.prefetch_root_title(&rt_title).await;
             });
         }
-        let Some(slot) = self.acquire_task_slot(&rt).await else {
+        let Some(reservation) = self.reserve_task_slot(&rt) else {
+            self.finish(&rt, stop_outcome(&rt)).await;
+            return;
+        };
+        // Фаза 1 (обход ссылки) идёт сразу, ещё до получения слота: у задачи
+        // в очереди появляются название, размер и список файлов, а статус
+        // остаётся Queued. Если слот свободен — задача уже активна и получает
+        // привычный статус Scanning.
+        if rt.slots.get().is_none() {
+            if reservation.is_active() {
+                let _ = self.set_status(&rt, TaskStatus::Scanning);
+            }
+            match self.scan_download(&rt).await {
+                ScanPhaseOutcome::Ready => {}
+                ScanPhaseOutcome::Stopped => {
+                    drop(reservation);
+                    self.finish(&rt, stop_outcome(&rt)).await;
+                    return;
+                }
+                ScanPhaseOutcome::Failed(msg) => {
+                    drop(reservation);
+                    self.finish(&rt, RunOutcome::Failed(msg)).await;
+                    return;
+                }
+            }
+        }
+        let Some(slot) = reservation.wait(&rt.cancel).await else {
             self.finish(&rt, stop_outcome(&rt)).await;
             return;
         };
@@ -2300,13 +2340,17 @@ impl Engine {
         }
     }
 
-    async fn download_coordinator(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> RunOutcome {
-        // Фаза 1: обход публичной ссылки (если список файлов ещё неизвестен).
+    /// Фаза 1 скачивания: обход публичной ссылки, запись списка файлов и
+    /// счётчиков в Store/рантайм. Вызывается до получения слота очереди,
+    /// чтобы у задачи в очереди сразу были название, размер и файлы.
+    async fn scan_download(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> ScanPhaseOutcome {
+        // Список файлов уже известен (пауза/повтор) — обходить нечего.
         if rt.slots.get().is_none() {
-            let _ = self.set_status(rt, TaskStatus::Scanning);
             let (link_url, public_key) = match &rt.task_base().source {
                 TaskSource::PublicLink { url, public_key } => (url.clone(), public_key.clone()),
-                _ => return RunOutcome::Failed("задача не является публичной ссылкой".into()),
+                _ => {
+                    return ScanPhaseOutcome::Failed("задача не является публичной ссылкой".into());
+                }
             };
             let source = match detect_public_link(&link_url) {
                 Ok(s) => s,
@@ -2382,9 +2426,9 @@ impl Engine {
             };
 
             let (root_name, remote) = match scan {
-                Ok(download::ScanResult::Canceled) => return stop_outcome(rt),
+                Ok(download::ScanResult::Canceled) => return ScanPhaseOutcome::Stopped,
                 Ok(download::ScanResult::Done { root_name, files }) => (root_name, files),
-                Err(e) => return RunOutcome::Failed(format!("обход ссылки: {e}")),
+                Err(e) => return ScanPhaseOutcome::Failed(format!("обход ссылки: {e}")),
             };
             // Название задачи — имя корня публичной ссылки (если ещё не задано).
             if let Some(name) = root_name {
@@ -2395,7 +2439,7 @@ impl Engine {
             }
 
             if rt.cancel.is_cancelled() {
-                return stop_outcome(rt);
+                return ScanPhaseOutcome::Stopped;
             }
 
             // Список файлов: строим слоты, пишем в базу батчами по 2000.
@@ -2419,11 +2463,11 @@ impl Engine {
                 })
                 .collect();
             if let Err(e) = self.store.clear_files(&task_id) {
-                return RunOutcome::Failed(format!("запись списка файлов: {e}"));
+                return ScanPhaseOutcome::Failed(format!("запись списка файлов: {e}"));
             }
             for batch in entries.chunks(2000) {
                 if let Err(e) = self.store.upsert_files(batch) {
-                    return RunOutcome::Failed(format!("запись списка файлов: {e}"));
+                    return ScanPhaseOutcome::Failed(format!("запись списка файлов: {e}"));
                 }
             }
             let slots: Vec<FileSlot> = entries
@@ -2448,7 +2492,10 @@ impl Engine {
                 task_id: task_id.clone(),
             });
         }
+        ScanPhaseOutcome::Ready
+    }
 
+    async fn download_coordinator(self: &Arc<Self>, rt: &Arc<TaskRuntime>) -> RunOutcome {
         // Старые задачи без названия (список файлов уже есть, обход не нужен):
         // берём имя корня ссылки одним запросом метаданных.
         let has_title = rt.title.lock().unwrap_or_else(|e| e.into_inner()).is_some()
@@ -2901,9 +2948,6 @@ impl Engine {
             RunOutcome::Paused => (TaskStatus::Paused, None),
             RunOutcome::Canceled => (TaskStatus::Canceled, None),
         };
-        rt.status
-            .store(task_status_to_u8(status), Ordering::Relaxed);
-        *rt.error.lock().unwrap_or_else(|e| e.into_inner()) = error;
 
         // Если задачу удалили из реестра (Remove) — в базу ничего не пишем.
         let owns = {
@@ -2931,6 +2975,14 @@ impl Engine {
                 }
             }
         }
+
+        // Финальный статус/ошибка выставляются после снятия рантайма с
+        // реестра, но до записи в Store: наружу статус задачи виден лишь
+        // после того, как финальные счётчики и файлы уже сохранены, иначе
+        // можно прочитать Completed со старой задачей из Store.
+        rt.status
+            .store(task_status_to_u8(status), Ordering::Relaxed);
+        *rt.error.lock().unwrap_or_else(|e| e.into_inner()) = error;
 
         if let Err(e) = self.flush_dirty(rt) {
             tracing::warn!("не удалось сохранить файлы задачи: {e}");

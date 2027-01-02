@@ -1917,7 +1917,9 @@ async fn task_queue_limits_active_tasks() {
             .unwrap();
         ids.push(id);
     }
-    // Пока две первые задачи работают, третья ждёт в очереди и ещё не начала обход.
+    // Пока две первые задачи работают, третья ждёт в очереди, но обход
+    // ссылки уже выполняется: название, размер и список файлов должны
+    // появиться до получения слота, а статус остаётся Queued.
     let t0 = std::time::Instant::now();
     loop {
         let a = engine.status_of(&ids[0]);
@@ -1931,10 +1933,33 @@ async fn task_queue_limits_active_tasks() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
-    assert!(
-        store.list_files(&ids[2]).unwrap().is_empty(),
-        "задача из очереди успела начать обход до освобождения слота"
+    let t0 = std::time::Instant::now();
+    loop {
+        let files = store.list_files(&ids[2]).unwrap();
+        if files.len() == 4 {
+            break;
+        }
+        if t0.elapsed() > Duration::from_secs(5) {
+            panic!(
+                "задача в очереди не получила список файлов: {}",
+                files.len()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        engine.status_of(&ids[2]),
+        Some(TaskStatus::Queued),
+        "обход ссылки не должен забирать слот активной задачи"
     );
+    let queued_files = store.list_files(&ids[2]).unwrap();
+    assert!(
+        queued_files
+            .iter()
+            .all(|f| f.status == FileStatus::Pending && f.bytes_done == 0),
+        "файлы задачи в очереди ещё не должны качаться"
+    );
+    assert_eq!(engine.queue_position(&ids[2]), Some(1));
     // Название из корня ссылки появляется ещё в очереди, без ожидания слота.
     let t0 = std::time::Instant::now();
     loop {
@@ -1949,8 +1974,14 @@ async fn task_queue_limits_active_tasks() {
     }
     assert_eq!(engine.status_of(&ids[2]), Some(TaskStatus::Queued));
 
-    // У ожидающей задачи нет активного времени и средней скорости.
+    // У ожидающей задачи уже есть размер и число файлов, но нет активного
+    // времени и средней скорости.
     let queued = engine.snapshot_task(&ids[2]).unwrap().unwrap();
+    assert_eq!(queued.total_files, 4);
+    assert!(
+        queued.total_bytes > 0,
+        "размер должен быть известен в очереди"
+    );
     assert_eq!(queued.active_ms, 0, "ожидание в очереди не активное время");
     assert_eq!(queued.active_bytes, 0, "в очереди ничего не передаётся");
     assert!(
