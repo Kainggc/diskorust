@@ -1,5 +1,8 @@
 # PROGRESS.md — журнал (новые записи сверху)
 
+## 02.01.2027 — Версия 1.2.0: релиз на GitHub
+- `Cargo.toml` `workspace.package.version` 1.1.0 → 1.2.0, `Cargo.lock` обновлён; в `CHANGELOG.md` раздел 1.2.0 (звуки уведомлений WAV/MP3/OGG/FLAC/M4A/AAC и «Выключить звук», обход ссылки в очереди и лимит двух обходов, прокрутка инструкции Google, `control.json`/MCP, исправления гонок). Коммит релиза, аннотированный тег `v1.2.0`, запуск workflow `Release` на GitHub.
+
 ## 02.01.2027 — CI: стабилизация тестов очереди и гонка финального статуса
 - `Engine::finish`: финальные файлы и задача сначала пишутся в Store, затем выставляются финальные `rt.status`/`error` — закрыта гонка, когда наблюдатель со старым `Arc<TaskRuntime>` видел `Completed`/`Paused` до записи файлов (падение `scan_failure_saves_checkpoint_and_resume_continues_from_offset` на CI). Спека E-11 обновлена.
 - Тест `task_promoted_during_scan_switches_status_to_scanning` использует заморозку выдачи файла (`hold_file`/`release_file`) вместо гонки на скорости 64 КБ; `queued_scans_are_limited_concurrently` — задержка листинга 300 мс; `pause_all_and_resume_all_requeue_tasks` ждёт освобождения слота очереди после `Paused` (до 5 с), а не проверяет снимок в один шаг.
